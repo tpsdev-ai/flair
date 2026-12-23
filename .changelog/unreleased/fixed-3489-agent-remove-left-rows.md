@@ -1,3 +1,3 @@
-- **`flair agent remove` cleans up the Memory and Soul rows left for an id whose Agent row is already gone.** It says that no Agent row exists, asks for the same confirmation, and prints that the left rows were deleted; with nothing left it refuses as before.
+- **`flair agent remove` says when an id has no Agent row, and cleans up what is left for it.** It asks for the same confirmation, deletes the id's Memory and Soul rows and its key files (unless `--keep-keys`), and ends with "it had no Agent row". If a memory pointer row is left, it stops before the key files and prints the cleanup command. With no Memory, Soul or pointer row left it deletes nothing, names key files that are still on the host, and exits 1; before, it deleted the key files and reported a removed agent.
 
-  > **Heads-up:** `flair mcp revoke` deletes only the Agent row. A later `flair agent remove <id>` is the command that removes the Memory and Soul rows it left, and prints the cleanup command for pointer rows.
+  > **Heads-up:** on the server, `flair mcp revoke` deletes only the Agent row. Run `flair agent remove <id>` to delete the client's Memory and Soul rows too.

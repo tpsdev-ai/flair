@@ -108,18 +108,19 @@ const privKeyPath = (agentId: string, keysDir: string): string => cli.privKeyPat
 const pubKeyPath = (agentId: string, keysDir: string): string => cli.pubKeyPath(agentId, keysDir);
 
 /**
- * flair#2479 — check each key's canonical target before unlinking.
- * Return successful unlinks; invalid ids require manual cleanup.
+ * The id's key files in `keysDir`, one at a time: each is yielded right after
+ * its canonical target was checked (flair#2479), so a caller that unlinks it
+ * does so before the next one is checked. None for an id outside the agent-ID
+ * rule.
  */
-export function removeAgentKeyFiles(agentId: string, keysDir: string): { removed: string[]; manual: boolean } {
-  if (!isValidAgentId(agentId)) return { removed: [], manual: true };
+function* agentKeyFiles(agentId: string, keysDir: string): Generator<string> {
+  if (!isValidAgentId(agentId)) return;
   let root: string;
   try {
     root = realpathSync(keysDir);
   } catch {
-    return { removed: [], manual: false }; // directory resolution failed
+    return; // directory resolution failed
   }
-  const removed: string[] = [];
   const keyName = basename(agentKeyPath(keysDir, agentId));
   for (const name of [keyName, basename(agentPubKeyPath(keysDir, agentId)), `${keyName}.bak`]) {
     let real: string;
@@ -129,7 +130,7 @@ export function removeAgentKeyFiles(agentId: string, keysDir: string): { removed
       continue; // candidate resolution failed
     }
     if (real !== join(root, name)) continue; // unexpected canonical target; skip
-    try { unlinkSync(real); removed.push(real); } catch { /* best effort */ }
+    yield real;
   }
   // Rotation retains timestamped backups and staged replacement keys.
   let backups: string[] = [];
@@ -147,6 +148,15 @@ export function removeAgentKeyFiles(agentId: string, keysDir: string): { removed
       continue;
     }
     if (real !== join(root, name)) continue;
+    yield real;
+  }
+}
+
+/** Delete the id's key files. Return successful unlinks; invalid ids require manual cleanup. */
+export function removeAgentKeyFiles(agentId: string, keysDir: string): { removed: string[]; manual: boolean } {
+  if (!isValidAgentId(agentId)) return { removed: [], manual: true };
+  const removed: string[] = [];
+  for (const real of agentKeyFiles(agentId, keysDir)) {
     try { unlinkSync(real); removed.push(real); } catch { /* best effort */ }
   }
   return { removed, manual: false };
@@ -1194,21 +1204,65 @@ export function register(program: Command): void {
       const soulIds = await initialScan("Soul");
 
       if (absentRow) {
-        // Nothing found keeps today's message: there is nothing left to clean.
-        const pointers = await scanLeftoverPointers();
-        if (memoryCount === 0 && soulIds.length === 0 && pointers.length === 0) {
-          console.error(`Error: no agent '${id}' exists; nothing was deleted.`);
+        let pointers: string[];
+        try {
+          pointers = await scanLeftoverPointers();
+        } catch (error) {
+          console.error(`Error: the MemoryHostSource scan for '${id}' failed (${error instanceof Error ? error.message : String(error)}); nothing was deleted.`);
           process.exitCode = 1;
           return;
         }
-        console.log(`No Agent row exists for '${id}'; ${memoryCount} Memory row(s) and ${soulIds.length} Soul row(s) carry the id.`);
+        const keyFiles = opts.keepKeys ? [] : [...agentKeyFiles(id, keysDir)];
+        if (memoryCount === 0 && soulIds.length === 0 && pointers.length === 0) {
+          // Name the key files, never delete them here: with no row and nothing
+          // left, nothing on this instance shows that the key is not in use on
+          // another one.
+          const kept = keyFiles.length === 0
+            ? ""
+            : ` Key files for it are still on this host: ${keyFiles.join(", ")}. Delete them yourself if the agent must not return.`;
+          console.error(`Error: no agent '${id}' exists; nothing was deleted.${kept}`);
+          process.exitCode = 1;
+          return;
+        }
+        // Printed before the confirmation, which does not name the key files.
+        console.log(
+          `No Agent row exists for '${id}'; ${memoryCount} Memory row(s) and ${soulIds.length} Soul row(s) carry the id.` +
+            (keyFiles.length === 0 ? "" : ` These key files on this host are deleted too: ${keyFiles.join(", ")}.`),
+        );
       }
 
       // Both paths' failure texts say what became of the Agent row; one value
       // fills that clause for a removal and for a row that was already gone.
       const agentRowState = absentRow
-        ? `no Agent record exists for '${id}'`
+        ? `no Agent row was found for '${id}'`
         : "the Agent record was not deleted";
+
+      /** Why this answer does not show an absent row; null when it does. */
+      const notAbsent = (answer: Awaited<ReturnType<typeof prepareAgentRemoval>>): string | null => {
+        if (answer.kind === "prepared") return "an Agent row for it exists now";
+        if (answer.kind === "refused") {
+          return answer.status === 404 && answer.code === "agent_not_found"
+            ? null
+            : `the server refused the read (HTTP ${answer.status} ${answer.code})`;
+        }
+        if (answer.kind === "unconfirmed") return answer.observed;
+        return answer.kind === "upgrade_required" ? "the server did not accept the preparation" : "the request was not sent";
+      };
+      const lookFirst = "Look at the agent first: if its row exists, running this command again removes that agent.";
+
+      /**
+       * The absent path sends no version-bound `remove`, so an Agent row created
+       * since the last read is found only by reading again. Returns false when
+       * the run must stop. A row created between this read and the next delete
+       * is not seen.
+       */
+      async function stillAbsent(done: string): Promise<boolean> {
+        const detail = notAbsent(await prepareAgentRemoval(mutationTarget, id));
+        if (detail === null) return true;
+        console.error(`Error: could not confirm again that '${id}' has no Agent row (${detail}). ${done}Its key files were kept. ${lookFirst}`);
+        process.exitCode = 1;
+        return false;
+      }
 
       // Pointer rows are keyed by `memoryId` and stamped with their author. A
       // purge that stopped with pointer rows left over (`memory_purge_pointer_cleanup_failed`)
@@ -1285,17 +1339,9 @@ export function register(program: Command): void {
       if (absentRow) {
         // The second preparation must answer the same 404: a row that exists now
         // (or any other answer) means this run's scans may be stale.
-        if (!(confirmed.kind === "refused" && confirmed.status === 404 && confirmed.code === "agent_not_found")) {
-          const detail = confirmed.kind === "prepared"
-            ? "an Agent row for it exists now"
-            : confirmed.kind === "refused"
-              ? `the server refused the read (HTTP ${confirmed.status} ${confirmed.code})`
-              : confirmed.kind === "unconfirmed"
-                ? confirmed.observed
-                : confirmed.kind === "upgrade_required"
-                  ? "the server did not accept the preparation"
-                  : "the request was not sent";
-          console.error(`Error: the rows left for '${id}' could not be confirmed again before the first deletion (${detail}); nothing was deleted. Run the command again.`);
+        const detail = notAbsent(confirmed);
+        if (detail !== null) {
+          console.error(`Error: the rows left for '${id}' could not be confirmed again before the first deletion (${detail}); nothing was deleted. ${lookFirst}`);
           process.exitCode = 1;
           return;
         }
@@ -1338,6 +1384,7 @@ export function register(program: Command): void {
         ? `The memories scanned for '${id}' were already deleted. `
         : `The scans for '${id}' found no memories to delete. `;
 
+      if (absentRow && !(await stillAbsent(`${MemoriesGone}No Soul row was deleted. `))) return;
       if (soulIds.length > 0) {
         console.log(`Deleting ${soulIds.length} soul entries...`);
         for (const soulId of soulIds) {
@@ -1412,9 +1459,9 @@ export function register(program: Command): void {
 
       // Delete the Agent row through the server's administrator command, with
       // the version the second preparation confirmed.
-      // No Agent row to remove on the absent path, and no second preparation
-      // after the purge: the purge, the Soul deletes and the pointer check are
-      // the whole run there.
+      // The absent path has no Agent row to remove: it reads once more that there
+      // is none before the key files go.
+      if (absentRow && !(await stillAbsent(`${MemoriesGone}The Soul rescan found no rows left. `))) return;
       const removal = absentRow ? null : await removeAgentViaAdminMutation(mutationTarget, id, expectedVersion);
       if (removal && removal.kind !== "deleted") {
         const dependents = `${MemoriesGone}The Soul rescan found no rows left. `;
