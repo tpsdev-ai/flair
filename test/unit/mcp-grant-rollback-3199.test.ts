@@ -1,7 +1,7 @@
 // flair#3199 item 3: the rollback delete's predicate selects a row carrying this
 // grant's id and public key when Harper evaluates it, not the id alone.
 import { test, expect } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { grantMcpClient } from "../../src/cli.ts";
 import { grantRollbackDeleteSql } from "../../src/commands/mcp.ts";
@@ -49,15 +49,13 @@ function opsMock(opts: { replaceAfterInsert?: boolean; deleteFails?: "transport"
   return { fetchImpl, rows, calls };
 }
 
-/** Run a grant that fails after the insert's ack: the manifest's parent path is
- *  a regular file, so writing the manifest throws. */
+/** Run a grant that fails after the insert's ack: renaming the staged
+ *  manifest file throws, so writing the manifest fails post-insert. */
 async function failingGrant(
   dir: string,
   opts: { replaceAfterInsert?: boolean; deleteFails?: "transport" | "not-ok"; b64url?: (bytes: Uint8Array) => string } = {},
 ) {
   const keysDir = join(dir, "keys");
-  const occupied = join(dir, "manifest-parent");
-  writeFileSync(occupied, "occupied");
   const mock = opsMock(opts);
   let message = "";
   try {
@@ -65,13 +63,21 @@ async function failingGrant(
       {
         name: "client-race",
         keysDir,
-        manifestPath: join(occupied, "mcp-clients.json"),
+        manifestPath: join(dir, "mcp-clients.json"),
         issuer: "https://x.example.test",
         opsPortOrUrl: 19925,
         adminUser: "admin",
         adminPass: "fixture",
       },
-      { fetchImpl: mock.fetchImpl, ...(opts.b64url ? { b64url: opts.b64url } : {}) },
+      {
+        fetchImpl: mock.fetchImpl,
+        manifestFileOps: {
+          renameSync: () => {
+            throw new Error("simulated manifest rename failure");
+          },
+        },
+        ...(opts.b64url ? { b64url: opts.b64url } : {}),
+      },
     );
   } catch (error) {
     message = (error as Error).message;
@@ -116,7 +122,7 @@ test("a public key with an outside-alphabet character refuses before any delete 
   });
   // The original manifest failure, the refusal, the retained paths and the
   // conditional removal instructions are all in one message.
-  expect(message).toContain(join(dir, "manifest-parent"));
+  expect(message).toContain("simulated manifest rename failure");
   expect(message).toContain("outside the unpadded base64url alphabet");
   expect(message).toContain("no delete was sent");
   expect(message).toContain(join(keysDir, "client-race.key"));
@@ -140,7 +146,7 @@ test("a public key with an outside-alphabet character and no quote is refused th
   const { calls, keysDir, message } = await failingGrant(dir, {
     b64url: () => "AAAA+BBB",
   });
-  expect(message).toContain(join(dir, "manifest-parent"));
+  expect(message).toContain("simulated manifest rename failure");
   expect(message).toContain("outside the unpadded base64url alphabet");
   expect(message).toContain("no delete was sent");
   expect(message).toContain(join(keysDir, "client-race.key"));
