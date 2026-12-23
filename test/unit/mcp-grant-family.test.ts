@@ -581,18 +581,13 @@ describe("grantMcpClient — key files", () => {
 
 describe("grantMcpClient — key custody after the Agent insert (flair#3077 slice C)", () => {
   test("a failure after a successful insert with an unacknowledged delete keeps the key files and says the Agent may exist", async () => {
-    // Make the manifest write fail after the insert: its parent path is a
-    // regular file, so mkdirSync throws once the Agent row exists.
-    const parentAsFile = join(dir, "manifest-parent");
-    writeFileSync(parentAsFile, "occupied");
-    const failingManifest = join(parentAsFile, "mcp-clients.json");
-
+    // Make the manifest write fail after the insert once the Agent row exists.
     const { fetchImpl, calls } = mockOpsFetch({ failDelete: true });
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name: "client-kept", keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
-        { fetchImpl },
+        { name: "client-kept", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { fetchImpl, writeManifestData: () => { throw new Error("injected manifest write failure"); } },
       );
     } catch (error) { thrown = error as Error; }
 
@@ -609,7 +604,7 @@ describe("grantMcpClient — key custody after the Agent insert (flair#3077 slic
     expect(thrown!.message).toContain(pubPath);
     expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === "client-kept")).toBe(true);
     expect(deleteCalls(calls).map(deleteTargetId)).toEqual(["client-kept"]);
-    expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
   test("a failure before the insert request is sent removes the key files as before", async () => {
@@ -741,19 +736,14 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
   });
 
   test("a delete that fails in transport after an acknowledged insert keeps the keys and says the Agent may exist", async () => {
-    // Make the manifest write fail after the insert: its parent path is a
-    // regular file, so mkdirSync throws once the Agent row exists.
-    const parentAsFile = join(dir, "manifest-parent-network");
-    writeFileSync(parentAsFile, "occupied");
-    const failingManifest = join(parentAsFile, "mcp-clients.json");
-
+    // Make the manifest write fail after the insert once the Agent row exists.
     const { fetchImpl, calls } = mockOpsFetch({ networkErrorOnDelete: true });
     const name = "delete-network-fails";
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
-        { fetchImpl },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
+        { fetchImpl, writeManifestData: () => { throw new Error("injected manifest write failure"); } },
       );
     } catch (error) { thrown = error as Error; }
 
@@ -771,20 +761,16 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(pubPath)).toBe(true);
     expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === name)).toBe(true);
     expect(deleteCalls(calls).map(deleteTargetId)).toEqual([name]);
-    expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
   test("a 2xx insert whose body names the id in both `inserted_hashes` and `skipped_hashes` keeps both key files, sends no delete and reports the outcome as unknown", async () => {
-    const parentAsFile = join(dir, "manifest-parent-insert-skip");
-    writeFileSync(parentAsFile, "occupied");
-    const failingManifest = join(parentAsFile, "mcp-clients.json");
-
     const { fetchImpl, calls } = mockOpsFetch({ skipInsert: true });
     const name = "insert-skipped";
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret", target: ADVICE_TARGET },
         { fetchImpl },
       );
     } catch (error) { thrown = error as Error; }
@@ -803,21 +789,17 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(pubPath)).toBe(true);
     expect(calls.some((c) => c.operation === "insert" && c.records?.[0]?.id === name)).toBe(true);
     expect(deleteCalls(calls)).toEqual([]);
-    expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
   test("a simulated 2xx delete result that names the id as skipped keeps the keys and reports the deletion as unconfirmed", async () => {
-    const parentAsFile = join(dir, "manifest-parent-delete-skip");
-    writeFileSync(parentAsFile, "occupied");
-    const failingManifest = join(parentAsFile, "mcp-clients.json");
-
     const { fetchImpl, calls } = mockOpsFetch({ skipDelete: true });
     const name = "delete-skipped";
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
-        { fetchImpl },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { fetchImpl, writeManifestData: () => { throw new Error("injected manifest write failure"); } },
       );
     } catch (error) { thrown = error as Error; }
 
@@ -829,7 +811,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(deleteCalls(calls).map(deleteTargetId)).toEqual([name]);
-    expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
   test("a 2xx insert body that names the id and carries an error keeps both key files, sends no delete and reports the outcome as unknown", async () => {
@@ -909,9 +891,6 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
   });
 
   test("a 2xx delete body that names the id and carries an error keeps the keys and reports the deletion as unconfirmed", async () => {
-    const parentAsFile = join(dir, "manifest-parent-delete-error");
-    writeFileSync(parentAsFile, "occupied");
-    const failingManifest = join(parentAsFile, "mcp-clients.json");
     const name = "delete-error-with-id";
     const { fetchImpl, calls } = mockOpsFetch({
       deleteResultBody: { deleted_hashes: [name], skipped_hashes: [], error: "delete conflict" },
@@ -919,8 +898,8 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
-        { fetchImpl },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { fetchImpl, writeManifestData: () => { throw new Error("injected manifest write failure"); } },
       );
     } catch (error) { thrown = error as Error; }
 
@@ -932,13 +911,10 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(deleteCalls(calls).map(deleteTargetId)).toEqual([name]);
-    expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
   test("a 500 delete response whose body names the id in deleted_hashes keeps both key files and reports the deletion as unconfirmed", async () => {
-    const parentAsFile = join(dir, "manifest-parent-delete-500");
-    writeFileSync(parentAsFile, "occupied");
-    const failingManifest = join(parentAsFile, "mcp-clients.json");
     const name = "delete-500-with-id";
     const { fetchImpl, calls } = mockOpsFetch({
       deleteResultBody: { deleted_hashes: [name], skipped_hashes: [] },
@@ -947,8 +923,8 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
-        { fetchImpl },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
+        { fetchImpl, writeManifestData: () => { throw new Error("injected manifest write failure"); } },
       );
     } catch (error) { thrown = error as Error; }
 
@@ -960,7 +936,7 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
     expect(existsSync(privPath)).toBe(true);
     expect(existsSync(pubPath)).toBe(true);
     expect(deleteCalls(calls).map(deleteTargetId)).toEqual([name]);
-    expect(readMcpClientManifest(failingManifest)).toHaveLength(0);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
   test("with no --port, the advice reads the Agent row through the grant's operations endpoint and removes with --ops-port only (target omitted)", async () => {
     const name = "advice-no-port-derived";
@@ -1029,15 +1005,12 @@ describe("grantMcpClient — insert and delete uncertainty (flair#3077)", () => 
   test("with a non-local operations URL, an unacknowledged delete keeps the key files and prints no remove step", async () => {
     const name = "advice-remote-url-delete";
     const opsUrl = "https://remote.example:19925/";
-    const parentAsFile = join(dir, "manifest-parent-url-delete");
-    writeFileSync(parentAsFile, "occupied");
-    const failingManifest = join(parentAsFile, "mcp-clients.json");
     const { fetchImpl, calls } = mockOpsFetch({ failDelete: true });
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
-        { name, keysDir, manifestPath: failingManifest, issuer: ISSUER, opsPortOrUrl: opsUrl, adminUser: "admin", adminPass: "s3cret" },
-        { fetchImpl },
+        { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: opsUrl, adminUser: "admin", adminPass: "s3cret" },
+        { fetchImpl, writeManifestData: () => { throw new Error("injected manifest write failure"); } },
       );
     } catch (error) { thrown = error as Error; }
 

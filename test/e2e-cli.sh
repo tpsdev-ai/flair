@@ -79,6 +79,10 @@ FLAIR_ADMIN_PASS="$ADMIN_PASS" node "${FLAIR_DIR}/scripts/ci/embedding-readiness
   --label "Integration Tests (E2E CLI)" \
   --deadline-ms "${EMBEDDING_READY_DEADLINE_MS:-180000}"
 echo "PASS: embedding readiness"
+if [[ -n "${FLAIR_E2E_CONTAINER:-}" ]]; then
+  docker exec "$FLAIR_E2E_CONTAINER" node /flair/scripts/ci/container-model-check.mjs \
+    "$(docker inspect -f '{{.State.StartedAt}}' "$FLAIR_E2E_CONTAINER")"
+fi
 
 echo "--- status ---"
 "${FLAIR[@]}" status

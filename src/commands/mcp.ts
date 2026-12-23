@@ -13,10 +13,10 @@
  * non-strict entry into the strict check.
  */
 import { Command } from "commander";
-import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomBytes } from "node:crypto";
 
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import nacl from "tweetnacl";
 import * as render from "../render.js";
 import { defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
@@ -169,6 +169,121 @@ export function readMcpClientManifest(manifestPath: string): McpClientManifestEn
   }
 }
 
+let manifestComponentOwnerHook: ((path: string, st: Stats) => number | undefined) | undefined;
+
+/** @internal Test hook to override a path component's numeric owner UID in `checkManifestDir`. */
+export function setManifestComponentOwnerForTests(hook: ((path: string, st: Stats) => number | undefined) | undefined): void {
+  manifestComponentOwnerHook = hook;
+}
+
+function manifestComponentOwner(path: string, st: Stats): number {
+  return manifestComponentOwnerHook?.(path, st) ?? st.uid;
+}
+
+/** Links followed on one path before it is refused as a circle. */
+const MAX_MANIFEST_DIR_LINKS = 32;
+
+/**
+ * Refuse a manifest directory that another local user could redirect, judged by
+ * owner and mode bits (access control lists are not read). On POSIX this checks
+ * every directory and symlink the system passes on the way, one component at a
+ * time, the targets of links included: each must belong to the current user or
+ * root, and a directory on the way may be writable by its group or others only
+ * with the sticky bit. The manifest directory itself must belong to the current
+ * user and not be writable by its group or others. A missing directory passes:
+ * the writer creates it and checks again. A link to a missing directory is
+ * refused.
+ */
+function checkManifestDir(manifestDir: string): void {
+  if (process.platform === "win32") {
+    try {
+      const st = lstatSync(manifestDir);
+      if (!st.isDirectory()) {
+        throw new Error(`manifest directory ${manifestDir} is not a directory`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+    return;
+  }
+
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const isForeign = (ownerUid: number): boolean => uid !== undefined && ownerUid !== 0 && ownerUid !== uid;
+  const checkOnTheWay = (dir: string): void => {
+    const st = lstatSync(dir);
+    if (!st.isDirectory()) {
+      throw new Error(`manifest directory ${manifestDir} is not a directory (${dir})`);
+    }
+    const ownerUid = manifestComponentOwner(dir, st);
+    if (isForeign(ownerUid)) {
+      throw new Error(`manifest directory ${manifestDir} has ancestor ${dir} owned by uid ${ownerUid}`);
+    }
+    if (uid !== undefined && (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+      throw new Error(
+        `manifest directory ${manifestDir} has group- or world-writable ancestor ${dir} without sticky bit; ` +
+          "remove group and world write from it (chmod go-w), then retry",
+      );
+    }
+  };
+
+  const partsOf = (path: string): string[] => path.split(sep).filter((part) => part !== "" && part !== ".");
+  const pending = partsOf(manifestDir.startsWith(sep) ? manifestDir : process.cwd() + sep + manifestDir);
+  let writtenLeft = pending.length;
+  let links = 0;
+  // The last symlink on the path as written, for the message about its target.
+  let link = "";
+  // A path without links; every directory above it was checked.
+  let current: string = sep;
+  while (pending.length > 0) {
+    checkOnTheWay(current);
+    // `current` holds no link, so join resolves a `..` as the system does.
+    const next = join(current, pending.shift() as string);
+    const inLinkTarget = pending.length >= writtenLeft;
+    if (!inLinkTarget) writtenLeft = pending.length;
+    let st: Stats;
+    try {
+      st = lstatSync(next);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      if (!inLinkTarget) return;
+      throw new Error(
+        `manifest directory ${manifestDir}: symlink ${link} leads to ${next}, which does not exist; ` +
+          "create that directory or correct the link, then retry",
+      );
+    }
+    if (!st.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    const ownerUid = manifestComponentOwner(next, st);
+    if (isForeign(ownerUid)) {
+      throw new Error(`manifest directory ${manifestDir} has symbolic-link component ${next} owned by uid ${ownerUid}`);
+    }
+    links += 1;
+    if (links > MAX_MANIFEST_DIR_LINKS) {
+      throw new Error(`manifest directory ${manifestDir} passes more than ${MAX_MANIFEST_DIR_LINKS} symlinks; correct the link ${next}, then retry`);
+    }
+    if (!inLinkTarget) link = next;
+    const target = readlinkSync(next);
+    if (target.startsWith(sep)) current = sep;
+    pending.unshift(...partsOf(target));
+  }
+
+  const st = lstatSync(current);
+  if (!st.isDirectory()) {
+    throw new Error(`manifest directory ${manifestDir} is not a directory`);
+  }
+  if (uid !== undefined && manifestComponentOwner(current, st) !== uid) {
+    throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
+  }
+  if (uid !== undefined && (st.mode & 0o022) !== 0) {
+    throw new Error(
+      `manifest directory ${manifestDir} is group- or world-writable; ` +
+        "remove group and world write from it (chmod go-w), then retry",
+    );
+  }
+}
+
 /** Write the manifest, 0600 — it names every granted machine client's
  *  key-file path, which is operationally sensitive even though it carries
  *  no key material itself. */
@@ -182,7 +297,9 @@ function writeMcpClientManifest(
   const close = deps.manifestFileOps?.closeSync ?? closeSync;
   const rename = deps.manifestFileOps?.renameSync ?? renameSync;
   const directory = dirname(manifestPath);
-  mkdirSync(directory, { recursive: true });
+  checkManifestDir(directory);
+  if (directory !== ".") mkdirSync(directory, { recursive: true, mode: 0o700 });
+  checkManifestDir(directory);
   const temp = `${manifestPath}.tmp-${deps.manifestTempSuffix?.() ?? randomBytes(16).toString("hex")}`;
   let fd: number | undefined;
   let created = false;
@@ -462,6 +579,8 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     );
   }
 
+  checkManifestDir(dirname(manifestPath));
+
   const manifest = readMcpClientManifest(manifestPath);
   if (manifest.some((e) => e.name === name)) {
     throw new McpClientNameExistsError(name);
@@ -733,6 +852,8 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   const { name, manifestPath, opsPortOrUrl, adminUser, adminPass, keepKeys } = params;
   const fetchImpl = deps.fetchImpl ?? fetch;
 
+  checkManifestDir(dirname(manifestPath));
+
   const manifest = readMcpClientManifest(manifestPath);
   const entry = manifest.find((e) => e.name === name);
   if (!entry) {
@@ -764,15 +885,32 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   }
 
   // Server ack received — now safe to clean up locally.
+  const removedKeyPaths: string[] = [];
   if (!keepKeys) {
     const { unlinkSync } = await import("node:fs");
     for (const p of [entry.keyFile, entry.pubKeyFile]) {
       if (p && existsSync(p)) {
-        try { unlinkSync(p); } catch { /* best effort */ }
+        try {
+          unlinkSync(p);
+          removedKeyPaths.push(p);
+        } catch { /* best effort */ }
       }
     }
   }
-  writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
+  try {
+    writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
+  } catch (err) {
+    const keyStatus = keepKeys
+      ? "Local key files were kept (--keep-keys)."
+      : removedKeyPaths.length > 0
+        ? `Removed local key files: ${removedKeyPaths.join(", ")}.`
+        : "No local key files were removed.";
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `The server acknowledged the delete request for Agent '${entry.agentId}' (HTTP ${delRes.status}). Updating manifest ${manifestPath} failed (${detail}). ${keyStatus} The manifest still needs updating.`,
+      { cause: err },
+    );
+  }
 
   return entry;
 }

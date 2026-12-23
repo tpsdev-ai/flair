@@ -198,9 +198,6 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
 
   test("(i) a manifest write failure after the insert deletes the Agent and removes its key files", async () => {
     const client = "client-b";
-    const occupied = join(rootDir, "manifest-parent");
-    writeFileSync(occupied, "occupied");
-    const failingManifest = join(occupied, "mcp-clients.json");
 
     const seen: Array<{ operation: string; status: number; sql?: string }> = [];
     const recordingFetch = (async (url: any, init?: RequestInit) => {
@@ -216,13 +213,20 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
         {
           name: client,
           keysDir,
-          manifestPath: failingManifest,
+          manifestPath,
           issuer: ISSUER,
           opsPortOrUrl: harper.opsURL,
           adminUser: harper.admin.username,
           adminPass: harper.admin.password,
         },
-        { fetchImpl: recordingFetch },
+        {
+          fetchImpl: recordingFetch,
+          manifestFileOps: {
+            renameSync: () => {
+              throw new Error("simulated manifest rename failure");
+            },
+          },
+        },
       );
     } catch (error) {
       thrown = error as Error;
@@ -353,10 +357,6 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     const before = await readAgent(client);
     expect(before).toHaveLength(1);
 
-    const occupied = join(rootDir, "manifest-parent-skip");
-    writeFileSync(occupied, "occupied");
-    const failingManifest = join(occupied, "mcp-clients.json");
-
     let insertBody: any = null;
     const deletes: any[] = [];
     const lookupMissesThenReal = (async (url: any, init?: RequestInit) => {
@@ -378,13 +378,20 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
         {
           name: client,
           keysDir,
-          manifestPath: failingManifest,
+          manifestPath,
           issuer: ISSUER,
           opsPortOrUrl: harper.opsURL,
           adminUser: harper.admin.username,
           adminPass: harper.admin.password,
         },
-        { fetchImpl: lookupMissesThenReal },
+        {
+          fetchImpl: lookupMissesThenReal,
+          manifestFileOps: {
+            renameSync: () => {
+              throw new Error("simulated manifest rename failure");
+            },
+          },
+        },
       );
     } catch (error) {
       thrown = error as Error;
@@ -401,9 +408,6 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
 
   test("(o) a row whose stored public key differs when Harper selects it survives with its key and the keys are kept", async () => {
     const client = "client-key-swap";
-    const occupied = join(rootDir, "manifest-parent-swap");
-    writeFileSync(occupied, "occupied");
-    const failingManifest = join(occupied, "mcp-clients.json");
     const NEW_KEY = "replacement-public-key";
     // Recorded after the request completes: the forwarded delete's actual HTTP
     // status and a parsed clone of its body.
@@ -433,13 +437,20 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
         {
           name: client,
           keysDir,
-          manifestPath: failingManifest,
+          manifestPath,
           issuer: ISSUER,
           opsPortOrUrl: harper.opsURL,
           adminUser: harper.admin.username,
           adminPass: harper.admin.password,
         },
-        { fetchImpl: swapThenForward },
+        {
+          fetchImpl: swapThenForward,
+          manifestFileOps: {
+            renameSync: () => {
+              throw new Error("simulated manifest rename failure");
+            },
+          },
+        },
       );
     } catch (error) {
       thrown = error as Error;
