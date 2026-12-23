@@ -811,4 +811,38 @@ describe("flair#2351 — agent remove confirms the agent's Soul rows are gone", 
     const agent = await rowsFor("Agent", agentId);
     expect(agent, `Agent row left after agent remove: ${JSON.stringify(agent)}`).toEqual([]);
   }, 300_000);
+
+  test("agent remove cleans up the rows left for an id whose Agent row is gone", async () => {
+    const home = scratchHome();
+    const agentId = "agent-gone-rows";
+    const otherId = "agent-gone-rows-other";
+    await insertAgent(otherId);
+    await insertSoul({ id: `${agentId}:tone`, agentId, key: "tone", value: "plain" });
+    await insertSoul({ id: `${agentId}:mission`, agentId, key: "mission", value: "plain" });
+    await insertSoul({ id: `${otherId}:tone`, agentId: otherId, key: "tone", value: "plain" });
+    await insertMemory({ id: `${agentId}-memory-1`, agentId, content: "left behind", durability: "permanent" });
+    await insertMemory({ id: `${otherId}-memory-1`, agentId: otherId, content: "kept", durability: "permanent" });
+    const agentRow = await ops({
+      operation: "search_by_value", database: "flair", table: "Agent",
+      search_attribute: "id", search_value: agentId, get_attributes: ["id"],
+    });
+    expect(agentRow, "the id has no Agent row to begin with").toEqual([]);
+
+    const remove = ["agent", "remove", agentId, "--force", "--keep-keys", "--ops-port", String(opsPort())];
+    const run = await runCli(remove, home);
+    expect(run.code, run.out).toBe(0);
+    expect(run.out).toContain(`The rows left for '${agentId}' were deleted; it had no Agent row.`);
+    expect(await soulsFor(agentId), `Soul rows left after agent remove: ${JSON.stringify(await soulsFor(agentId))}`).toEqual([]);
+    expect(await memoryExists(`${agentId}-memory-1`)).toBe(false);
+    expect(await memoryExists(`${otherId}-memory-1`), "the other agent's Memory stays").toBe(true);
+    expect(await soulsFor(otherId), "the other agent's Soul row stays").toHaveLength(1);
+    expect(await ops({
+      operation: "search_by_value", database: "flair", table: "Agent",
+      search_attribute: "id", search_value: otherId, get_attributes: ["id"],
+    })).toEqual([{ id: otherId }]);
+
+    const again = await runCli(remove, home);
+    expect(again.code, again.out).toBe(1);
+    expect(again.out).toContain(`no agent '${agentId}' exists; nothing was deleted`);
+  }, 300_000);
 });

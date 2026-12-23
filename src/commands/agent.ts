@@ -1120,24 +1120,27 @@ export function register(program: Command): void {
       const agentData = agentRes.ok ? await agentRes.json().catch(() => null) : null;
       const agentName = agentData?.[0]?.name ?? id;
 
-      // Prepare BEFORE the prompt: the server's own read decides that the row
-      // exists, and answers the version this run must remove. An absent row
-      // stops here, before anything is deleted. An older server gets the
-      // upgrade message here, with no fallback to the operations API.
+      // Prepare BEFORE the prompt: the server's own read decides whether the row
+      // exists and answers the version a removal must carry. An older server
+      // gets the upgrade message here, with no fallback to the operations API.
       const prepared = await prepareAgentRemoval(mutationTarget, id);
-      if (prepared.kind === "not_sent") {
+      // A 404 from the first preparation does not end the run: an id whose Agent
+      // row is gone can still have Memory, Soul and pointer rows left for it
+      // (`flair mcp revoke` deletes only the row), and this command is the only
+      // one that cleans them up. The scans below decide; nothing found keeps
+      // today's message.
+      let absentRow = false;
+      if (prepared.kind === "refused" && prepared.status === 404 && prepared.code === "agent_not_found") {
+        absentRow = true;
+      } else if (prepared.kind === "not_sent") {
         printCreationNotSent("removal preparation", prepared.remedy);
         return;
-      }
-      if (prepared.kind === "upgrade_required") {
+      } else if (prepared.kind === "upgrade_required") {
         printServerUpgradeRequired(mutationTarget.httpUrl, "preparation for agent removal", "remove the agent there");
         process.exitCode = 1;
         return;
-      }
-      if (prepared.kind === "refused") {
-        if (prepared.status === 404 && prepared.code === "agent_not_found") {
-          console.error(`Error: no agent '${id}' exists; nothing was deleted.`);
-        } else if (prepared.status === 403 && (prepared.code === "surface_principal_dormant" || prepared.code === "principal_policy_invalid")) {
+      } else if (prepared.kind === "refused") {
+        if (prepared.status === 403 && (prepared.code === "surface_principal_dormant" || prepared.code === "principal_policy_invalid")) {
           console.error(
             `Error: the server refused to prepare agent removal for '${id}' (HTTP 403 ${prepared.code}); nothing was deleted. ` +
               `This code refers to the calling administrator: removal applies no kind rule to '${id}'.`,
@@ -1147,15 +1150,14 @@ export function register(program: Command): void {
         }
         process.exitCode = 1;
         return;
-      }
-      if (prepared.kind !== "prepared") {
+      } else if (prepared.kind !== "prepared") {
         // A preparation changes no row and sets no fence, so there is nothing to
         // recheck.
         console.error(`Error: could not confirm the removal's preparation for '${id}' (${prepared.observed}); nothing was deleted. Run the command again.`);
         process.exitCode = 1;
         return;
       }
-      const expectedVersion = prepared.version;
+      const expectedVersion = prepared.kind === "prepared" ? prepared.version : "";
 
       async function scanOwnedIds(table: "Memory" | "Soul"): Promise<string[]> {
         const res = await opsPost({
@@ -1190,6 +1192,23 @@ export function register(program: Command): void {
       const memoryIds = await initialScan("Memory");
       const memoryCount = memoryIds.length;
       const soulIds = await initialScan("Soul");
+
+      if (absentRow) {
+        // Nothing found keeps today's message: there is nothing left to clean.
+        const pointers = await scanLeftoverPointers();
+        if (memoryCount === 0 && soulIds.length === 0 && pointers.length === 0) {
+          console.error(`Error: no agent '${id}' exists; nothing was deleted.`);
+          process.exitCode = 1;
+          return;
+        }
+        console.log(`No Agent row exists for '${id}'; ${memoryCount} Memory row(s) and ${soulIds.length} Soul row(s) carry the id.`);
+      }
+
+      // Both paths' failure texts say what became of the Agent row; one value
+      // fills that clause for a removal and for a row that was already gone.
+      const agentRowState = absentRow
+        ? `no Agent record exists for '${id}'`
+        : "the Agent record was not deleted";
 
       // Pointer rows are keyed by `memoryId` and stamped with their author. A
       // purge that stopped with pointer rows left over (`memory_purge_pointer_cleanup_failed`)
@@ -1235,7 +1254,9 @@ export function register(program: Command): void {
           console.error("Error: stdin is not a TTY. Use --force to skip confirmation.");
           process.exit(1);
         }
-        console.log(`⚠️  About to permanently remove agent '${agentName}' (${id})`);
+        console.log(absentRow
+          ? `⚠️  About to permanently delete the rows left for '${id}' (no Agent row exists)`
+          : `⚠️  About to permanently remove agent '${agentName}' (${id})`);
         console.log(`   Memories to delete: ${memoryCount}`);
         process.stdout.write(`\nType 'yes' to confirm: `);
         const answer = await new Promise<string>((resolve) => {
@@ -1252,14 +1273,33 @@ export function register(program: Command): void {
           process.exit(0);
         }
       } else {
-        console.log(`Removing agent '${agentName}' (${id}) with ${memoryCount} memories...`);
+        console.log(absentRow
+          ? `Deleting the rows left for '${id}' (no Agent row exists)...`
+          : `Removing agent '${agentName}' (${id}) with ${memoryCount} memories...`);
       }
 
       // Prepare again, after the confirmation if there is one, and require the same version
       // before the first deletion: dependent rows are deleted one by one and
       // irreversibly, so a row that changed in between must be re-run.
       const confirmed = await prepareAgentRemoval(mutationTarget, id);
-      if (confirmed.kind !== "prepared" || confirmed.version !== expectedVersion) {
+      if (absentRow) {
+        // The second preparation must answer the same 404: a row that exists now
+        // (or any other answer) means this run's scans may be stale.
+        if (!(confirmed.kind === "refused" && confirmed.status === 404 && confirmed.code === "agent_not_found")) {
+          const detail = confirmed.kind === "prepared"
+            ? "an Agent row for it exists now"
+            : confirmed.kind === "refused"
+              ? `the server refused the read (HTTP ${confirmed.status} ${confirmed.code})`
+              : confirmed.kind === "unconfirmed"
+                ? confirmed.observed
+                : confirmed.kind === "upgrade_required"
+                  ? "the server did not accept the preparation"
+                  : "the request was not sent";
+          console.error(`Error: the rows left for '${id}' could not be confirmed again before the first deletion (${detail}); nothing was deleted. Run the command again.`);
+          process.exitCode = 1;
+          return;
+        }
+      } else if (confirmed.kind !== "prepared" || confirmed.version !== expectedVersion) {
         const detail = confirmed.kind === "prepared"
           ? "the stored version changed"
           : confirmed.kind === "refused"
@@ -1311,7 +1351,7 @@ export function register(program: Command): void {
             throw new Error(
               `Failed to delete Soul '${soulId}': ${error instanceof Error ? error.message : String(error)}; ` +
                 `${memoriesGone}scanned Soul rows may already be deleted, ` +
-                `and the Agent record was not deleted, with its key files kept.`,
+                `and ${agentRowState}, with its key files kept.`,
               { cause: error },
             );
           }
@@ -1324,7 +1364,7 @@ export function register(program: Command): void {
         const failure = new Error(
           `The Soul deletion for agent '${id}' could not be confirmed: ${error instanceof Error ? error.message : String(error)}; ` +
           `${memoriesGone}these scanned Soul rows may remain, ` +
-          `and the Agent record was not deleted, with its key files kept: ${soulIds.join(", ") || "(none scanned)"}.`,
+          `and ${agentRowState}, with its key files kept: ${soulIds.join(", ") || "(none scanned)"}.`,
           { cause: error },
         );
         if (error instanceof Error) failure.name = error.name;
@@ -1333,7 +1373,7 @@ export function register(program: Command): void {
       if (remainingIds.length > 0) {
         throw new Error(
           `The Soul deletion for agent '${id}' was not confirmed; ${memoriesGone}` +
-            `these Soul rows remain, and the Agent record was not deleted, with its key files kept: ${remainingIds.join(", ")}.`,
+            `these Soul rows remain, and ${agentRowState}, with its key files kept: ${remainingIds.join(", ")}.`,
         );
       }
 
@@ -1346,7 +1386,7 @@ export function register(program: Command): void {
       } catch (error) {
         console.error(
           `Error: the MemoryHostSource scan for '${id}' failed (${error instanceof Error ? error.message : String(error)}); ` +
-            `${memoriesGone}the Soul rescan found no rows left, the Agent row was not deleted, and its key files were kept.`,
+            `${memoriesGone}the Soul rescan found no rows left, ${agentRowState}, and its key files were kept.`,
         );
         process.exitCode = 1;
         return;
@@ -1361,7 +1401,7 @@ export function register(program: Command): void {
             "that run also expires and archives other agents' eligible rows)";
         console.error(
           `Error: ${leftoverPointers.length} memory pointer row(s) for '${id}' point to a Memory that is no longer stored: ${leftoverPointers.join(", ")}. ` +
-            `${MemoriesGone}The Soul rescan found no rows left, the Agent row was not deleted, and its key files were kept. ` +
+            `${MemoriesGone}The Soul rescan found no rows left, ${agentRowState}, and its key files were kept. ` +
             `Clean them on ${instance.baseUrl} with ${cleanup}; for that run, set FLAIR_ADMIN_PASS to the administrator password and unset FLAIR_TOKEN. ` +
             "Then run this command again.",
         );
@@ -1371,8 +1411,11 @@ export function register(program: Command): void {
 
       // Delete the Agent row through the server's administrator command, with
       // the version the second preparation confirmed.
-      const removal = await removeAgentViaAdminMutation(mutationTarget, id, expectedVersion);
-      if (removal.kind !== "deleted") {
+      // No Agent row to remove on the absent path, and no second preparation
+      // after the purge: the purge, the Soul deletes and the pointer check are
+      // the whole run there.
+      const removal = absentRow ? null : await removeAgentViaAdminMutation(mutationTarget, id, expectedVersion);
+      if (removal && removal.kind !== "deleted") {
         const dependents = `${MemoriesGone}The Soul rescan found no rows left. `;
         let detail: string;
         let state = "The Agent row may remain, and its key files were kept. ";
@@ -1414,7 +1457,9 @@ export function register(program: Command): void {
         console.log("Key files preserved (--keep-keys).");
       }
 
-      console.log(`\n✅ Agent '${id}' removed successfully`);
+      console.log(absentRow
+        ? `\n✅ The rows left for '${id}' were deleted; it had no Agent row.`
+        : `\n✅ Agent '${id}' removed successfully`);
     });
 
   addAdminPassOptions(

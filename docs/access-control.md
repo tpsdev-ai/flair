@@ -793,6 +793,16 @@ refusal stops the command before anything is deleted. It scans the agent's
 Rows the agent owns in other tables, such as its workspace state, are left in
 place.
 
+An id whose `Agent` record is already gone is not refused. That state is normal:
+`flair mcp revoke` deletes the record only, and a removal can lose the record to
+another administrator between its purge and its last step. The command says
+that no `Agent` row exists for the id, how many `Memory` and `Soul` rows carry
+it, asks for the same confirmation, requires an absent row at the second
+preparation too, and then runs the purge, the `Soul` deletes and the pointer
+check above with no `remove`. It prints `The rows left for '<id>' were deleted;
+it had no Agent row.` When nothing at all is left, it keeps today's refusal:
+`no agent '<id>' exists; nothing was deleted.`
+
 #### 5. A bot reaches another OAuth-protected MCP server as itself
 
 **Goal:** `bob-the-bot` calls the MCP server at `https://mcp.acme.example`
