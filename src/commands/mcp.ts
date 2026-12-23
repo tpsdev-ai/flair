@@ -253,42 +253,37 @@ function checkManifestDir(manifestDir: string): void {
     if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
   }
 
-  if (finalStat !== undefined) {
-    if (finalStat.isSymbolicLink()) {
-      throw new Error(`manifest directory ${manifestDir} is a symlink; replace it with a real directory`);
-    }
-    if (!finalStat.isDirectory()) {
-      throw new Error(`manifest directory ${manifestDir} is not a directory`);
-    }
-    if (uid !== undefined && manifestComponentOwner(final, finalStat) !== uid) {
-      throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
-    }
-    if (uid !== undefined && (finalStat.mode & 0o022) !== 0) {
-      throw new Error(
-        `manifest directory ${manifestDir} is group- or world-writable; ` +
-          "remove group and world write from it (chmod go-w), then retry",
-      );
-    }
-    const resolved = realpathSync.native(final);
-    const parts = resolved.split(sep).filter((part) => part.length > 0);
-    let current: string = sep;
-    for (let i = 0; i < parts.length - 1; i += 1) {
-      current = current === sep ? sep + parts[i] : current + sep + parts[i];
-      checkAncestor(current, false);
-    }
-    const resolvedStat = lstatSync(resolved);
-    if (resolvedStat.isSymbolicLink() || !resolvedStat.isDirectory()) {
-      throw new Error(`manifest directory ${manifestDir} is not a directory`);
-    }
-    if (uid !== undefined && manifestComponentOwner(resolved, resolvedStat) !== uid) {
-      throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
-    }
-    if (uid !== undefined && (resolvedStat.mode & 0o022) !== 0) {
-      throw new Error(
-        `manifest directory ${manifestDir} is group- or world-writable; ` +
-          "remove group and world write from it (chmod go-w), then retry",
-      );
-    }
+  if (finalStat === undefined) return;
+  // A link here is accepted like one above it: its owner is checked, then its target below.
+  if (finalStat.isSymbolicLink()) checkAncestor(final, true);
+  let resolved: string;
+  try {
+    resolved = realpathSync.native(final);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    throw new Error(
+      `manifest directory ${manifestDir} is a symlink to a directory that does not exist; ` +
+        "create that directory or correct the link, then retry",
+    );
+  }
+  const parts = resolved.split(sep).filter((part) => part.length > 0);
+  let current: string = sep;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    current = current === sep ? sep + parts[i] : current + sep + parts[i];
+    checkAncestor(current, false);
+  }
+  const resolvedStat = lstatSync(resolved);
+  if (!resolvedStat.isDirectory()) {
+    throw new Error(`manifest directory ${manifestDir} is not a directory`);
+  }
+  if (uid !== undefined && manifestComponentOwner(resolved, resolvedStat) !== uid) {
+    throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
+  }
+  if (uid !== undefined && (resolvedStat.mode & 0o022) !== 0) {
+    throw new Error(
+      `manifest directory ${manifestDir} is group- or world-writable; ` +
+        "remove group and world write from it (chmod go-w), then retry",
+    );
   }
 }
 

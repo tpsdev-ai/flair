@@ -345,38 +345,51 @@ describe("MCP manifest atomic replacement", () => {
     await revokeEarlier(ops.fetchImpl);
   }, 20_000);
 
-  test.skipIf(process.platform === "win32")("POSIX: refuses a symlinked manifest parent directory before key creation or ops calls on grant (#3329)", async () => {
-    let calls = 0;
-    const fetchImpl = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
+  test.skipIf(process.platform === "win32")("POSIX: grant and revoke work through a manifest directory that is a symlink, and keep the link (#3329)", async () => {
+    const ops = operations();
     const realParent = join(root, "real-manifest-dir");
     const linkParent = join(root, "link-manifest-dir");
-    mkdirSync(realParent, { recursive: true, mode: 0o700 });
+    mkdirSync(realParent, { mode: 0o700 });
     symlinkSync(realParent, linkParent);
-    await expect(
-      grantMcpClient({ ...params("symlink-client"), manifestPath: join(linkParent, "mcp-clients.json") }, { fetchImpl }),
-    ).rejects.toThrow(/manifest directory .* is a symlink/);
-    expect(calls).toBe(0);
-    expect(existsSync(keysDir)).toBe(false);
-    expect(existsSync(join(realParent, "mcp-clients.json"))).toBe(false);
+    const linkedManifest = join(linkParent, "mcp-clients.json");
+    await grantMcpClient({ ...params("symlink-client"), manifestPath: linkedManifest }, { fetchImpl: ops.fetchImpl });
+    expect(readMcpClientManifest(join(realParent, "mcp-clients.json")).map((e) => e.name)).toEqual(["symlink-client"]);
+    await revokeMcpClient({ ...params("symlink-client"), manifestPath: linkedManifest }, { fetchImpl: ops.fetchImpl });
+    expect(readMcpClientManifest(join(realParent, "mcp-clients.json"))).toEqual([]);
+    expect(readdirSync(realParent)).toEqual(["mcp-clients.json"]);
+    expect(lstatSync(linkParent).isSymbolicLink()).toBe(true);
   });
 
-  test.skipIf(process.platform === "win32")("POSIX: refuses a symlinked manifest parent directory before ops calls on revoke (#3329)", async () => {
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a symlinked manifest directory whose link or target fails the check, before any ops call or key change (#3329)", async () => {
     const ops = await seed();
-    const realParent = join(root, "real-revoke-dir");
-    const linkParent = join(root, "link-revoke-dir");
-    mkdirSync(realParent, { recursive: true, mode: 0o700 });
-    const seededManifest = join(realParent, "mcp-clients.json");
-    writeFileSync(seededManifest, ops.bytes, { mode: 0o600 });
+    const realParent = join(root, "real-refused-dir");
+    const linkParent = join(root, "link-refused-dir");
+    mkdirSync(realParent, { mode: 0o700 });
+    writeFileSync(join(realParent, "mcp-clients.json"), ops.bytes, { mode: 0o600 });
     symlinkSync(realParent, linkParent);
+    const keysBefore = readdirSync(keysDir).sort();
+    const foreign = process.getuid!() + 1;
+    const resolvedParent = realpathSync.native(realParent);
     let calls = 0;
-    const fetchImpl = (async () => { calls++; return new Response("{}"); }) as unknown as typeof fetch;
-
-    await expect(
-      revokeMcpClient({ ...params(earlier[0]), manifestPath: join(linkParent, "mcp-clients.json") }, { fetchImpl }),
-    ).rejects.toThrow(/manifest directory .* is a symlink/);
+    const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
+    const cases: Array<[() => void, string]> = [
+      [() => setManifestComponentOwnerForTests((p) => (p === linkParent ? foreign : undefined)), `has symbolic-link component ${linkParent} owned by uid ${foreign}`],
+      [() => setManifestComponentOwnerForTests((p) => (p === resolvedParent ? foreign : undefined)), "is not owned by the current user"],
+      [() => chmodSync(realParent, 0o770), "is group- or world-writable; remove group and world write from it (chmod go-w), then retry"],
+      [() => renameSync(realParent, `${realParent}-moved`), "is a symlink to a directory that does not exist; create that directory or correct the link, then retry"],
+      [() => symlinkSync(linkParent, realParent), "ELOOP"],
+    ];
+    for (const [arrange, reason] of cases) {
+      setManifestComponentOwnerForTests(undefined);
+      arrange();
+      const message = reason === "ELOOP" ? reason : `manifest directory ${linkParent} ${reason}`;
+      const manifestPath = join(linkParent, "mcp-clients.json");
+      await expect(grantMcpClient({ ...params("symlink-refused"), manifestPath }, { fetchImpl: noFetch })).rejects.toThrow(message);
+      await expect(revokeMcpClient({ ...params(earlier[0]), manifestPath }, { fetchImpl: noFetch })).rejects.toThrow(message);
+    }
     expect(calls).toBe(0);
-    expect(readFileSync(seededManifest)).toEqual(ops.bytes);
-    expect(existsSync(join(keysDir, `${earlier[0]}.key`))).toBe(true);
+    expect(readdirSync(keysDir).sort()).toEqual(keysBefore);
+    expect(readFileSync(join(`${realParent}-moved`, "mcp-clients.json"))).toEqual(ops.bytes);
   });
 
   test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: late revoke refusal preserves the cause and reports the delete acknowledgement, removed paths and pending manifest update (#3329)", async () => {

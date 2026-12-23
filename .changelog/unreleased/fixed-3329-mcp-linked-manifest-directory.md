@@ -1,0 +1,1 @@
+- **MCP grant and revoke accept a manifest directory that is a symlink, such as a `~/.flair` moved to another disk.** The link must belong to you or root, and the directory it points to must pass the same check as any other. A directory that its group or others can write to is refused, with the `chmod go-w` that repairs it.
