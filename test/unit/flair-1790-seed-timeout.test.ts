@@ -16,6 +16,8 @@ import {
   seedAgentViaOpsApi,
   seedFederationInstanceViaOpsApi,
 } from "../../src/cli.js";
+import { commandInstanceGuard, InstanceGuardRefusal, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.js";
+import { provableLoopbackIo } from "../helpers/simulated-instance-guard.ts";
 
 /** The shape `AbortSignal.timeout` raises: a DOMException named TimeoutError. */
 function timeoutError(): Error {
@@ -313,6 +315,24 @@ describe("flair#1790 — the same wrap on the federation-instance seed", () => {
     } finally {
       c.restore();
       f.restore();
+    }
+  });
+
+  test("the retry goes through the caller's guarded fetch: a proxy setting that appears first stops it; 1 call", async () => {
+    const env: Record<string, string> = {};
+    resetCommandInstanceGuards({ io: provableLoopbackIo(), env });
+    const guarded = commandInstanceGuard("--admin-pass", { httpUrl: "http://127.0.0.1:19926", opsUrl: "http://127.0.0.1:19925" });
+    const f = installFetch((_call, _i, abort) => { env.HTTP_PROXY = "http://proxy.invalid"; abort(); throw timeoutError(); });
+    const c = captureConsole();
+    try {
+      const err = await seedFederationInstanceViaOpsApi(19925, "inst-1", "pk", "hub", "admin", "pw", guarded as typeof fetch).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(InstanceGuardRefusal);
+      expect(c.warn[0]).toContain("retrying once");
+      expect(f.calls.length).toBe(1);
+    } finally {
+      c.restore();
+      f.restore();
+      resetCommandInstanceGuards();
     }
   });
 

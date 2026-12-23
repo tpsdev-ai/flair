@@ -3389,6 +3389,7 @@ export async function verifyAuditLog(
   opsUrl: string,
   adminUser: string | undefined,
   adminPass: string | undefined,
+  readFetch?: typeof fetch,
 ): Promise<AuditVerifyResult> {
   // Resolve an agent + key to sign the probe writes with — identical
   // resolution to verifySemanticSearch (flair#1501) so the two probes agree on
@@ -3449,7 +3450,7 @@ export async function verifyAuditLog(
     // Read the audit trail back over the ops API.
     let auditRes: Response;
     try {
-      auditRes = await fetch(`${opsUrl.replace(/\/+$/, "")}/`, {
+      auditRes = await (readFetch ?? fetch)(`${opsUrl.replace(/\/+$/, "")}/`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -3465,6 +3466,7 @@ export async function verifyAuditLog(
         signal: AbortSignal.timeout(10_000),
       });
     } catch (err: unknown) {
+      if (err instanceof InstanceGuardRefusal) throw err;
       const message = err instanceof Error ? err.message : String(err);
       return { state: "skipped", reason: "probe-failed", detail: `ops API unreachable at ${opsUrl} (${message.slice(0, 80)})` };
     }
@@ -3499,6 +3501,7 @@ export async function verifyAuditLog(
       detail: `probe made 2 writes; read_audit_log returned ${writeEntries.length} write ${writeEntries.length === 1 ? "entry" : "entries"}`,
     };
   } catch (err: unknown) {
+    if (err instanceof InstanceGuardRefusal) throw err;
     if (err instanceof KeyLoadError) {
       return { state: "skipped", reason: "key-load", detail: err.message };
     }
@@ -4185,6 +4188,7 @@ export async function seedFederationInstanceViaOpsApi(
   role: string,
   adminUser: string,
   adminPass?: string,
+  fetchImpl?: typeof fetch,
 ): Promise<void> {
   const url = typeof opsPortOrUrl === "number"
     ? `http://127.0.0.1:${opsPortOrUrl}/`
@@ -4210,6 +4214,7 @@ export async function seedFederationInstanceViaOpsApi(
     url,
     auth,
     body,
+    fetchImpl,
     kind: "Federation Instance",
     noun: "federation instance",
     tableName: "flair.Instance",
@@ -4290,7 +4295,7 @@ export async function reconcileFederationInstanceViaOpsApi(
       return { action: "updated", id: decision.id };
     default:
       // The create path keeps the insert (and its retry/401 guidance) unchanged.
-      await seedFederationInstanceViaOpsApi(opsPortOrUrl, create.instanceId, create.publicKey, "hub", adminUser, adminPass);
+      await seedFederationInstanceViaOpsApi(opsPortOrUrl, create.instanceId, create.publicKey, "hub", adminUser, adminPass, opts?.fetchImpl);
       await assertSingleInstanceRowAfterWrite(endpoint, create.instanceId);
       return { action: "created", id: create.instanceId };
   }

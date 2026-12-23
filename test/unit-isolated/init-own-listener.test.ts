@@ -65,7 +65,7 @@ function runInit(proof: "own" | "foreign" | "other-pid" | "missing" | "declared"
       const creation = ${JSON.stringify(creation)};
       const { provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
       const { resetCommandInstanceGuards } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/guarded-instance-fetch.js")).href)});
-      if (creation) resetCommandInstanceGuards({ io: provableLoopbackIo(), env: {} });
+      resetCommandInstanceGuards({ io: provableLoopbackIo(), env: {} });
       let holders = [child.pid];
       const stored = new Map();
       globalThis.fetch = async (url, options = {}) => {

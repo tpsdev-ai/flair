@@ -6,15 +6,27 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
+import nacl from "tweetnacl";
+
+/** A seed whose public key's standard base64 contains `+` or `/`. */
+function seedWithUrlAlphabet(): Buffer {
+  for (let i = 0; i < 1000; i++) {
+    const seed = Buffer.alloc(32);
+    seed[0] = i & 0xff;
+    seed[1] = (i >> 8) & 0xff;
+    if (Buffer.from(nacl.sign.keyPair.fromSeed(seed).publicKey).toString("base64").match(/[+/]/)) return seed;
+  }
+  throw new Error("no seed found");
+}
 
 const CLI = pathToFileURL(join(import.meta.dir, "../../src/cli.ts")).href;
 
 /** `flair init --target <hub> --remote --agent-id` against an in-memory ops API. */
-function runRemoteInit(home: string, options: { target?: string; opsTarget?: string; guard?: "foreign" | "proxy" | "matching"; replay?: string[]; observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean; storedAgent?: { id: string; kind: string; publicKey: string }; stage?: string; failure?: string } = {}) {
+function runRemoteInit(home: string, options: { target?: string; opsTarget?: string; guard?: "foreign" | "proxy" | "matching"; replay?: string[]; env?: Record<string, string>; observeFirstWrite?: string; umaskZero?: boolean; operatorAgentRow?: boolean; storedAgent?: { id: string; kind: string; publicKey: string }; stage?: string; failure?: string; instances?: Array<Record<string, unknown>>; switchAfter?: { path?: string; operation?: string; op?: string; nth: number; change: "holder" | "proxy" } } = {}) {
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(FLAIR_|HARPER_|HDB_|FABRIC_|TPS_TEST_ROOT$|ROOTPATH$)/.test(key),
   ));
-  Object.assign(env, { HOME: home, USERPROFILE: home, NO_COLOR: "1" });
+  Object.assign(env, { HOME: home, USERPROFILE: home, NO_COLOR: "1" }, options.env);
   const args = options.replay ?? ["init", "--target", options.target ?? "https://hub.invalid:9926", "--ops-target", options.opsTarget ?? "https://hub.invalid:9925",
     "--remote", "--force", "--admin-pass", "fixture-admin-pass", "--agent-id", "hub-first",
     "--keys-dir", join(home, "keys"), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"];
@@ -30,13 +42,31 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
     const stage = ${JSON.stringify(options.stage ?? "")};
     const failure = ${JSON.stringify(options.failure ?? "")};
     const guard = ${JSON.stringify(options.guard)};
+    const switchAfter = ${JSON.stringify(options.switchAfter ?? null)};
+    const switchLog = ${JSON.stringify(join(home, "switch.at"))};
+    let guardPid = 4242;
+    const guardEnv = {};
     if (guard) {
       const { resetCommandInstanceGuards } = await import(${JSON.stringify(new URL("../../src/lib/guarded-instance-fetch.ts", import.meta.url).href)});
-      const { foreignLoopbackIo, provableLoopbackIo } = await import(${JSON.stringify(new URL("../helpers/simulated-instance-guard.ts", import.meta.url).href)});
-      resetCommandInstanceGuards({
-        io: guard === "foreign" ? foreignLoopbackIo() : provableLoopbackIo(),
-        env: guard === "proxy" ? { HTTP_PROXY: "http://proxy.invalid" } : {},
-      });
+      const { LSOF_PATH, PS_PATH } = await import(${JSON.stringify(new URL("../../src/lib/listener-table.ts", import.meta.url).href)});
+      const commandLine = guard === "foreign" ? "/usr/bin/socat TCP-LISTEN:9,fork TCP:198.51.100.7:9" : "node /simulated/node_modules/harper/dist/bin/harper.js run .";
+      if (guard === "proxy") guardEnv.HTTP_PROXY = "http://proxy.invalid";
+      const io = {
+        platform: "darwin",
+        run: (file, args) => {
+          if (file === LSOF_PATH) {
+            const ports = args.find((a) => a.startsWith("-iTCP:")).slice(6).split(",");
+            const lines = ["p" + guardPid];
+            ports.forEach((port, i) => lines.push("f" + (10 + i), "tIPv4", "n127.0.0.1:" + port));
+            return lines.join("\\n") + "\\n";
+          }
+          if (file === PS_PATH && args.includes("lstart=")) return "Tue Oct 13 06:46:06 2026\\n";
+          if (file === PS_PATH && args.includes("command=")) return commandLine + "\\n";
+          throw Object.assign(new Error("spawn " + file + " ENOENT"), { code: "ENOENT" });
+        },
+        readFile: (path) => { throw new Error("the macOS readers must not read " + path); },
+      };
+      resetCommandInstanceGuards({ io, env: guardEnv });
       const { setInstancePairOsReadsForTests } = await import(${JSON.stringify(new URL("../../src/lib/local-instance-pair.ts", import.meta.url).href)});
       setInstancePairOsReadsForTests({
         listeners: () => ({ kind: "listeners", pids: [4242] }),
@@ -45,7 +75,7 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
       });
     }
     const rows = new Map();
-    let instances = [];
+    let instances = ${JSON.stringify(options.instances ?? [])};
     const agentFile = ${JSON.stringify(join(home, "stored-agent.json"))};
     let storedAgent = ${JSON.stringify(options.storedAgent ?? null)} ?? (existsSync(agentFile) ? JSON.parse(readFileSync(agentFile, "utf8")) : null);
     const storeAgent = (body) => {
@@ -54,12 +84,22 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
       writeFileSync(agentFile, JSON.stringify(storedAgent));
     };
     const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+    let switchSeen = 0;
     globalThis.fetch = async (input, init) => {
       const url = new URL(String(input));
+      const body = init && typeof init.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : null;
       if (new Headers(init?.headers).has("Authorization")) appendFileSync(log + ".auth", "1");
       if (!init?.body) appendFileSync(log, JSON.stringify({ path: url.pathname, method: init?.method ?? "GET", redirect: init?.redirect }) + "\\n");
-      if (init && typeof init.body === "string" && init.body.startsWith("{")) {
-        const body = JSON.parse(init.body);
+      if (switchAfter && (!switchAfter.path || url.pathname.startsWith(switchAfter.path)) &&
+          (!switchAfter.operation || body?.operation === switchAfter.operation) &&
+          (!switchAfter.op || body?.op === switchAfter.op) &&
+          ++switchSeen === switchAfter.nth) {
+        if (switchAfter.change === "proxy") guardEnv.HTTP_PROXY = "http://proxy.invalid";
+        else guardPid++;
+        const records = existsSync(log) ? readFileSync(log, "utf8").trim().split("\\n").filter(Boolean).length : 0;
+        writeFileSync(switchLog, String(records));
+      }
+      if (body) {
         appendFileSync(log, JSON.stringify({ ...body, path: url.pathname, url: url.href, method: init.method, redirect: init.redirect }) + "\\n");
         if (url.pathname === "/AgentAdminMutation" && init.method === "POST") {
           if (body.op === "recheck") return json({ op: body.op, stored: { id: body.id }, fence_cleared: false });
@@ -88,6 +128,11 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
           if (body.operation === "search_by_id" && body.table === "Agent") return json(storedAgent ? [storedAgent] : []);
           if (body.operation === "get_configuration") return json({ http: { port: 29926 }, operationsApi: { network: { port: 29925 } } });
           if (body.operation === "sql") return json(instances);
+          if (body.operation === "update" && body.table === "Instance") {
+            const ids = body.records.map((r) => r.id);
+            instances = instances.map((row) => ({ ...row, ...body.records.find((r) => r.id === row.id) }));
+            return json({ message: "updated " + ids.length + " of " + ids.length + " records", update_hashes: ids, skipped_hashes: [] });
+          }
           if (body.operation === "insert" && body.table === "Instance") { instances = [...instances, ...body.records]; return json({ inserted_hashes: [] }); }
           return json({});
         }
@@ -153,6 +198,37 @@ describe("flair init --remote hub registration (flair#2433)", () => {
     for (const call of skill) expect(call.redirect).toBe("error");
   }, 60_000);
 
+  const existing = (id: string) => ({ id, role: "spoke", publicKey: Buffer.alloc(32, 3).toString("base64url"), status: "active", createdAt: new Date().toISOString() });
+  const withoutAgent = ["init", "--target", "http://127.0.0.1:29926", "--ops-target", "http://127.0.0.1:29925",
+    "--remote", "--force", "--admin-pass", "fixture-admin-pass", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"];
+  const converted: Array<[string, { replay?: string[]; instances?: Array<Record<string, unknown>>; switchAfter: { path?: string; operation?: string; op?: string; nth: number }; forbid: (record: any) => boolean }]> = [
+    ["the federation read", { switchAfter: { path: "/AgentAdminMutation", op: "prepare", nth: 1 }, forbid: (r) => r.operation === "sql" }],
+    ["the federation role update", { instances: [existing("existing")], switchAfter: { operation: "sql", nth: 1 }, forbid: (r) => r.operation === "update" }],
+    ["the federation insert", { switchAfter: { operation: "sql", nth: 1 }, forbid: (r) => r.operation === "insert" && r.table === "Instance" }],
+    ["the federation read after the write", { switchAfter: { operation: "insert", nth: 1 }, forbid: (r) => r.operation === "sql" }],
+    ["the federation read after the role update", { instances: [existing("existing")], switchAfter: { operation: "update", nth: 1 }, forbid: (r) => r.operation === "sql" }],
+    ["the skill seed", { switchAfter: { path: "/OrgSkillAssignment/", nth: 2 }, forbid: (r) => r.method === "PUT" }],
+    ["the federation read without --agent-id", { replay: withoutAgent, switchAfter: { path: "/OrgSkillAssignment/", nth: 1 }, forbid: (r) => r.operation !== undefined || r.method === "PUT" }],
+    ["the skill seed without --agent-id", { replay: withoutAgent, switchAfter: { operation: "sql", nth: 2 }, forbid: (r) => r.operation === undefined }],
+    ["the skill seed without --agent-id and --remote", { replay: withoutAgent.filter((arg) => arg !== "--remote"), switchAfter: { path: "/OrgSkillAssignment/", nth: 1 }, forbid: () => true }],
+  ];
+  for (const [name, opts] of converted) {
+    for (const change of ["holder", "proxy"] as const) {
+      test(`remote init refuses ${name} when the ${change} changes`, () => {
+        const home = tempDir("irh-switch-");
+        const result = runRemoteInit(home, { ...local, guard: "matching", ...opts, switchAfter: { ...opts.switchAfter, change } });
+        const out = result.stdout + result.stderr;
+        expect(result.status, out).toBe(1);
+        expect(out).not.toContain("Remote Flair initialized");
+        expect(out).toContain(change === "proxy" ? "HTTP_PROXY" : "unproven_local_instance");
+        expect(existsSync(join(home, "switch.at")), out).toBe(true);
+        const marker = Number(readFileSync(join(home, "switch.at"), "utf8"));
+        const records = readFileSync(join(home, "ops.jsonl"), "utf8").trim().split("\n").filter(Boolean).slice(marker).map((line) => JSON.parse(line));
+        expect(records.filter(opts.forbid), out).toEqual([]);
+      }, 60_000);
+    }
+  }
+
   for (const stage of ["prepare", "insertAgent"]) {
     test(`remote init replays local recovery after a lost ${stage} answer`, () => {
       const home = tempDir("irh-replay-");
@@ -214,8 +290,100 @@ describe("flair init --remote hub registration (flair#2433)", () => {
     expect(calls.filter(c => c.path === "/AgentAdminMutation").map(c => c.op)).toEqual(["prepare", "insertAgent"]);
   }, 60_000);
 
+  for (const [name, target, opsTarget, guard, refusal] of [
+    ["a remote HTTPS target", "https://hub.invalid:9926", "https://hub.invalid:9925", undefined, null],
+    ["a proven local instance", "http://127.0.0.1:29926", "http://127.0.0.1:29925", "matching", null],
+    ["a remote plain HTTP target", "http://hub.invalid:9926", "http://hub.invalid:9925", undefined, "credential_destination_refused"],
+    ["a local listener that is not Harper", "http://127.0.0.1:29926", "http://127.0.0.1:29925", "foreign", "unproven_local_instance"],
+    ["a local target behind a proxy setting", "http://127.0.0.1:29926", "http://127.0.0.1:29925", "proxy", "HTTP_PROXY"],
+  ] as const) {
+    for (const remote of [true, false]) test(`init --target ${remote ? "with" : "without"} --remote and without --agent-id ${refusal ? "refuses" : "accepts"} ${name}`, () => {
+      const home = tempDir("irh-no-agent-");
+      const result = runRemoteInit(home, { guard, replay: ["init", "--target", target, "--ops-target", opsTarget,
+        ...(remote ? ["--remote"] : []), "--force", "--admin-pass", "fixture-admin-pass", "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"] });
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(refusal ? 1 : 0);
+      expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(refusal === null);
+      if (refusal) {
+        expect(out).toContain(refusal);
+        expect(out).not.toContain("Remote Flair initialized");
+      } else {
+        expect(out).toContain("Remote Flair initialized");
+      }
+    }, 60_000);
+  }
+
+  for (const source of ["FLAIR_ADMIN_PASS", "~/.flair/admin-pass", "--admin-pass-file"] as const) {
+    const explicit = source === "--admin-pass-file";
+    test(`init --target on a proven local instance ${explicit ? "accepts" : "does not fall back to"} ${source}`, () => {
+      const home = tempDir("irh-pass-source-");
+      const file = join(home, ".flair", "admin-pass");
+      if (source !== "FLAIR_ADMIN_PASS") {
+        mkdirSync(join(home, ".flair"), { mode: 0o700 });
+        writeFileSync(file, "fixture-admin-pass\n", { mode: 0o600 });
+      }
+      const replay = withoutAgent.filter((arg) => arg !== "--admin-pass" && arg !== "fixture-admin-pass");
+      const result = runRemoteInit(home, {
+        guard: "matching",
+        env: source === "FLAIR_ADMIN_PASS" ? { FLAIR_ADMIN_PASS: "fixture-admin-pass" } : undefined,
+        replay: explicit ? [...replay, "--admin-pass-file", file] : replay,
+      });
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(explicit ? 0 : 1);
+      expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(explicit);
+      if (explicit) expect(out).toContain("Remote Flair initialized");
+      else expect(out).toContain("--admin-pass is required with --target/--ops-target");
+    }, 60_000);
+  }
+
+  const forms: Array<[string, (bytes: Buffer) => string, boolean]> = [
+    ["base64url", (b) => b.toString("base64url"), true],
+    ["padded base64url", (b) => b.toString("base64url") + "=", true],
+    ["standard base64", (b) => b.toString("base64"), true],
+    ["standard base64 without padding", (b) => b.toString("base64").replace(/=+$/, ""), true],
+    ["hex lower case", (b) => b.toString("hex"), true],
+    ["hex upper case", (b) => b.toString("hex").toUpperCase(), true],
+    ["a different key as base64url", () => Buffer.alloc(32, 8).toString("base64url"), false],
+    ["a different key in padded base64", () => Buffer.alloc(32, 8).toString("base64"), false],
+    ["a different key in standard base64 without padding", () => Buffer.alloc(32, 8).toString("base64").replace(/=+$/, ""), false],
+    ["a different key in hex", () => Buffer.alloc(32, 8).toString("hex"), false],
+    ["a stored value that is not a key", () => "not a key", false],
+  ];
+  for (const [name, encode, continues] of forms) {
+    test(`remote init re-run with a stored key in ${name}`, () => {
+      const home = tempDir("irh-rerun-form-");
+      mkdirSync(join(home, "keys"), { recursive: true });
+      writeFileSync(join(home, "keys", "hub-first.key"), seedWithUrlAlphabet(), { mode: 0o600 });
+      const first = runRemoteInit(home, { stage: "insertAgent", failure: "lost" });
+      expect(first.status, first.stdout + first.stderr).toBe(1);
+      const storedAgent = JSON.parse(readFileSync(join(home, "stored-agent.json"), "utf8"));
+      storedAgent.publicKey = encode(Buffer.from(storedAgent.publicKey, "base64url"));
+      const keyPath = join(home, "keys", "hub-first.key");
+      const key = readFileSync(keyPath);
+      const log = join(home, "ops.jsonl");
+      const before = readFileSync(log, "utf8").trim().split("\n").length;
+      const result = runRemoteInit(home, { storedAgent });
+      const out = result.stdout + result.stderr;
+      expect(result.status, out).toBe(continues ? 0 : 1);
+      expect(readFileSync(keyPath)).toEqual(key);
+      const calls = readFileSync(log, "utf8").trim().split("\n").slice(before).map(line => JSON.parse(line));
+      if (continues) {
+        expect(result.stdout).toContain("already registered with this key");
+        expect(result.stdout).not.toContain("registered on remote instance");
+        expect(calls.filter(c => c.path === "/AgentAdminMutation")).toEqual([]);
+        expect(calls.filter(c => c.operation === "search_by_id").map(c => [c.table, c.ids])).toEqual([["Agent", ["hub-first"]]]);
+      } else {
+        expect(result.stderr).toContain("bootstrap_roster_not_empty");
+        expect(result.stdout).not.toContain("already registered with this key");
+        expect(result.stdout).not.toContain("Remote Flair initialized");
+        expect(calls.filter(c => c.path === "/AgentAdminMutation").map(c => c.op)).toEqual(["prepare"]);
+        expect(calls.filter(c => c.method === "PUT")).toEqual([]);
+      }
+    }, 60_000);
+  }
+
   for (const refusal of [
-    "a stored different key", "a stored key in padded base64", "a stored key in hex", "a local seed file in base64",
+    "a stored different key", "a local seed file in base64",
     "stored kind surface", "stored kind service", "stored kind null",
   ] as const) {
     test(`remote init re-run attempts bootstrap for ${refusal}`, () => {
@@ -224,10 +392,7 @@ describe("flair init --remote hub registration (flair#2433)", () => {
       expect(first.status, first.stdout + first.stderr).toBe(1);
       const storedAgent = JSON.parse(readFileSync(join(home, "stored-agent.json"), "utf8"));
       const keyPath = join(home, "keys", "hub-first.key");
-      const publicKey = Buffer.from(storedAgent.publicKey, "base64url");
       if (refusal === "a stored different key") storedAgent.publicKey = Buffer.alloc(32, 8).toString("base64url");
-      else if (refusal === "a stored key in padded base64") storedAgent.publicKey = publicKey.toString("base64");
-      else if (refusal === "a stored key in hex") storedAgent.publicKey = publicKey.toString("hex");
       else if (refusal === "a local seed file in base64") writeFileSync(keyPath, readFileSync(keyPath).toString("base64"));
       else storedAgent.kind = { "stored kind surface": "surface", "stored kind service": "service", "stored kind null": null }[refusal];
       const key = readFileSync(keyPath);

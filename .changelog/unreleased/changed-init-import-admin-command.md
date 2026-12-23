@@ -6,7 +6,7 @@
   agent ID and `--skip-start` defers key generation and registration.
   Local init, init on a running remote instance, and import can be run again
   after their Agent was created. They continue when the stored kind may act and
-  the stored public key is exactly the unpadded base64url form of the key
+  the stored public key, in hex, base64 or base64url, is the key
   derived from the selected private key. Init needs a raw 32-byte seed file for
   this. Import uses a private key already on disk in place of the exported one.
   Fabric provisioning keeps its existing creation path.
