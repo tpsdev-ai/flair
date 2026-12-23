@@ -442,7 +442,7 @@ describe("MCP manifest atomic replacement", () => {
     expect(readdirSync(keysDir).sort()).toEqual(
       earlier.slice(1).flatMap(n => [`${n}.key`, `${n}.pub`]).sort()
     );
-    expect(err.message).toEndWith(`The manifest still needs updating: correct that, then run \`flair mcp revoke ${entry.name}\` again.`);
+    expect(err.message).toContain(`The manifest still needs updating: correct that, then run \`flair mcp revoke ${entry.name}\` again with the same options.`);
     expect(err.cause).toBeInstanceOf(Error);
     expect((err.cause as Error).message).toContain("is not owned by the current user");
     expect(readFileSync(seededManifest)).toEqual(ops.bytes);

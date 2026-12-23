@@ -864,17 +864,22 @@ it. When `flair agent remove bob-the-bot` deletes the `Agent` record (on an
 instance whose server has the `remove` command), the path answers 404. An authorization server that fetched the document earlier can keep
 using its cached copy until that copy expires.
 
-For a machine client that calls Flair's own `/mcp` surface, `flair principal
-disable bob-the-bot` stops its tool calls with a token it already holds and
-with a newly minted one. It does not withdraw the metadata document, so an
-authorization server can still mint tokens; the `/mcp` surface refuses them.
-To remove the client, run `flair agent remove bob-the-bot` first (it purges its
-Memory and Soul rows), then `flair mcp revoke bob-the-bot`: the row is already
-absent, so revoke finishes the local key-file and manifest cleanup on the
-instance that publishes the entry's issuer. `--keep-keys` keeps the key files.
-If the server is too old for `remove`, revoke refuses with the upgrade
-sentence; `flair principal disable bob-the-bot` is the way to stop the client
-until the server is upgraded.
+When a machine client calls Flair's own `/mcp` surface with tokens whose subject
+is linked to its agent (`flair principal link`), `flair principal disable
+bob-the-bot` stops its tool calls, with a token it already holds and with a newly
+minted one. An authorization server can still mint such tokens; the `/mcp`
+surface refuses them. A token whose subject is linked to another agent, or to one
+the server provisioned for that subject, is not stopped by it.
+
+`flair mcp revoke bob-the-bot` removes the agent record of a client that
+`flair mcp grant` created, then its local key files (unless `--keep-keys`) and
+its manifest entry. It leaves the agent's `Memory` and `Soul` rows in place: to
+delete those too, run `flair agent remove bob-the-bot` first. Revoke then finds
+no record, and finishes the local cleanup only if the instance publishes the
+issuer the client was granted with. If the server is too old for the `remove`
+command, revoke refuses with the upgrade sentence and the client stays active;
+until the upgrade, `flair principal disable bob-the-bot` stops the tool calls
+described above.
 
 #### 6. A bot and a person using the same app
 

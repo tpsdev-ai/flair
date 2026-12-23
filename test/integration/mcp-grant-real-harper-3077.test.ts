@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHarper, stopHarper, HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { nodeBin } from "../helpers/node-runtime";
-import { grantMcpClient } from "../../src/cli.ts";
+import { grantMcpClient, readMcpClientManifest, revokeMcpClient, type McpClientManifestEntry } from "../../src/cli.ts";
 import { isDeleteCall } from "../helpers/mcp-rollback-deletes.ts";
 
 const ISSUER = "https://agent-a.example.test";
@@ -417,5 +417,119 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     } finally {
       await new Promise<void>((resolve) => issuerServer.close(() => resolve()));
     }
+  }, 60_000);
+
+  /** Grant `name` with an entry that records `issuer`. */
+  async function grantFor(name: string, issuer: string): Promise<McpClientManifestEntry> {
+    const { entry } = await grantMcpClient({
+      name, keysDir, manifestPath, issuer,
+      opsPortOrUrl: harper.opsURL, httpUrl: harper.httpURL,
+      adminUser: harper.admin.username, adminPass: harper.admin.password,
+    });
+    return entry;
+  }
+
+  /** Run the built `flair mcp revoke`; `--issuer` names a stub that only answers the command's surface check. */
+  async function revokeCli(name: string, ...args: string[]): Promise<RunResult> {
+    const surface = createServer((_req, res) => {
+      const issuer = `http://127.0.0.1:${(surface.address() as AddressInfo).port}`;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        issuer, token_endpoint: `${issuer}/oauth/mcp/token`,
+        client_id_metadata_document_supported: true, token_endpoint_auth_methods_supported: ["none"],
+      }));
+    });
+    await new Promise<void>((resolve) => surface.listen(0, "127.0.0.1", resolve));
+    try {
+      return await runCli([
+        "mcp", "revoke", name,
+        "--issuer", `http://127.0.0.1:${(surface.address() as AddressInfo).port}`,
+        "--manifest", manifestPath,
+        "--admin-pass", harper.admin.password, "--admin-user", harper.admin.username,
+        "--ops-port", new URL(harper.opsURL).port,
+        ...args,
+      ], { HOME: rootDir });
+    } finally {
+      await new Promise<void>((resolve) => surface.close(() => resolve()));
+    }
+  }
+
+  const localState = (entry: McpClientManifestEntry) => ({
+    key: existsSync(entry.keyFile), pub: existsSync(entry.pubKeyFile),
+    entry: readMcpClientManifest(manifestPath).some((e) => e.name === entry.name),
+  });
+  const KEPT = { key: true, pub: true, entry: true };
+  const GONE = { key: false, pub: false, entry: false };
+
+  test("(p) mcp revoke deletes the row, then the key files and the manifest entry", async () => {
+    const entry = await grantFor("client-revoke", ISSUER);
+    const run = await revokeCli("client-revoke");
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("(server-side Agent record deleted and local keys removed).");
+    expect(run.stdout).toContain("Memory and Soul rows stored under 'client-revoke' were not removed.");
+    expect(run.stdout).not.toContain("could not be compared");
+    expect(await readAgent("client-revoke")).toHaveLength(0);
+    expect((await fetch(`${harper.httpURL}/MCPClientMetadata/client-revoke`)).status).toBe(404);
+    expect(localState(entry)).toEqual(GONE);
+  }, 60_000);
+
+  test("(q) mcp revoke does not delete a row that holds another public key", async () => {
+    const entry = await grantFor("client-other-key", ISSUER);
+    await ops({ operation: "delete", table: "Agent", ids: ["client-other-key"] });
+    await seedAgent("client-other-key");
+    const run = await revokeCli("client-other-key");
+    expect(run.code, run.stderr).toBe(1);
+    expect(run.stderr).toContain("or it holds another public key than this client's (");
+    expect((await readAgent("client-other-key"))[0]?.publicKey).toBe("existing-public-key");
+    expect(localState(entry)).toEqual(KEPT);
+  }, 60_000);
+
+  test("(r) a row changed between the preparation and the removal survives, and a second run deletes it", async () => {
+    const entry = await grantFor("client-raced", ISSUER);
+    const params = {
+      name: "client-raced", manifestPath, opsPortOrUrl: Number(new URL(harper.opsURL).port), httpUrl: harper.httpURL,
+      adminUser: harper.admin.username, adminPass: harper.admin.password,
+    };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init?: RequestInit) => {
+      if (String(url).endsWith("/AgentAdminMutation") && JSON.parse(String(init?.body)).op === "remove") {
+        await ops({ operation: "update", table: "Agent", records: [{ id: "client-raced", status: "deactivated" }] });
+      }
+      return realFetch(url, init);
+    }) as typeof fetch;
+    let thrown: Error | undefined;
+    try {
+      await revokeMcpClient(params);
+    } catch (error) {
+      thrown = error as Error;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(thrown?.message).toContain("The row changed while this command ran");
+    expect((await readAgent("client-raced"))[0]?.status).toBe("deactivated");
+    expect(localState(entry)).toEqual(KEPT);
+
+    expect((await revokeMcpClient(params)).outcome).toBe("deleted");
+    expect(await readAgent("client-raced")).toHaveLength(0);
+    expect(localState(entry)).toEqual(GONE);
+  }, 60_000);
+
+  test("(s) an absent row finishes the local cleanup only where the instance publishes the entry's issuer", async () => {
+    const served = (await (await fetch(`${harper.httpURL}/.well-known/oauth-authorization-server`)).json() as { issuer: string }).issuer;
+    const own = await grantFor("client-own-issuer", served);
+    const other = await grantFor("client-other-issuer", ISSUER);
+    await ops({ operation: "delete", table: "Agent", ids: [own.agentId, other.agentId] });
+
+    const refused = await revokeCli("client-other-issuer");
+    expect(refused.code, refused.stderr).toBe(1);
+    expect(refused.stderr).toContain(`that instance publishes ${served} as its issuer, not ${ISSUER}.`);
+    expect(localState(other)).toEqual(KEPT);
+
+    const finished = await revokeCli("client-own-issuer");
+    expect(finished.code, finished.stderr).toBe(0);
+    expect(finished.stdout.trim()).toBe(
+      `Agent 'client-own-issuer' does not exist on ${new URL(harper.httpURL).origin}; nothing was deleted there. Local cleanup finished.`,
+    );
+    expect(localState(own)).toEqual(GONE);
   }, 60_000);
 });

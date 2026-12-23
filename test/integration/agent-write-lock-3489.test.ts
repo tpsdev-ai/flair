@@ -460,7 +460,7 @@ describe("flair#3489 slice 1 — the Agent write lock on the real primaryStore",
   test("a grant waits for a held id before it creates the row", async () => {
     const id = "agent-2ci-grant-wait";
     const marker = join(pauseDir, `hold-${id}`);
-    const holding = run({ op: "hold", id, marker, holdMs: 500 });
+    const holding = run({ op: "hold", id, marker, holdMs: 1000 });
     expect(await waitForText(marker, 5000)).not.toBeNull();
     const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
 
