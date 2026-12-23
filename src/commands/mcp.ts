@@ -266,7 +266,8 @@ function checkManifestDir(manifestDir: string): void {
     }
     if (uid !== undefined && (finalStat.mode & 0o022) !== 0) {
       throw new Error(
-        `manifest directory ${manifestDir} is group- or world-writable`,
+        `manifest directory ${manifestDir} is group- or world-writable; ` +
+          "remove group and world write from it (chmod go-w), then retry",
       );
     }
     const resolved = realpathSync.native(final);
@@ -285,7 +286,8 @@ function checkManifestDir(manifestDir: string): void {
     }
     if (uid !== undefined && (resolvedStat.mode & 0o022) !== 0) {
       throw new Error(
-        `manifest directory ${manifestDir} is group- or world-writable`,
+        `manifest directory ${manifestDir} is group- or world-writable; ` +
+          "remove group and world write from it (chmod go-w), then retry",
       );
     }
   }

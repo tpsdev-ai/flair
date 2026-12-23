@@ -612,10 +612,10 @@ describe("MCP manifest atomic replacement", () => {
     const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
     await expect(
       grantMcpClient({ ...params("unsafe-final-grant"), manifestPath: unsafeManifest }, { fetchImpl: noFetch }),
-    ).rejects.toThrow(`manifest directory ${unsafeDir} is group- or world-writable`);
+    ).rejects.toThrow(`manifest directory ${unsafeDir} is group- or world-writable; remove group and world write from it (chmod go-w), then retry`);
     await expect(
       revokeMcpClient({ ...params("earlier-a"), manifestPath: unsafeManifest }, { fetchImpl: noFetch }),
-    ).rejects.toThrow(`manifest directory ${unsafeDir} is group- or world-writable`);
+    ).rejects.toThrow(`manifest directory ${unsafeDir} is group- or world-writable; remove group and world write from it (chmod go-w), then retry`);
     expect(calls).toBe(0);
     expect(existsSync(join(keysDir, "earlier-a.key"))).toBe(true);
   });
@@ -632,10 +632,10 @@ describe("MCP manifest atomic replacement", () => {
     const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
     await expect(
       grantMcpClient({ ...params("sticky-final-grant"), manifestPath: stickyManifest }, { fetchImpl: noFetch }),
-    ).rejects.toThrow(`manifest directory ${stickyDir} is group- or world-writable`);
+    ).rejects.toThrow(`manifest directory ${stickyDir} is group- or world-writable; remove group and world write from it (chmod go-w), then retry`);
     await expect(
       revokeMcpClient({ ...params("earlier-a"), manifestPath: stickyManifest }, { fetchImpl: noFetch }),
-    ).rejects.toThrow(`manifest directory ${stickyDir} is group- or world-writable`);
+    ).rejects.toThrow(`manifest directory ${stickyDir} is group- or world-writable; remove group and world write from it (chmod go-w), then retry`);
     expect(calls).toBe(0);
     expect(existsSync(join(keysDir, "earlier-a.key"))).toBe(true);
   });
@@ -655,8 +655,6 @@ describe("MCP manifest atomic replacement", () => {
   });
 
   test("CLI mcp revoke uses custom --manifest and refuses a non-directory parent before ops calls (#3329)", async () => {
-    const safeDefaultDir = join(root, "safe-default-dir");
-    mkdirSync(safeDefaultDir, { mode: 0o700 });
     const fileParent = join(root, "regular-parent-cli-revoke");
     writeFileSync(fileParent, "occupied");
     const customManifest = join(fileParent, "mcp-clients.json");
