@@ -385,7 +385,7 @@ describe("MCP manifest atomic replacement", () => {
     mkdirSync(at("real"), { mode: 0o700 });
     writeFileSync(at("real", "mcp-clients.json"), ops.bytes, { mode: 0o600 });
     for (const dir of ["open", "mine"]) mkdirSync(at(dir), { mode: 0o700 });
-    chmodSync(at("open"), 0o770); // group write alone; the world-writable case has its own test
+    chmodSync(at("open"), 0o770); // group write alone; write for others alone has its own test
     writeFileSync(at("file"), "");
     const links: Array<[string, string]> = [
       ["to-open", at("open")], ["open/last", at("real")], ["via-open", at("open", "last")],
@@ -571,10 +571,10 @@ describe("MCP manifest atomic replacement", () => {
     expect(readFileSync(fileParent, "utf8")).toBe("occupied");
   });
 
-  test.skipIf(process.platform === "win32")("POSIX: refuses a 0o777 ancestor without sticky bit before any ops call or key write when manifestDir does not exist yet (#3329)", async () => {
+  test.skipIf(process.platform === "win32")("POSIX: refuses an ancestor that only others can write to (0757) without sticky bit before any ops call or key write when manifestDir does not exist yet (#3329)", async () => {
     const openAncestor = join(root, "world-writable-ancestor");
     mkdirSync(openAncestor, { mode: 0o755 });
-    chmodSync(openAncestor, 0o777);
+    chmodSync(openAncestor, 0o757); // write for others alone; the links test has group write alone
     const nestedManifest = join(openAncestor, "nested", "mcp-clients.json");
     let calls = 0;
     const fetchImpl = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
@@ -678,11 +678,11 @@ describe("MCP manifest atomic replacement", () => {
     expect([...ops.committed]).toEqual([]);
   });
 
-  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a group- or world-writable final manifest directory without sticky bit (0777) on grant and revoke (#3329)", async () => {
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a final manifest directory that only others can write to (0757), without sticky bit, on grant and revoke (#3329)", async () => {
     const ops = await seed();
-    const unsafeDir = join(root, "unsafe-final-0777");
+    const unsafeDir = join(root, "unsafe-final-0757");
     mkdirSync(unsafeDir, { mode: 0o700 });
-    chmodSync(unsafeDir, 0o777);
+    chmodSync(unsafeDir, 0o757);
     const unsafeManifest = join(unsafeDir, "mcp-clients.json");
     writeFileSync(unsafeManifest, ops.bytes, { mode: 0o600 });
 

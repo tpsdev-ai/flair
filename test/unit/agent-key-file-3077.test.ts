@@ -609,14 +609,14 @@ test.skipIf(process.platform === "win32")("an older install's group-writable fla
   expect(secondRun.filter((line) => line.includes(`Directory ${flairHome} in the flair home`))).toHaveLength(0);
 });
 
-test.skipIf(process.platform === "win32")("a group-writable directory below a real flair home is tightened and the key write succeeds", () => {
+test.skipIf(process.platform === "win32")("a directory below a real flair home that only others can write to is tightened and the key write succeeds", () => {
   const home = tempDir("flair-keyfile-3077-");
   const flairHome = join(home, ".flair");
   const sub = join(flairHome, "sub");
   const dir = join(sub, "keys");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(flairHome, 0o755);
-  chmodSync(sub, 0o777);
+  chmodSync(sub, 0o757);
   const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     lines.push(args.map(String).join(" "));
@@ -831,27 +831,29 @@ test.skipIf(process.platform === "win32")("a refused ancestor leaves an existing
   expect(statSync(written).mode & 0o777).toBe(0o755);
 });
 
-test.skipIf(process.platform === "win32")("a symlinked flair home tightens no ancestor: a group-writable ancestor in its target is refused and keeps its mode", () => {
+test.skipIf(process.platform === "win32")("a symlinked flair home tightens no ancestor: one in its target that its group or others can write to is refused and keeps its mode", () => {
   const home = tempDir("flair-keyfile-3077-");
   const target = tempDir("flair-keyfile-3077-target-");
   const child = join(target, "sub");
   mkdirSync(child, { mode: 0o700 });
-  chmodSync(child, 0o775);
   symlinkSync(target, join(home, ".flair"));
-  let caught: unknown;
-  try {
-    withHome(home, () => {
-      ensureAgentKeysDir(join(home, ".flair", "sub", "keys"));
-    });
-  } catch (error) {
-    caught = error;
+  for (const mode of [0o775, 0o757]) {
+    chmodSync(child, mode);
+    let caught: unknown;
+    try {
+      withHome(home, () => {
+        ensureAgentKeysDir(join(home, ".flair", "sub", "keys"));
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
+    expect((caught as Error).message).toContain(`has ancestor ${realpathSync(child)} owned by uid`);
+    // The walk reaches the target only through `.flair`, so the keys directory
+    // is refused before it is created; no key is written.
+    expect(existsSync(join(child, "keys"))).toBe(false);
+    expect(statSync(child).mode & 0o777).toBe(mode);
   }
-  expect(caught).toBeInstanceOf(AgentKeyFileRefusal);
-  expect((caught as Error).message).toContain(`has ancestor ${realpathSync(child)} owned by uid`);
-  // The walk reaches the target only through `.flair`, so the keys directory
-  // is refused before it is created; no key is written.
-  expect(existsSync(join(child, "keys"))).toBe(false);
-  expect(statSync(child).mode & 0o777).toBe(0o775);
 });
 
 test.skipIf(process.platform === "win32")("an unsafe ancestor above a group-writable directory refuses before any child is touched", () => {
