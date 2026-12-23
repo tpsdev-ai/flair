@@ -598,7 +598,6 @@ async function executeVersionedHeld(
 ): Promise<HeldOutcome> {
   const id = command.id;
   const removing = command.op === "remove";
-  const pause = removing ? "agent-admin-mutation-remove" : "agent-admin-mutation-rotation";
   assertHeld(signal);
   const journal = new WriteJournal();
   let commitMayHaveBegun = false;
@@ -642,7 +641,9 @@ async function executeVersionedHeld(
 
         // Test-only: holds the command after its basis and version check,
         // before any confirmation or staging.
-        const afterReadPause = txnPausePoint(`${pause}-after-read`);
+        const afterReadPause = removing
+          ? txnPausePoint("agent-admin-mutation-remove-after-read")
+          : txnPausePoint("agent-admin-mutation-rotation-after-read");
         if (afterReadPause) await afterReadPause;
         const updatedAt = new Date().toISOString();
         const stagedFields: Record<string, unknown> = removing
@@ -651,7 +652,9 @@ async function executeVersionedHeld(
         assertHeld(signal);
         await confirmBasis(table, id, freshBasis);
         assertHeld(signal);
-        const beforeCommitPause = txnPausePoint(`${pause}-before-commit`);
+        const beforeCommitPause = removing
+          ? txnPausePoint("agent-admin-mutation-remove-before-commit")
+          : txnPausePoint("agent-admin-mutation-rotation-before-commit");
         if (beforeCommitPause) await beforeCommitPause;
         if (removing) {
           const deleted = await table.delete(id, c);
@@ -660,7 +663,9 @@ async function executeVersionedHeld(
           await table.update(id, stagedFields, c);
         }
         assertHeld(signal);
-        const afterStagePause = txnPausePoint(`${pause}-after-stage`);
+        const afterStagePause = removing
+          ? txnPausePoint("agent-admin-mutation-remove-after-stage")
+          : txnPausePoint("agent-admin-mutation-rotation-after-stage");
         if (afterStagePause) await afterStagePause;
         await confirmBasis(table, id, freshBasis);
 
@@ -694,7 +699,9 @@ async function executeVersionedHeld(
     const { basis, delta, entry: stagedEntry, operation: stagedOperation } = staged;
     // Test-only: holds the command after settlement and before the committed
     // read-back.
-    const settledPause = txnPausePoint(`${pause}-settled`);
+    const settledPause = removing
+      ? txnPausePoint("agent-admin-mutation-remove-settled")
+      : txnPausePoint("agent-admin-mutation-rotation-settled");
     if (settledPause) await settledPause;
 
     // R3: one applied, neither-skipped-nor-superseded Agent entry for this id
@@ -1139,8 +1146,10 @@ export class AgentAdminMutation extends Resource {
     if (!store) return refusal(503, "agent_write_unavailable");
 
     // `prepare` makes no Agent mutation and does not clear a fence (section 1).
-    // For rotation it reads the target under the id lock, so it does take that
-    // lock for the check.
+    // For rotation and removal it reads the target under the id lock, so it does
+    // take that lock for the check. A removal's preparation passes an existing
+    // fence, as the removal itself does: it is the command's only source of the
+    // version, and `recheck` does not take a legacy id. A rotation's is refused.
     if (command.op === "prepare") {
       try {
         if (command.for === "rotateKey" || command.for === "remove") {
@@ -1148,6 +1157,7 @@ export class AgentAdminMutation extends Resource {
           // the hold-limit signal is checked after every read.
           const existing = await withAgentWriteLock(store, command.id, (signal) => prepareExistingHeld(store, table, command, signal), {
             admin: true,
+            establishes: command.for === "remove",
           });
           const refusedRotation = lockRefusal(existing);
           if (refusedRotation !== null) return refusedRotation;

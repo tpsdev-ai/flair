@@ -122,16 +122,26 @@ export function clearAgentWriteOutcomeFence() {}
 export function markAgentWriteOutcomeUnknown() {}
 `;
 
-/** A test-only build whose owned transaction rejects its result once, after the
+/** The fault build's pause point between an owned callback's return and its commit. */
+const BEFORE_OWNED_COMMIT = "agent-test-before-owned-commit";
+
+/** A test-only build whose owned transaction can be held once its callback
+ *  returned and before it commits, and can reject its result once, after the
  *  real transaction has committed the write. */
 const REJECT_SETTLEMENT_SRC = `
 import { withOwnedTransaction as real } from "./request-transaction.js";
+import { txnPausePoint } from "./txn-pause-point.js";
 import { existsSync, rmSync } from "node:fs";
 export * from "./request-transaction.js";
 // Armed per case by a marker file: the case that arms it gets its result
 // rejected once, after the transaction applied.
 export async function withOwnedTransaction(ctx, fn) {
-  const out = await real(ctx, fn);
+  const out = await real(ctx, async (c) => {
+    const result = await fn(c);
+    const held = txnPausePoint("${BEFORE_OWNED_COMMIT}");
+    if (held) await held;
+    return result;
+  });
   const marker = process.env.FLAIR_TEST_REJECT_SETTLEMENT_FILE;
   if (marker && existsSync(marker)) {
     rmSync(marker, { force: true });
@@ -1541,31 +1551,49 @@ describe("flair#3489 slice 2b-ii — remove under the Agent lock", () => {
   }, 180_000);
 
   test("R6: a newer write committed while the removal is held leaves the row stored and the answer is not deleted", async () => {
+    // Held after the removal's last confirmation, with its delete staged and not
+    // committed, and released within the hold limit: Harper drops the delete.
+    const h = rejectHarper;
+    if (!h) throw new Error("fixture: the fault instance did not start");
     const id = "agent-s2b-remove-gap";
+    await seedAgentAt(h, id, { kind: "agent", status: "active", publicKey: seededKey(1) });
+    const version = await rowVersionAt(h, id);
+    armPoint(rejectPauseDir, BEFORE_OWNED_COMMIT);
+    const pending = mutateAt(h, { op: "remove", id, expectedVersion: version });
+    try {
+      if (!(await waitFor(markerPath(rejectPauseDir, `paused.${BEFORE_OWNED_COMMIT}`), 20_000))) throw new Error("fixture: the removal never paused before its commit");
+      // A newer write to the same row through the operations API, which takes no
+      // Agent lock.
+      const written = await opsAt(h, { operation: "update", database: "flair", table: "Agent", records: [{ id, name: "newer-write" }] });
+      expect(written.status, JSON.stringify(written.body)).toBe(200);
+    } finally {
+      writeFileSync(markerPath(rejectPauseDir, `go.${BEFORE_OWNED_COMMIT}`), "");
+    }
+    const response = await pending;
+    expect(response.status, JSON.stringify(response.body)).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect((await storedAgentAt(h, id))?.name, "the newer row is still stored").toBe("newer-write");
+    expect((await testResourceAt(h, { op: "fence", id })).fenced, "the id is fenced").toBe(true);
+  }, 60_000);
+
+  test("R6: a row created again between the removal's commit and its read-back is not answered deleted", async () => {
+    const id = "agent-s2b-remove-again";
     await seedAgent(id, { kind: "agent", status: "active", publicKey: seededKey(1) });
     const version = await rowVersionAt(main(), id);
-    const point = "agent-admin-mutation-remove-after-read";
-    clearPoint(pauseDir, point);
+    const point = "agent-admin-mutation-remove-settled";
     armPoint(pauseDir, point);
     const pending = mutate({ op: "remove", id, expectedVersion: version });
     try {
-      if (!(await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000))) throw new Error("fixture: the removal never paused after its read");
-      // A newer write to the same row through the operations API, which takes no
-      // Agent lock, while the removal's delete is still uncommitted.
-      const written = await ops({
-        operation: "update", database: "flair", table: "Agent",
-        records: [{ ...(await storedAgent(id)), name: "newer-write" }],
-      });
-      expect(written.status, JSON.stringify(written.body)).toBe(200);
-      expect((await storedAgent(id)).name, "the newer write is committed").toBe("newer-write");
-      await new Promise((resolve) => setTimeout(resolve, 11_000));
+      if (!(await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000))) throw new Error("fixture: the removal never paused after its commit");
+      expect(await storedAgent(id), "the removal is committed").toBeUndefined();
+      await seedAgent(id, { kind: "agent", status: "active", publicKey: seededKey(2) });
     } finally {
       writeFileSync(markerPath(pauseDir, `go.${point}`), "");
     }
     const response = await pending;
-    expect(response.body?.effect, "the answer is never deleted").not.toBe("deleted");
-    const after = await storedAgent(id);
-    expect(after, "the row is still stored").not.toBeUndefined();
-    expect(after.name).toBe("newer-write");
-  }, 120_000);
+    expect(response.status, JSON.stringify(response.body)).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect((await storedAgent(id))?.publicKey, "the row created again is still stored").toBe(seededKey(2));
+    expect((await run({ op: "fence", id })).fenced, "the id is fenced").toBe(true);
+  }, 60_000);
 });

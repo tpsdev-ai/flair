@@ -455,7 +455,7 @@ fallback is described under the outcomes below.
     made", because each has a server site after a write was staged or
     committed. A server-confirmed unknown write outcome (`503
     write_outcome_unknown`) is reported the same way. The fence
-    behind it is worker-local: it permits status writes, blocks promotion, can
+    behind it is worker-local: it permits status writes and removal, blocks promotion, can
     disappear when that worker terminates, and is cleared when a recheck on
     that worker reads the matching row, whether or not its answer then reaches
     the CLI. Failing to confirm an answer does not by itself create one.
@@ -778,8 +778,8 @@ refusal stops the command before anything is deleted. It scans the agent's
 - purges scanned `Memory` rows when present and confirms the purge receipt,
   deletes scanned `Soul` rows when present and checks each delete response,
   then re-scans `Soul` to confirm no rows for the agent remain before deleting
-  the Agent record, and stops if any `MemoryHostSource` pointer row stamped
-  with the agent's id remains;
+  the Agent record, and stops if a `MemoryHostSource` pointer row stamped
+  with the agent's id points to a `Memory` row that is no longer stored;
 - sends a version-bound `remove` for the `Agent` record, and stops with an
   error naming the phase if the server refuses it or does not confirm it;
 - unless you pass `--keep-keys`, attempts to delete the agent's key files

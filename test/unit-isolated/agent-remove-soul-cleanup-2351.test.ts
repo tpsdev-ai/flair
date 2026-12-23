@@ -42,6 +42,8 @@ let agentIds = new Set<string>(["owner"]);
 let pointerRows: Array<{ memoryId: string; authorId: string }> = [];
 /** A failed or malformed MemoryHostSource scan. */
 let pointerScan: (() => Response) | null = null;
+/** A failed or malformed lookup of the Memory rows the pointers name. */
+let pointedMemories: (() => Response) | null = null;
 let soulScan: (() => Response) | null;
 let soulConfirm: (() => Response) | null;
 let soulDeleteSkips: Set<string>;
@@ -72,6 +74,7 @@ beforeEach(() => {
   agentIds = new Set<string>(["owner"]);
   pointerRows = [];
   pointerScan = null;
+  pointedMemories = null;
   soulScan = null;
   soulConfirm = null;
   soulDeleteSkips = new Set();
@@ -115,6 +118,11 @@ beforeEach(() => {
     if (b.table === "MemoryHostSource") {
       if (pointerScan) return pointerScan();
       return Response.json(pointerRows.filter(row => row.authorId === b.conditions?.[0]?.search_value));
+    }
+    if (b.table === "Memory" && b.operation === "search_by_id") {
+      expect(b.get_attributes).toEqual(["id"]);
+      if (pointedMemories) return pointedMemories();
+      return Response.json(b.ids.filter((id: string) => memoryStore.has(id)).map((id: string) => ({ id })));
     }
     const selected = <T extends { agentId: string }>(rows: T[]) => {
       if (b.operation === "search_by_conditions") {
@@ -393,17 +401,90 @@ test("agent remove stops on a leftover pointer row of a second run and prints th
   expect(output()).not.toContain("removed successfully");
 });
 
-test("agent remove stops when the pointer-row scan cannot be read", async () => {
-  pointerScan = () => new Response("unavailable", { status: 500 });
+test("agent remove goes on past a pointer row whose Memory is still stored for another agent", async () => {
+  memoryStore.set("memory-other", { id: "memory-other", agentId: "other", content: "plain", createdAt: new Date().toISOString() });
+  pointerRows = [{ memoryId: "memory-other", authorId: "owner" }];
+  await invokeAgentRemoveWith("owner", ["--keep-keys"]);
+  expect(process.exitCode).toBe(0);
+  expect(operations).toContain("search_by_id:Memory");
+  expect(agentIds.has("owner"), "the Agent row is removed").toBe(false);
+  expect(memoryStore.has("memory-other"), "the other agent's Memory stays").toBe(true);
+  expect(errors()).toBe("");
+});
+
+test("agent remove names only the pointer rows whose Memory is gone", async () => {
+  memoryStore.set("memory-other", { id: "memory-other", agentId: "other", content: "plain", createdAt: new Date().toISOString() });
+  pointerRows = [{ memoryId: "memory-other", authorId: "owner" }, { memoryId: "memory-gone", authorId: "owner" }];
   await invokeAgentRemoveWith("owner", ["--keep-keys"]);
   expect(process.exitCode).toBe(1);
   expect(operations).not.toContain("remove:");
-  expect(errors()).toContain("MemoryHostSource scan for 'owner' failed");
-  expect(output()).not.toContain("removed successfully");
+  expect(errors()).toContain("1 memory pointer row(s) for 'owner' point to a Memory that is no longer stored: memory-gone.");
+  expect(errors()).toContain("found no memories to delete");
+  expect(errors()).not.toContain("memory-other");
 });
 
+for (const [label, lookup] of [
+  ["a failed lookup", () => Response.json([], { status: 500 })],
+  ["a malformed lookup", () => Response.json([{}])],
+] as const) {
+  test(`agent remove stops when the pointed Memory rows cannot be read: ${label}`, async () => {
+    pointerRows = [{ memoryId: "memory-gone", authorId: "owner" }];
+    pointedMemories = lookup;
+    await invokeAgentRemoveWith("owner", ["--keep-keys"]);
+    expect(process.exitCode).toBe(1);
+    expect(operations).not.toContain("remove:");
+    expect(errors()).toContain("MemoryHostSource scan for 'owner' failed");
+    expect(errors()).toContain("the Agent row was not deleted, and its key files were kept");
+  });
+}
+
+test("agent remove prints the fleet-wide maintenance run, never the id as an argument, for an id outside the rule", async () => {
+  const id = "owner; touch x";
+  agentIds.add(id);
+  pointerRows = [{ memoryId: "memory-gone", authorId: id }];
+  await invokeAgentRemoveWith(id, ["--keep-keys"]);
+  expect(process.exitCode).toBe(1);
+  expect(operations).not.toContain("remove:");
+  expect(errors()).toContain("a fleet-wide `flair rem light`, with FLAIR_AGENT_ID unset");
+  expect(errors()).not.toContain("--agent owner");
+});
+
+for (const [label, scan] of [
+  ["a failed scan", () => Response.json([], { status: 500 })],
+  ["a row without a memory id", () => Response.json([{ authorId: "owner" }])],
+  ["another author's row", () => Response.json([{ memoryId: "memory-gone", authorId: "other" }])],
+] as const) {
+  test(`agent remove stops when the pointer-row scan cannot be read: ${label}`, async () => {
+    pointerScan = scan;
+    await invokeAgentRemoveWith("owner", ["--keep-keys"]);
+    expect(process.exitCode).toBe(1);
+    expect(operations).not.toContain("remove:");
+    expect(errors()).toContain("MemoryHostSource scan for 'owner' failed");
+    expect(output()).not.toContain("removed successfully");
+  });
+}
+
+for (const [label, answer, said] of [
+  ["a 409 refusal", () => Response.json({ error: "stored_row_changed" }, { status: 409 }), ["HTTP 409 stored_row_changed", "The Agent row may remain, and its key files were kept", "Run this command again"]],
+  ["a 404 refusal", () => Response.json({ error: "agent_not_found" }, { status: 404 }), ["the server found no Agent row (HTTP 404 agent_not_found)", "Its key files were kept"]],
+] as const) {
+  test(`agent remove keeps the key files and names no recheck on ${label}`, async () => {
+    const keys = keysFor();
+    memoryStore.set("memory-a", { id: "memory-a", agentId: "owner", content: "plain", createdAt: new Date().toISOString() });
+    mutation = (body) => (body.op === "remove" ? answer() : Response.json({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "1" }));
+    await invokeAgentRemoveWith("owner", ["--keys-dir", keys.dir]);
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(keys.privateKey)).toEqual(Buffer.alloc(32, 0x07));
+    expect(output()).not.toContain("removed successfully");
+    expect(errors()).toContain("removing the Agent row for 'owner' failed");
+    expect(errors()).toContain("were already deleted");
+    for (const text of said) expect(errors()).toContain(text);
+    if (label === "a 404 refusal") expect(errors()).not.toContain("may remain");
+    expect(errors(), "a proven refusal fences nothing").not.toContain("recheck");
+  });
+}
+
 for (const [label, answer] of [
-  ["a refusal", () => Response.json({ error: "stored_row_changed" }, { status: 409 })],
   ["an outcome-unknown refusal", () => Response.json({ error: "write_outcome_unknown", remedy: "recheck" }, { status: 503 })],
   ["a lost answer", () => { throw new Error("connection closed"); }],
   ["a malformed success", () => Response.json({ op: "remove", effect: "deleted", deleted_hashes: ["other"], skipped_hashes: [], stored: null })],
@@ -460,4 +541,67 @@ test("agent remove carries a literal legacy id to the removal command", async ()
   expect(process.exitCode).toBe(0);
   expect(mutations.find((body) => body.op === "prepare")).toEqual({ op: "prepare", id: "owner*", for: "remove" });
   expect(mutations.find((body) => body.op === "remove")).toEqual({ op: "remove", id: "owner*", expectedVersion: "1" });
+});
+
+test("agent remove blames the calling administrator, not the target, for a 403 kind code", async () => {
+  mutation = () => Response.json({ error: "surface_principal_dormant" }, { status: 403 });
+  await invokeAgentRemoveWith("owner", ["--keep-keys"]);
+  expect(process.exitCode).toBe(1);
+  expect(errors()).toContain("nothing was deleted");
+  expect(errors()).toContain("This code refers to the calling administrator: removal applies no kind rule to 'owner'.");
+  expect(requested.some((body) => body.operation === "delete")).toBe(false);
+  expect(soulStore.size).toBe(2);
+});
+
+for (const id of ["owner", "owner*"]) {
+  test(`agent remove deletes nothing and names no recheck on an unconfirmed preparation of ${id}`, async () => {
+    agentIds.add(id);
+    mutation = () => Response.json({ error: "agent_busy" }, { status: 503 });
+    await invokeAgentRemoveWith(id, ["--keep-keys"]);
+    expect(process.exitCode).toBe(1);
+    expect(errors()).toContain(`could not confirm the removal's preparation for '${id}' (HTTP 503 agent_busy); nothing was deleted. Run the command again.`);
+    expect(errors()).not.toContain("recheck");
+    expect(mutations.map((body) => body.op)).toEqual(["prepare"]);
+    expect(requested.some((body) => body.table === "Memory" || body.table === "Soul")).toBe(false);
+  });
+}
+
+for (const [label, answer, said] of [
+  ["a refused", () => Response.json({ error: "agent_not_found" }, { status: 404 }), "the server refused the read (HTTP 404 agent_not_found)"],
+  ["an unconfirmed", () => Response.json({ error: "agent_busy" }, { status: 503 }), "HTTP 503 agent_busy"],
+  ["an unaccepted", () => new Response("not found", { status: 404 }), "the server did not accept the preparation"],
+] as const) {
+  test(`agent remove deletes nothing on ${label} second preparation`, async () => {
+    let prepares = 0;
+    mutation = (body) => (++prepares === 1
+      ? Response.json({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "1" })
+      : answer());
+    await invokeAgentRemoveWith("owner", ["--keep-keys"]);
+    expect(process.exitCode).toBe(1);
+    expect(prepares).toBe(2);
+    expect(errors()).toContain(`could not be confirmed again before the first deletion (${said}); nothing was deleted. Run the command again.`);
+    expect(requested.some((body) => body.operation === "delete")).toBe(false);
+    expect(soulStore.size).toBe(2);
+  });
+}
+
+test("agent remove says on a failed Soul delete that the memories are gone and the Agent row and keys are kept", async () => {
+  memoryStore.set("memory-a", { id: "memory-a", agentId: "owner", content: "plain", createdAt: new Date().toISOString() });
+  soulDelete = () => new Response("unavailable", { status: 500 });
+  const failed = invokeAgentRemove();
+  await expect(failed).rejects.toThrow("the memories scanned for 'owner' were already deleted");
+  await expect(failed).rejects.toThrow("the Agent record was not deleted, with its key files kept");
+  expect(memoryStore.size).toBe(0);
+  expect(operations).not.toContain("remove:");
+});
+
+test("agent remove tells an id outside the rule to inspect the row after an unconfirmed removal, with no recheck command", async () => {
+  agentIds.add("owner*");
+  mutation = (body) => (body.op === "remove"
+    ? Response.json({ error: "write_outcome_unknown" }, { status: 503 })
+    : Response.json({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "1" }));
+  await invokeAgentRemoveWith("owner*", ["--keep-keys"]);
+  expect(process.exitCode).toBe(1);
+  expect(errors()).toContain("Inspect the row. If it is stored, run this command again (the id is outside the agent-ID rule, so recheck cannot take it).");
+  expect(errors()).not.toContain("flair principal recheck");
 });
