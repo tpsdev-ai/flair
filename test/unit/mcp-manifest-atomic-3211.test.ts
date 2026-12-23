@@ -35,8 +35,14 @@ function operations() {
   const committed = new Set<string>();
   const deleted: string[] = [];
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    if (String(_url).includes(".well-known/oauth-authorization-server")) {
+      return Response.json({ issuer: "https://flair.example.test" });
+    }
     const body = JSON.parse(String(init?.body));
     if (body.op === "prepare") {
+      if (body.for === "remove") {
+        return Response.json({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "1" });
+      }
       return Response.json({ op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "mcpClient", version: null });
     }
     if (body.op === "insertAgent") {
@@ -104,7 +110,7 @@ function expectNoTemp() {
 async function revokeEarlier(fetchImpl: typeof fetch) {
   expect(readMcpClientManifest(manifestPath).map(entry => entry.name)).toEqual(earlier);
   for (const name of earlier) {
-    expect((await revokeMcpClient(params(name), { fetchImpl })).name).toBe(name);
+    expect((await revokeMcpClient(params(name), { fetchImpl })).entry.name).toBe(name);
     expect(readMcpClientManifest(manifestPath).some(entry => entry.name === name)).toBe(false);
     expect(existsSync(join(keysDir, `${name}.key`))).toBe(false);
     expect(existsSync(join(keysDir, `${name}.pub`))).toBe(false);

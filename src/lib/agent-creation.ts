@@ -124,7 +124,14 @@ type AgentMutationFailure =
 /** Classify one creation answer that is not a validated success. */
 function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMutationCommand["op"]): AgentMutationFailure {
   if (result.kind === "ok") return { kind: "unconfirmed", observed: "a malformed success answer" };
-  if (result.kind === "typed_error" && isKnownNoWrite(op, result.status, result.code)) {
+  // A typed 4xx to `remove` is the server answering with an error, not a lost
+  // write: no removal refusal is emitted after staging (2c-i: a proven refusal
+  // sets no fence).
+  if (
+    result.kind === "typed_error" &&
+    (isKnownNoWrite(op, result.status, result.code) ||
+      (op === "remove" && result.status >= 400 && result.status < 500))
+  ) {
     return { kind: "refused", status: result.status, code: result.code };
   }
   if (result.kind === "not_sent") return result;
