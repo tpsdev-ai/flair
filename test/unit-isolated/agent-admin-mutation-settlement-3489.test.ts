@@ -1513,3 +1513,30 @@ describe("2c-i — the machine-client create (unit-isolated)", () => {
     expect(events).not.toContain("stage");
   });
 });
+
+/** 2c-i R2: the removal's optional expected key, compared under the lock. */
+describe("2c-i — the removal's expected key", () => {
+  const KEY = "A".repeat(43);
+  const OTHER = "B".repeat(43);
+
+  test("a matching expected key deletes the row", async () => {
+    rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" });
+    installTransaction("commit");
+    expect(await post({ op: "remove", id: "agent-a", expectedVersion: "1", expectedPublicKey: KEY })).toEqual({
+      status: 200,
+      body: { op: "remove", effect: "deleted", deleted_hashes: ["agent-a"], skipped_hashes: [], stored: null },
+    });
+    expect(rows.has("agent-a")).toBe(false);
+  });
+
+  test("a different expected key refuses 409 stored_row_changed and deletes nothing", async () => {
+    rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" });
+    installTransaction("commit");
+    expect(await post({ op: "remove", id: "agent-a", expectedVersion: "1", expectedPublicKey: OTHER })).toEqual({
+      status: 409,
+      body: { error: "stored_row_changed" },
+    });
+    expect(rows.get("agent-a").publicKey).toBe(KEY);
+    expect(deleteCalls).toEqual([]);
+  });
+});

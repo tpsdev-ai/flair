@@ -287,6 +287,21 @@ afterEach(async () => {
 });
 
 describe("the compatibility boundary on a real Harper without the route (B3)", () => {
+  test("a route-less instance answers an unknown path 404 with the same raw body on 5.3.6 and 5.4.6", async () => {
+    // Measured on both pinned Harper versions (2026-12-23): status 404,
+    // content-type absent, body exactly "Not found\n", with and without a
+    // Basic header. Section 5's upgrade sentence depends on this answer.
+    if (!routeHarper) throw new Error("the route-less instance is not running");
+    const res = await fetch(`${routeHarper.httpURL}/NoSuchRouteXYZ`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: adminAuthOf(routeHarper) },
+      body: JSON.stringify({ op: "prepare", id: "route-probe", for: "mcpGrant" }),
+    });
+    expect(res.status).toBe(404);
+    expect(res.headers.get("content-type")).toBeNull();
+    expect(await res.text()).toBe("Not found\n");
+  }, 60_000);
+
   test("disable persists the deactivation, warns once and exits 0", async () => {
     const id = "principal-s2a-cli-fallback";
     await seedAgent(id, { kind: "agent", status: "active", defaultTrustTier: "unverified" });
