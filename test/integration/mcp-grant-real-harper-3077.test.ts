@@ -199,9 +199,6 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
 
   test("(i) a manifest write failure after the create rolls the row back through the command", async () => {
     const client = "client-b";
-    const occupied = join(rootDir, "manifest-parent");
-    writeFileSync(occupied, "occupied");
-    const failingManifest = join(occupied, "mcp-clients.json");
 
     // The command sends through its guard, which reads globalThis.fetch at send
     // time: record every /AgentAdminMutation answer and delegate everything else.
@@ -217,16 +214,19 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     globalThis.fetch = recordingFetch;
     let thrown: Error | undefined;
     try {
-      await grantMcpClient({
-        name: client,
-        keysDir,
-        manifestPath: failingManifest,
-        issuer: ISSUER,
-        opsPortOrUrl: harper.opsURL,
-        httpUrl: harper.httpURL,
-        adminUser: harper.admin.username,
-        adminPass: harper.admin.password,
-      });
+      await grantMcpClient(
+        {
+          name: client,
+          keysDir,
+          manifestPath,
+          issuer: ISSUER,
+          opsPortOrUrl: harper.opsURL,
+          httpUrl: harper.httpURL,
+          adminUser: harper.admin.username,
+          adminPass: harper.admin.password,
+        },
+        { manifestFileOps: { renameSync: () => { throw new Error("simulated manifest rename failure"); } } },
+      );
     } catch (error) {
       thrown = error as Error;
     } finally {
@@ -244,6 +244,45 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(existsSync(join(keysDir, `${client}.key`))).toBe(false);
     expect(existsSync(join(keysDir, `${client}.pub`))).toBe(false);
     expect(await readAgent(client)).toHaveLength(0);
+  }, 60_000);
+
+  test.each(["promoted", "re-created"] as const)("(o) a row %s between the create and its rollback survives, and both key files are kept", async (change) => {
+    const client = `client-${change}`;
+    const removals: Array<{ status: number; body: unknown }> = [];
+    const realFetch = globalThis.fetch;
+    // The other administrator acts after the create is answered and before the rollback reaches the server.
+    globalThis.fetch = (async (url: any, init?: RequestInit) => {
+      const rollback = String(url).endsWith("/AgentAdminMutation") && JSON.parse(String(init?.body ?? "{}")).op === "remove";
+      if (rollback && change === "promoted") {
+        await ops({ operation: "update", table: "Agent", records: [{ id: client, defaultTrustTier: "endorsed" }] });
+      } else if (rollback) {
+        await ops({ operation: "delete", table: "Agent", ids: [client] });
+        await seedAgent(client);
+      }
+      const res = await realFetch(url, init);
+      if (rollback) removals.push({ status: res.status, body: await res.clone().json() });
+      return res;
+    }) as typeof fetch;
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient({
+        name: client, keysDir, manifestPath, issuer: ISSUER,
+        opsPortOrUrl: harper.opsURL, httpUrl: harper.httpURL,
+        adminUser: harper.admin.username, adminPass: harper.admin.password,
+      }, { manifestFileOps: { renameSync: () => { throw new Error("simulated manifest rename failure"); } } });
+    } catch (error) {
+      thrown = error as Error;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    expect(removals).toEqual([{ status: 409, body: { error: "stored_row_changed" } }]);
+    expect(thrown?.message).toContain("the row changed after this grant created it, so it was not deleted");
+    const grantKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
+    const [row] = await readAgent(client);
+    if (change === "promoted") expect(row).toMatchObject({ publicKey: grantKey, defaultTrustTier: "endorsed" });
+    else expect(row?.publicKey).toBe("existing-public-key");
+    expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
   }, 60_000);
 
   test("(j) a failed existence lookup refuses the grant and leaves the existing Agent row untouched", async () => {

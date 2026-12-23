@@ -13,10 +13,10 @@
  * non-strict entry into the strict check.
  */
 import { Command } from "commander";
-import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomBytes } from "node:crypto";
 
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import nacl from "tweetnacl";
 import * as render from "../render.js";
 import { defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
@@ -181,6 +181,129 @@ export function readMcpClientManifest(manifestPath: string): McpClientManifestEn
   }
 }
 
+function writtenDirPrefixesBeforeLast(dirPath: string): string[] {
+  const written = dirPath.startsWith(sep) ? dirPath : process.cwd() + sep + dirPath;
+  const parts = written.split(sep).filter((part) => part.length > 0);
+  const prefixes: string[] = [];
+  let current: string = sep;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    current = current === sep ? sep + parts[i] : current + sep + parts[i];
+    prefixes.push(current);
+  }
+  return prefixes;
+}
+
+let manifestComponentOwnerHook: ((path: string, st: Stats) => number | undefined) | undefined;
+
+/** @internal Test hook to override a path component's numeric owner UID in `checkManifestDir`. */
+export function setManifestComponentOwnerForTests(hook: ((path: string, st: Stats) => number | undefined) | undefined): void {
+  manifestComponentOwnerHook = hook;
+}
+
+function manifestComponentOwner(path: string, st: Stats): number {
+  return manifestComponentOwnerHook?.(path, st) ?? st.uid;
+}
+
+function checkManifestDir(manifestDir: string): void {
+  if (process.platform === "win32") {
+    try {
+      const st = lstatSync(manifestDir);
+      if (!st.isDirectory()) {
+        throw new Error(`manifest directory ${manifestDir} is not a directory`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+    return;
+  }
+
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const checkAncestor = (prefix: string, allowSymlink: boolean): boolean => {
+    let st: Stats;
+    try {
+      st = lstatSync(prefix);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      if (!allowSymlink) {
+        throw new Error(`manifest directory ${manifestDir}: ancestor ${prefix} is not a directory`);
+      }
+      const ownerUid = manifestComponentOwner(prefix, st);
+      if (uid !== undefined && ownerUid !== 0 && ownerUid !== uid) {
+        throw new Error(
+          `manifest directory ${manifestDir} has symbolic-link component ${prefix} owned by uid ${ownerUid}`,
+        );
+      }
+      return true;
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`manifest directory ${manifestDir} is not a directory (${prefix})`);
+    }
+    const ownerUid = manifestComponentOwner(prefix, st);
+    if (uid !== undefined && ownerUid !== 0 && ownerUid !== uid) {
+      throw new Error(`manifest directory ${manifestDir} has ancestor ${prefix} owned by uid ${ownerUid}`);
+    }
+    if (uid !== undefined && (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+      throw new Error(
+        `manifest directory ${manifestDir} has group- or world-writable ancestor ${prefix} without sticky bit`,
+      );
+    }
+    return true;
+  };
+
+  for (const prefix of writtenDirPrefixesBeforeLast(manifestDir)) {
+    if (!checkAncestor(prefix, true)) break;
+  }
+
+  const final = manifestDir.replace(/\/+$/, "") || sep;
+  let finalStat: Stats | undefined;
+  try {
+    finalStat = lstatSync(final);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+
+  if (finalStat !== undefined) {
+    if (finalStat.isSymbolicLink()) {
+      throw new Error(`manifest directory ${manifestDir} is a symlink; replace it with a real directory`);
+    }
+    if (!finalStat.isDirectory()) {
+      throw new Error(`manifest directory ${manifestDir} is not a directory`);
+    }
+    if (uid !== undefined && manifestComponentOwner(final, finalStat) !== uid) {
+      throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
+    }
+    if (uid !== undefined && (finalStat.mode & 0o022) !== 0) {
+      throw new Error(
+        `manifest directory ${manifestDir} is group- or world-writable; ` +
+          "remove group and world write from it (chmod go-w), then retry",
+      );
+    }
+    const resolved = realpathSync.native(final);
+    const parts = resolved.split(sep).filter((part) => part.length > 0);
+    let current: string = sep;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      current = current === sep ? sep + parts[i] : current + sep + parts[i];
+      checkAncestor(current, false);
+    }
+    const resolvedStat = lstatSync(resolved);
+    if (resolvedStat.isSymbolicLink() || !resolvedStat.isDirectory()) {
+      throw new Error(`manifest directory ${manifestDir} is not a directory`);
+    }
+    if (uid !== undefined && manifestComponentOwner(resolved, resolvedStat) !== uid) {
+      throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
+    }
+    if (uid !== undefined && (resolvedStat.mode & 0o022) !== 0) {
+      throw new Error(
+        `manifest directory ${manifestDir} is group- or world-writable; ` +
+          "remove group and world write from it (chmod go-w), then retry",
+      );
+    }
+  }
+}
+
 /** Write the manifest, 0600 — it names every granted machine client's
  *  key-file path, which is operationally sensitive even though it carries
  *  no key material itself. */
@@ -194,7 +317,9 @@ function writeMcpClientManifest(
   const close = deps.manifestFileOps?.closeSync ?? closeSync;
   const rename = deps.manifestFileOps?.renameSync ?? renameSync;
   const directory = dirname(manifestPath);
-  mkdirSync(directory, { recursive: true });
+  checkManifestDir(directory);
+  if (directory !== ".") mkdirSync(directory, { recursive: true, mode: 0o700 });
+  checkManifestDir(directory);
   const temp = `${manifestPath}.tmp-${deps.manifestTempSuffix?.() ?? randomBytes(16).toString("hex")}`;
   let fd: number | undefined;
   let created = false;
@@ -295,10 +420,10 @@ export class McpClientNotFoundError extends Error {
 
 /** The instance selection the grant ran with. Recovery advice echoes it so a
  *  later command reaches the SAME instance, not whichever one the operator's
- *  default config resolves. The CLI proves an explicit `--port`/operations pair
- *  names one local instance before it passes the `--port` on. */
+ *  default config resolves. The CLI proves that the HTTP/operations pair names
+ *  one local instance, with or without `--port`, before it passes the ports on. */
 export interface McpGrantTarget {
-  /** The proven canonical HTTP port, when the operator named --port (the pair check's value, not the raw input). */
+  /** The proven canonical HTTP port (the pair check's value, not the raw `--port` input). */
   port?: string;
   /** The operations port the grant used. */
   opsPort?: string;
@@ -461,6 +586,8 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     );
   }
 
+  checkManifestDir(dirname(manifestPath));
+
   const manifest = readMcpClientManifest(manifestPath);
   if (manifest.some((e) => e.name === name)) {
     throw new McpClientNameExistsError(name);
@@ -534,7 +661,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   const target = { httpUrl, opsUrl, adminUser, adminPass };
   const prepared = await prepareAgentCreation(target, name, "mcpGrant");
   if (prepared.kind === "upgrade_required") {
-    throw new Error(serverUpgradeRequiredText(httpUrl, "prepare", "create the machine client there"));
+    throw new Error(serverUpgradeRequiredText(httpUrl, "prepare", `create the machine client for ${showIssuerOrigin(issuer)} there`));
   }
   if (prepared.kind !== "prepared") {
     const observed = prepared.kind === "refused"
@@ -606,7 +733,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   if (insert.kind === "refused") {
     // A listed refusal proves this command created no row.
     throw new Error(
-      `The server refused to create Agent '${name}' (HTTP ${insert.status} ${insert.code}); ` +
+      `The server at ${new URL(httpUrl).origin} refused to create Agent '${name}' (HTTP ${insert.status} ${insert.code}); ` +
         `this grant created no row and ${removed()}.`,
     );
   }
@@ -617,10 +744,11 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   }
   if (insert.kind === "unconfirmed") {
     throw new Error(
-      `${insert.observed}; the insert of Agent '${name}' was sent but not acknowledged, so the outcome is unknown: ` +
+      `${insert.observed}; the insert of Agent '${name}' on ${new URL(httpUrl).origin} was sent but not acknowledged, so the outcome is unknown: ` +
         `the Agent row may or may not exist, and it may belong to another principal. No delete was sent and the key files were kept. ${advice}.` +
         (insert.observed === "HTTP 503 write_outcome_unknown"
-          ? `\nInspect the principal's state, then recheck on the same worker: ${recheckCommandFor(name, recoveryHint(httpUrl, opsUrl), adminUser)}`
+          ? `\nInspect the principal's state, then recheck on the same worker: ${recheckCommandFor(name, recoveryHint(httpUrl, opsUrl), adminUser)}` +
+            "\nIf the row is absent and fenced, inspect the outcome before restarting the worker."
           : ""),
     );
   }
@@ -767,6 +895,8 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   const fetchImpl = deps.fetchImpl ?? fetch;
   const readKeyFile = deps.readKeyFile ?? readFileSync;
 
+  checkManifestDir(dirname(manifestPath));
+
   const manifest = readMcpClientManifest(manifestPath);
   const entry = manifest.find((e) => e.name === name);
   if (!entry) {
@@ -781,24 +911,35 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   const key = expectedPublicKeyFor(entry, readKeyFile);
   const again = `Run \`flair mcp revoke ${name}\` again.`;
 
-  const finishLocalCleanup = (): void => {
+  const finishLocalCleanup = (outcome: McpRevokeResult["outcome"]): McpRevokeResult => {
+    const removedKeyPaths: string[] = [];
     if (!keepKeys) {
       for (const p of [entry.keyFile, entry.pubKeyFile]) {
         if (p && existsSync(p)) {
-          try { unlinkSync(p); } catch { /* best effort */ }
+          try {
+            unlinkSync(p);
+            removedKeyPaths.push(p);
+          } catch { /* best effort */ }
         }
       }
     }
     try {
       writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const keyStatus = keepKeys
+        ? "Local key files were kept (--keep-keys)."
+        : removedKeyPaths.length > 0
+          ? `Removed local key files: ${removedKeyPaths.join(", ")}.`
+          : "No local key files were removed.";
+      const detail = error instanceof Error ? error.message : String(error);
       throw new Error(
-        `Agent '${id}' is deleted (or absent) on ${origin} and ${keepKeys ? "its key files were kept (--keep-keys)" : "its key files were removed"}, ` +
-          `but the manifest entry could not be removed (${message}). Remove it from ${manifestPath} by hand.`,
+        `Agent '${id}' ${outcome === "deleted" ? "was deleted" : "does not exist"} on ${origin}. ` +
+          `Updating manifest ${manifestPath} failed (${detail}). ${keyStatus} ` +
+          `The manifest still needs updating: correct that, then run \`flair mcp revoke ${name}\` again.`,
         { cause: error },
       );
     }
+    return { entry, outcome, keyCompared: key.compared };
   };
 
   // A 404 finishes local cleanup only for the instance that publishes this
@@ -818,8 +959,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
           `The manifest entry and key files were kept. Revoke against the instance that granted it (${entryIssuer}).`,
       );
     }
-    finishLocalCleanup();
-    return { entry, outcome: "absent", keyCompared: key.compared };
+    return finishLocalCleanup("absent");
   };
 
   const prepared = await prepareAgentRemoval(target, id);
@@ -886,8 +1026,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
     );
   }
 
-  finishLocalCleanup();
-  return { entry, outcome: "deleted", keyCompared: key.compared };
+  return finishLocalCleanup("deleted");
 }
 
 /** The recheck hint's target for a local revoke. */
