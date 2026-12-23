@@ -69,6 +69,10 @@ const events: string[] = [];
 let fenceProbe: (id: string) => boolean = () => false;
 let lockAttempts = 0;
 let gateFault: "acquire" | "reset" | "release" | null = null;
+/** Per-case: the Agent roster read throws (the R6 unreadable-roster refusal). */
+let rosterThrows = false;
+/** Per-case: the Agent table offers no lock at all (the R6 lock-unavailable refusal). */
+let locklessStore = false;
 
 const store = {
   getEntry: (id: string, options?: any) => {
@@ -119,7 +123,7 @@ mock.module("harper", () => {
   }
   const table: any = {
     get primaryStore() {
-      return tableStore;
+      return locklessStore ? {} : tableStore;
     },
     async get(id: string) {
       const text = String(id);
@@ -142,6 +146,7 @@ mock.module("harper", () => {
       return rows.get(text);
     },
     async *search() {
+      if (rosterThrows) throw new Error("the Agent roster could not be read");
       for (const row of rows.values()) yield row;
     },
     async create(fields: Record<string, unknown>, ctx: any) {
@@ -325,6 +330,8 @@ afterEach(() => {
   events.length = 0;
   tableStore = store;
   gateFault = null;
+  rosterThrows = false;
+  locklessStore = false;
   resetAgentWriteOutcomeUnknownForTest("agent-new");
   lockAttempts = 0;
   resetRows();
@@ -1609,4 +1616,169 @@ describe("preparation checks the hold signal after each read", () => {
       expect(entryReads).toHaveLength(1);
     }, 15_000);
   }
+});
+
+/** 2c-i — the machine-client create, its version and its pre-staging refusals. */
+describe("2c-i — the machine-client create (unit-isolated)", () => {
+  const KEY = "A".repeat(43);
+  const grant = { op: "insertAgent", id: "mcp-a", mode: "mcpClient", publicKey: KEY };
+
+  test("prepare mcpGrant answers the machine-client mode without reading the roster", async () => {
+    rosterThrows = true;
+    expect(await post({ op: "prepare", id: "mcp-a", for: "mcpGrant" })).toEqual({
+      status: 200,
+      body: { op: "prepare", for: "mcpGrant", id: "mcp-a", protocol: 1, mode: "mcpClient", version: null },
+    });
+  });
+
+  test("an mcpClient create writes the seed row with the server-set headless runtime", async () => {
+    installTransaction("commit");
+    const response = await post(grant);
+    expect(response.status).toBe(200);
+    expect(response.body.effect).toBe("inserted");
+    expect(response.body.version).toBe("1");
+    const row = rows.get("mcp-a");
+    expect(row.runtime).toBe("headless");
+    expect(Object.hasOwn(row, "role")).toBe(false);
+    expect(Object.keys(row).sort()).toEqual([
+      "admin", "createdAt", "defaultTrustTier", "displayName", "id", "kind", "name",
+      "originatorInstanceId", "publicKey", "runtime", "status", "type", "updatedAt",
+    ].sort());
+    expect(row.publicKey).toBe(KEY);
+  });
+
+  test("an mcpClient create applies no roster rule to an empty or a filled roster", async () => {
+    installTransaction("commit");
+    rows.clear();
+    expect((await post(grant)).status).toBe(200);
+    installTransaction("commit");
+    expect((await post({ ...grant, id: "mcp-b" })).status).toBe(200);
+  });
+
+  test("a version whose entry read is not the committed row is null, and the insert still confirms", async () => {
+    installTransaction("commit");
+    entryValueHook = (row: any) => (row.id === "mcp-a" ? { ...row, publicKey: "B".repeat(43) } : row);
+    const response = await post(grant);
+    expect(response.body.effect).toBe("inserted");
+    expect(response.body.version).toBeNull();
+  });
+
+  test("a version whose entry read fails is null, and the insert still confirms", async () => {
+    installTransaction("commit");
+    entryValueHook = (row: any) => {
+      if (row.id === "mcp-a") throw new Error("the entry could not be read");
+      return row;
+    };
+    const response = await post(grant);
+    expect(response.status).toBe(200);
+    expect(response.body.effect).toBe("inserted");
+    expect(response.body.version).toBeNull();
+    expect(agentWriteOutcomeUnknown("mcp-a")).toBe(false);
+  });
+
+  test("an ordinary create stores no runtime field", async () => {
+    installTransaction("commit");
+    expect((await post({ ...grant, id: "ordinary-a", mode: "ordinary" })).status).toBe(200);
+    expect(Object.hasOwn(rows.get("ordinary-a"), "runtime")).toBe(false);
+  });
+
+  test("an unknown create mode refuses 400 and writes nothing", async () => {
+    installTransaction("commit");
+    for (const mode of ["headless", "", null]) {
+      expect(await post({ ...grant, mode })).toEqual({ status: 400, body: { error: "invalid_agent_command" } });
+    }
+    expect(rows.has("mcp-a")).toBe(false);
+    expect(events).not.toContain("stage");
+  });
+
+  test("addPrincipal applies no roster rule to an empty roster", async () => {
+    rows.clear();
+    installTransaction("commit");
+    const response = await post({
+      op: "addPrincipal", id: "principal-a", kind: "human", name: "Principal A", admin: false,
+      defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
+    });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body.effect).toBe("inserted");
+  });
+
+  test("an existing id refuses 409 and leaves the stored row unchanged", async () => {
+    const before = { id: "mcp-a", kind: "agent", status: "active", publicKey: KEY };
+    rows.set("mcp-a", { ...before });
+    installTransaction("commit");
+    expect(await post(grant)).toEqual({ status: 409, body: { error: "agent_already_exists" } });
+    expect(rows.get("mcp-a")).toEqual(before);
+    expect(events).not.toContain("stage");
+  });
+
+  test("a store with no lock answers agent_lock_unavailable before any write", async () => {
+    locklessStore = true;
+    installTransaction("commit");
+    const response = await post(grant);
+    expect(response).toEqual({ status: 503, body: { error: "agent_lock_unavailable" } });
+    expect(isKnownNoWrite("insertAgent", response.status, response.body.error)).toBe(true);
+    expect(rows.has("mcp-a")).toBe(false);
+    expect(events).not.toContain("stage");
+  });
+
+  test("an unreadable roster answers principal_roster_unreadable before any write", async () => {
+    rosterThrows = true;
+    installTransaction("commit");
+    const response = await post({ ...grant, mode: "ordinary" });
+    expect(response).toEqual({ status: 503, body: { error: "principal_roster_unreadable" } });
+    expect(isKnownNoWrite("insertAgent", response.status, response.body.error)).toBe(true);
+    expect(rows.has("mcp-a")).toBe(false);
+    expect(events).not.toContain("stage");
+  });
+});
+
+/** 2c-i R2: the removal's optional expected key, compared under the lock. */
+describe("2c-i — the removal's expected key", () => {
+  const KEY = "A".repeat(43);
+  const OTHER = "B".repeat(43);
+
+  test("a matching expected key deletes the row", async () => {
+    rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" });
+    installTransaction("commit");
+    expect(await post({ op: "remove", id: "agent-a", expectedVersion: "1", expectedPublicKey: KEY })).toEqual({
+      status: 200,
+      body: { op: "remove", effect: "deleted", deleted_hashes: ["agent-a"], skipped_hashes: [], stored: null },
+    });
+    expect(rows.has("agent-a")).toBe(false);
+  });
+
+  test("a different expected key refuses 409 stored_row_changed and deletes nothing", async () => {
+    rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" });
+    installTransaction("commit");
+    expect(await post({ op: "remove", id: "agent-a", expectedVersion: "1", expectedPublicKey: OTHER })).toEqual({
+      status: 409,
+      body: { error: "stored_row_changed" },
+    });
+    expect(rows.get("agent-a").publicKey).toBe(KEY);
+    expect(deleteCalls).toEqual([]);
+  });
+
+  test("a removal without an expected key deletes a row that has a key", async () => {
+    rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" });
+    installTransaction("commit");
+    expect((await post({ op: "remove", id: "agent-a", expectedVersion: "1" })).status).toBe(200);
+    expect(rows.has("agent-a")).toBe(false);
+  });
+
+  test("an expected key that is not a nonempty string, or that is sent with another command, refuses 400", async () => {
+    const row = { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" };
+    rows.set("agent-a", { ...row });
+    installTransaction("commit");
+    for (const command of [
+      { op: "remove", expectedVersion: "1", expectedPublicKey: null },
+      { op: "remove", expectedVersion: "1", expectedPublicKey: 7 },
+      { op: "remove", expectedVersion: "1", expectedPublicKey: "" },
+      { op: "rotateKey", expectedVersion: "1", publicKey: OTHER, expectedPublicKey: KEY },
+      { op: "status", status: "deactivated", expectedPublicKey: KEY },
+    ]) {
+      expect(await post({ id: "agent-a", ...command }), JSON.stringify(command)).toEqual({ status: 400, body: { error: "invalid_agent_command" } });
+    }
+    expect(rows.get("agent-a")).toEqual(row);
+    expect(deleteCalls).toEqual([]);
+  });
 });

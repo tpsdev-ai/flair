@@ -79,8 +79,8 @@ const WRITE_OUTCOME_REMEDY =
 
 const STATUS_VALUES = ["active", "deactivated"] as const;
 const TIER_VALUES = ["endorsed", "corroborated", "unverified"] as const;
-/** The `for` purposes implemented so far: provisioning (2b-i), rotation and removal (2b-ii). */
-const PREPARE_PURPOSES = ["bootstrap", "agentAdd", "addPrincipal", "idpPrincipal", "rotateKey", "remove"] as const;
+/** The `for` purposes implemented so far: provisioning (2b-i), rotation and removal (2b-ii), the MCP client grant (2c-i), the IdP principal (2c-ii). */
+const PREPARE_PURPOSES = ["bootstrap", "agentAdd", "addPrincipal", "idpPrincipal", "rotateKey", "remove", "mcpGrant"] as const;
 const PRINCIPAL_KINDS = ["agent", "human"] as const;
 
 /** The creation gate namespace: distinct from the per-Agent key namespace. */
@@ -96,9 +96,9 @@ type ParsedCommand =
   | { readonly op: "promote"; readonly id: string; readonly tier: TierValue }
   | { readonly op: "recheck"; readonly id: string }
   | { readonly op: "prepare"; readonly id: string; readonly for: PreparePurpose }
-  | { readonly op: "insertAgent"; readonly id: string; readonly mode: "bootstrap" | "ordinary"; readonly publicKey: string }
+  | { readonly op: "insertAgent"; readonly id: string; readonly mode: "bootstrap" | "ordinary" | "mcpClient"; readonly publicKey: string }
   | { readonly op: "rotateKey"; readonly id: string; readonly expectedVersion: string; readonly publicKey: string }
-  | { readonly op: "remove"; readonly id: string; readonly expectedVersion: string }
+  | { readonly op: "remove"; readonly id: string; readonly expectedVersion: string; readonly expectedPublicKey?: string }
   | {
       readonly op: "addPrincipal";
       readonly id: string;
@@ -274,10 +274,13 @@ function parseCommand(data: any): ParsedCommand | Response {
     : op === "addPrincipal" ? ["admin", "defaultTrustTier", "id", "kind", "name", "op", "publicKey", "runtime"]
     : op === "insertIdpPrincipal" ? ["id", "idpProvider", "idpSubject", "kind", "op"]
     : op === "rotateKey" ? ["expectedVersion", "id", "op", "publicKey"]
-    : op === "remove" ? ["expectedVersion", "id", "op"]
+    : op === "remove" ? ["expectedPublicKey", "expectedVersion", "id", "op"]
     : ["id", "op"];
   const keys = Object.keys(body);
-  if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) {
+  // `expectedPublicKey` is optional on `remove`: a caller sends it when it knows
+  // the key it expects. Every other key in `allowed` is required.
+  const optional = op === "remove" ? ["expectedPublicKey"] : [];
+  if (keys.some((key) => !allowed.includes(key)) || allowed.some((key) => !optional.includes(key) && !keys.includes(key))) {
     return refusal(400, "invalid_agent_command");
   }
   if (op === "prepare") {
@@ -298,11 +301,15 @@ function parseCommand(data: any): ParsedCommand | Response {
     if (typeof body.expectedVersion !== "string" || body.expectedVersion.length === 0) {
       return refusal(400, "invalid_agent_command");
     }
-    return { op, id, expectedVersion: body.expectedVersion };
+    const expectedPublicKey = body.expectedPublicKey;
+    if (expectedPublicKey !== undefined && (typeof expectedPublicKey !== "string" || expectedPublicKey.length === 0)) {
+      return refusal(400, "invalid_agent_command");
+    }
+    return { op, id, expectedVersion: body.expectedVersion, ...(typeof expectedPublicKey === "string" ? { expectedPublicKey } : {}) };
   }
   if (op === "insertAgent") {
     const mode = body.mode;
-    if (mode !== "bootstrap" && mode !== "ordinary") return refusal(400, "invalid_agent_command");
+    if (mode !== "bootstrap" && mode !== "ordinary" && mode !== "mcpClient") return refusal(400, "invalid_agent_command");
     if (!isCanonicalEd25519Base64url(body.publicKey)) return refusal(400, "invalid_agent_command");
     return { op, id, mode, publicKey: body.publicKey as string };
   }
@@ -379,6 +386,9 @@ type HeldOutcome =
       readonly effect: "inserted" | "updated" | "deleted";
       readonly ack: "inserted_hashes" | "update_hashes" | "deleted_hashes";
       readonly stored: Record<string, unknown> | null;
+      /** A create's stored-row version, or null when the entry read under the
+       *  lock is not the committed row (2c-i section 2). */
+      readonly version?: string | null;
     };
 
 /** Throw when the hold-limit signal has fired. */
@@ -671,7 +681,14 @@ async function executeVersionedHeld(
           if (kindRefusal !== null) return { kind: "refused" as const, status: 403, code: kindRefusal };
         }
         const entry = await uncachedEntry(store, id);
-        if (!sameFullStoredRow(entry.value, freshBasis) || String(entry.version) !== command.expectedVersion) {
+        // R2: the optional expected key is compared under the lock, beside the
+        // version read, against the row this command will delete.
+        const expectedPublicKey = removing ? (command as Extract<ParsedCommand, { op: "remove" }>).expectedPublicKey : undefined;
+        if (
+          !sameFullStoredRow(entry.value, freshBasis) ||
+          String(entry.version) !== command.expectedVersion ||
+          (expectedPublicKey !== undefined && freshBasis.publicKey !== expectedPublicKey)
+        ) {
           return { kind: "refused" as const, status: 409, code: "stored_row_changed" };
         }
 
@@ -817,7 +834,13 @@ async function countRoster(table: any): Promise<number> {
 }
 
 /** The server-built Agent seed row (the same fields the CLI seed used to send). */
-function agentSeedRecord(id: string, publicKey: string, now: string, home: string | null): Record<string, unknown> {
+function agentSeedRecord(
+  id: string,
+  publicKey: string,
+  now: string,
+  home: string | null,
+  runtime?: "headless",
+): Record<string, unknown> {
   const record: Record<string, unknown> = {
     id,
     name: id,
@@ -831,6 +854,8 @@ function agentSeedRecord(id: string, publicKey: string, now: string, home: strin
     createdAt: now,
     updatedAt: now,
   };
+  // A machine client is a headless agent; the server sets this, never the caller.
+  if (runtime !== undefined) record.runtime = runtime;
   record[AGENT_HOME_FIELD] = home;
   return record;
 }
@@ -969,6 +994,14 @@ async function prepareExistingHeld(
  * read: it freezes neither a mode nor a version.
  */
 async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: "prepare" }>): Promise<HeldOutcome> {
+  // A grant creates a machine client, which no roster rule covers: its mode is
+  // fixed and its preparation reads no roster (2c-i section 1).
+  if (command.for === "mcpGrant") {
+    return {
+      kind: "prepared",
+      stored: { op: "prepare", for: command.for, id: command.id, protocol: 1, mode: "mcpClient", version: null },
+    };
+  }
   if (command.for === "idpPrincipal") {
     return {
       kind: "prepared",
@@ -1002,8 +1035,8 @@ async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: 
 
 /**
  * Run one `insertAgent`, `addPrincipal` or `insertIdpPrincipal` command while
- * the creation gate and the Agent lock are held (section 2). Only insertAgent checks the roster, in a fresh
- * context. The basis read,
+ * the creation gate and the Agent lock are held (section 2). Only insertAgent's
+ * bootstrap and ordinary modes check the roster, in a fresh context. The basis read,
  * the one staged create or write-back and the journal entry that names it all
  * run in one owned transaction; the basis is confirmed before and after
  * staging, and the committed row is verified after settlement. R3: the sole
@@ -1038,7 +1071,7 @@ async function executeCreationHeld(
       withOwnedTransaction(ctx, async (c: any) => {
         assertHeld(signal);
         if (table.primaryStore !== store) throw new Error("write journal: the Agent store changed before staging");
-        if (command.op === "insertAgent") {
+        if (command.op === "insertAgent" && command.mode !== "mcpClient") {
           const roster = await countRoster(table);
           if (command.mode === "bootstrap") {
             if (roster > 0) return { kind: "refused" as const, status: 409, code: "bootstrap_roster_not_empty" };
@@ -1088,12 +1121,18 @@ async function executeCreationHeld(
           // insertAgent and insertIdpPrincipal never take the write-back
           // branch: any existing row means the create cannot record what it
           // was asked to record.
-          if ((command.op === "insertAgent" || command.op === "insertIdpPrincipal") && basis !== null) {
+          if (basis !== null) {
             return { kind: "refused" as const, status: 409, code: "agent_already_exists" };
           }
           delta =
             command.op === "insertAgent"
-              ? agentSeedRecord(id, command.publicKey, now, await currentInstanceId())
+              ? agentSeedRecord(
+                  id,
+                  command.publicKey,
+                  now,
+                  await currentInstanceId(),
+                  command.mode === "mcpClient" ? "headless" : undefined,
+                )
               : command.op === "insertIdpPrincipal"
                 ? idpPrincipalSeedRecord(command, now, await currentInstanceId())
                 : principalSeedRecord(command, now, await currentInstanceId());
@@ -1163,7 +1202,17 @@ async function executeCreationHeld(
         markAgentWriteOutcomeUnknown(id);
         return { kind: "unknown" };
       }
-      return { kind: "mutated", effect, ack, stored: { ...(committed as Record<string, unknown>) } };
+      // The answer's version names the exact row this create committed: the
+      // uncached entry under this lock must still be that row. A fault or a
+      // different entry answers null, and the caller sends no delete.
+      let version: string | null = null;
+      try {
+        const entry = await uncachedEntry(store, id);
+        if (sameFullStoredRow(entry.value, committed)) version = String(entry.version);
+      } catch {
+        version = null;
+      }
+      return { kind: "mutated", effect, ack, stored: { ...(committed as Record<string, unknown>) }, version };
     }
     const row = asRow(committed);
     if (
@@ -1354,13 +1403,16 @@ export class AgentAdminMutation extends Resource {
       });
     }
     const mutated = value as Extract<HeldOutcome, { kind: "mutated" }>;
-    return jsonResponse(200, {
+    const body: Record<string, unknown> = {
       op: command.op,
       effect: mutated.effect,
       [mutated.ack]: [command.id],
       skipped_hashes: [],
       stored: mutated.stored,
-    });
+    };
+    // A create carries the stored-row version the rollback binds to (2c-i).
+    if (command.op === "insertAgent") body.version = mutated.version ?? null;
+    return jsonResponse(200, body);
   }
 }
 

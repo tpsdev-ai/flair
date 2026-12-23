@@ -8,6 +8,7 @@ export type OpsCall = Record<string, any>;
 /** A direct `delete` operation, or SQL text starting with `DELETE` and whitespace. */
 export function isDeleteCall(call: OpsCall): boolean {
   return (
+    call.op === "remove" ||
     call.operation === "delete" ||
     (call.operation === "sql" && /^\s*DELETE\s/i.test(String(call.sql ?? "")))
   );
@@ -25,6 +26,7 @@ export function sqlDeleteCalls(calls: OpsCall[]): OpsCall[] {
 
 /** The id named by a SQL delete's `id = '...'` condition. */
 export function deleteTargetId(call: OpsCall): string | undefined {
+  if (call.op === "remove") return typeof call.id === "string" ? call.id : undefined;
   return /id = '([^']*)'/.exec(String(call.sql ?? ""))?.[1];
 }
 
