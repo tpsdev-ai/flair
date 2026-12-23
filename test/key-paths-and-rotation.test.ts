@@ -1052,11 +1052,10 @@ describe("agent rotate-key (real command, POSIX)", () => {
       const move = `mv -- ${quoted(staged[0])} ${quoted(privPath)}`;
       const chmod = `chmod -- 600 ${quoted(privPath)}`;
       const remove = `rm -- ${quoted(staged[0])}`;
-      expect(result.stderr).toContain(`place: ${move}, then ${chmod}.`);
-      expect(result.stderr).toContain(`file: ${remove}.`);
-      const printedMove = result.stderr.split("place: ")[1].split(", then ")[0];
-      const printedChmod = result.stderr.split(", then ")[1].split(". If it is another key")[0];
-      const printedRemove = result.stderr.split("delete the staged file: ")[1].split("\n")[0].replace(/\.$/, "");
+      expect(result.stderr).toContain(`place:\n  ${move}\n  ${chmod}\n`);
+      expect(result.stderr).toContain(`file:\n  ${remove}\n`);
+      const [printedMove, printedChmod] = result.stderr.split("into place:\n")[1].split("\n");
+      const printedRemove = result.stderr.split("delete the staged file:\n")[1].split("\n")[0];
       const entriesBefore = readdirSync(keysDir).filter(name => !name.includes(".tmp-")).sort();
       const command = recovery === "move" ? `${printedMove} && ${printedChmod}` : printedRemove;
       const shell = spawnSync("sh", ["-c", 'eval "$FLAIR_TEST_RECOVERY_COMMAND"'], {

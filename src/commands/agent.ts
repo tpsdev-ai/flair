@@ -413,7 +413,10 @@ function rotationKeptFiles(currentPath: string, stagedPath: string, backupPath: 
  *  an update the server confirmed, another key is a later change's: the staged
  *  file may go at once, and rotating again would replace the key that change
  *  stored. `agent show` takes no credential or port options, so the text names the
- *  environment it needs, and never the password. */
+ *  environment it needs, and never the password.
+ *
+ *  Every command stands alone on its own line in both kept-key messages, so a
+ *  copied line holds the command and no punctuation of the sentence around it. */
 function rotationStagedKeyMessage(
   id: string,
   server: { httpPort: number; opsPort: number; adminUser: string },
@@ -425,16 +428,19 @@ function rotationStagedKeyMessage(
   confirmed: boolean,
 ): string {
   const otherKey = confirmed
-    ? "a later change has replaced the new one, so"
-    : `keep the staged file until a later rotation of '${id}' has completed, because this one can still take effect until then. If none has, rotate again. Then`;
+    ? "a later change has replaced the new one, so delete the staged file:"
+    : `keep the staged file until a later rotation of '${id}' has completed, because this one can still take effect until then. If none has, rotate again. Then delete the staged file:`;
   return (
     `Error: ${detail} Flair may now hold the new public key for '${id}'. ` +
     `${rotationKeptFiles(currentPath, stagedPath, backupPath)} ` +
-    `While no other rotation of '${id}' runs, read the stored public key from the server this rotation used: ` +
-    `FLAIR_URL=http://127.0.0.1:${server.httpPort}/ FLAIR_OPS_TARGET=http://127.0.0.1:${server.opsPort}/ flair agent show -- ${id}. ` +
-    `For that command, set FLAIR_ADMIN_USER to '${server.adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ` +
-    `If it is ${publicKey}, move the new private key into place: mv -- ${quotePosixPath(stagedPath)} ${quotePosixPath(currentPath)}, then chmod -- 600 ${quotePosixPath(currentPath)}. ` +
-    `If it is another key, ${otherKey} delete the staged file: rm -- ${quotePosixPath(stagedPath)}.`
+    `Set FLAIR_ADMIN_USER to '${server.adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ` +
+    `Then, while no other rotation of '${id}' runs, read the stored public key from the server this rotation used:\n` +
+    `  FLAIR_URL=http://127.0.0.1:${server.httpPort}/ FLAIR_OPS_TARGET=http://127.0.0.1:${server.opsPort}/ flair agent show -- ${id}\n` +
+    `If it is ${publicKey}, move the new private key into place:\n` +
+    `  mv -- ${quotePosixPath(stagedPath)} ${quotePosixPath(currentPath)}\n` +
+    `  chmod -- 600 ${quotePosixPath(currentPath)}\n` +
+    `If it is another key, ${otherKey}\n` +
+    `  rm -- ${quotePosixPath(stagedPath)}`
   );
 }
 
@@ -448,7 +454,8 @@ function rotationKeptKeyMessage(
 ): string {
   return (
     `Error: ${detail}. ${rotationKeptFiles(currentPath, stagedPath, backupPath)} ` +
-    `Flair did not take the new public key, so delete the staged file: rm -- ${quotePosixPath(stagedPath)}.`
+    `Flair did not take the new public key, so delete the staged file:\n` +
+    `  rm -- ${quotePosixPath(stagedPath)}`
   );
 }
 

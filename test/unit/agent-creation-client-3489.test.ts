@@ -533,7 +533,7 @@ describe("flair agent rotate-key over the administrator command", () => {
    * failed read-back after staging exits 1, reports no success and keeps, and names, the current key, its backup and the
    * staged key. When Flair may hold the new public key it prints that key to compare. If another key is stored, the
    * staged file may go at once after a confirmed update, and only after a later rotation otherwise. When Flair does not
-   * hold the new key, the one remedy is to delete the staged file. Returns the staged path.
+   * hold the new key, the one remedy is to delete the staged file. Each command is a whole line. Returns the staged path.
    */
   function expectKept(result: { code: number; stdout: string; stderr: string }, seed: Buffer, mayHold: boolean | "confirmed", adminUser = "admin"): string {
     expect(result.code).toBe(1);
@@ -547,24 +547,28 @@ describe("flair agent rotate-key over the administrator command", () => {
     expect(staged, "exactly one staged key").toHaveLength(1);
     for (const path of [staged[0], currentPath(), saved[0]]) expect(result.stderr).toContain(path);
     const compare =
-      `While no other rotation of '${ID}' runs, read the stored public key from the server this rotation used: ` +
-      `FLAIR_URL=http://127.0.0.1:${HTTP_PORT}/ FLAIR_OPS_TARGET=http://127.0.0.1:${OPS_PORT}/ flair agent show -- ${ID}. ` +
-      `For that command, set FLAIR_ADMIN_USER to '${adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ` +
-      `If it is ${stagedPublicKey(staged[0])}, move the new private key into place: mv -- `;
-    const discard = "Flair did not take the new public key, so delete the staged file: rm -- ";
+      `Set FLAIR_ADMIN_USER to '${adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ` +
+      `Then, while no other rotation of '${ID}' runs, read the stored public key from the server this rotation used:\n` +
+      `  FLAIR_URL=http://127.0.0.1:${HTTP_PORT}/ FLAIR_OPS_TARGET=http://127.0.0.1:${OPS_PORT}/ flair agent show -- ${ID}\n` +
+      `If it is ${stagedPublicKey(staged[0])}, move the new private key into place:\n` +
+      `  mv -- '${staged[0]}' '${currentPath()}'\n` +
+      `  chmod -- 600 '${currentPath()}'\n`;
+    const discard = `Flair did not take the new public key, so delete the staged file:\n  rm -- '${staged[0]}'`;
     expect(result.stderr).toContain(mayHold ? compare : discard);
-    if (mayHold) expectOtherKeyRemedy(result.stderr, mayHold === "confirmed");
+    expect(result.stderr.split("\n"), "the command ends its line").toContain(`  rm -- '${staged[0]}'`);
+    if (mayHold) expectOtherKeyRemedy(result.stderr, staged[0], mayHold === "confirmed");
     else expect(result.stderr).not.toContain("If it is another key");
     expect(result.stderr).not.toContain(mayHold ? "did not take" : "mv -- ");
     return staged[0];
   }
 
   /** What the message says about another stored key: exactly one of the two remedies. */
-  function expectOtherKeyRemedy(stderr: string, confirmed: boolean): void {
-    const replaced = "If it is another key, a later change has replaced the new one, so delete the staged file: rm -- ";
+  function expectOtherKeyRemedy(stderr: string, stagedPath: string, confirmed: boolean): void {
+    const remove = `delete the staged file:\n  rm -- '${stagedPath}'`;
+    const replaced = `If it is another key, a later change has replaced the new one, so ${remove}`;
     const pending =
       `If it is another key, keep the staged file until a later rotation of '${ID}' has completed, because this one can still ` +
-      "take effect until then. If none has, rotate again. Then delete the staged file: rm -- ";
+      `take effect until then. If none has, rotate again. Then ${remove}`;
     expect(stderr).toContain(confirmed ? replaced : pending);
     expect(stderr).not.toContain(confirmed ? "rotate again" : "has replaced the new one");
   }
@@ -701,8 +705,8 @@ describe("flair agent rotate-key over the administrator command", () => {
     const result = await runRotate();
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(`the update was verified, but replacing ${currentPath()} failed (`);
-    expectOtherKeyRemedy(result.stderr, true);
     expect(stagedFiles(), "the staged key is kept").toHaveLength(1);
+    expectOtherKeyRemedy(result.stderr, stagedFiles()[0], true);
   });
 
   test("a rotation with no current key says there was no key at that path", async () => {
@@ -776,7 +780,7 @@ describe("flair agent rotate-key over the administrator command", () => {
       const result = await runRotate(undefined, "keys");
       expect(result.code).toBe(1);
       expect(result.stderr).toContain(`The current private key ${join(absolute, `${ID}.key`)} is unchanged.`);
-      expect(result.stderr).toContain(`delete the staged file: rm -- '${absolute}/`);
+      expect(result.stderr).toContain(`delete the staged file:\n  rm -- '${absolute}/`);
     } finally {
       process.chdir(savedCwd);
     }
