@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { program } from "../../src/cli.js";
 import {
   isKnownNoWrite,
+  isServerRefusalCode,
   isServerUpgradeAnswer,
   KNOWN_NO_WRITE,
   prepareRequestProblem,
@@ -370,6 +371,7 @@ describe("an IdP principal create over the administrator command", () => {
       "400 invalid_idp_identity", "401 authentication required", "403 forbidden", "409 agent_already_exists",
       "409 stored_row_changed", "503 agent_lock_unavailable",
     ]);
+    expect(isServerRefusalCode("invalid_idp_identity"), "the new code is in the diagnostic vocabulary").toBe(true);
   });
 
   test("the command sent is the closed five-key body, and its row is the stored row", async () => {

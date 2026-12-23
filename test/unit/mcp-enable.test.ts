@@ -895,6 +895,16 @@ describe("an IdP principal create through the administrator command", () => {
     });
   }
 
+  test("an unreadable servedOrigin is refused before any request", async () => {
+    const { fetchImpl, calls } = mockOpsFetch({ existingPrincipal: false });
+    const error: Error = await provisionIdpIdentityMapping(
+      { ...BASE, opsPortOrUrl: ORIGIN, servedOrigin: "not-a-url" },
+      { fetchImpl },
+    ).then(() => { throw new Error("expected a throw"); }, (e: Error) => e);
+    expect(error.message).toContain("Identity mapping: cannot read servedOrigin");
+    expect(calls).toEqual([]);
+  });
+
   test("an insert answered 409 stored_row_changed reports the mapping changed", async () => {
     const { error, commands } = await runCreate({
       name: "",
