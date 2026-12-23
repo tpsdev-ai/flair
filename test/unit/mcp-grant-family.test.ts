@@ -1327,6 +1327,19 @@ describe("flair mcp grant CLI — recovery advice wiring (flair#3077)", () => {
     expect(existsSync(keysDir)).toBe(false);
   });
 
+  test("a --port that is not the proven one refuses the grant and names the recorded port", async () => {
+    const calls: any[] = [];
+    const stderr = await runGrantCli("cli-other-port", [
+      "--issuer", ISSUER, "--keys-dir", keysDir, "--manifest", manifestPath, "--admin-pass", "fixture",
+      "--port", "8124", "--ops-port", String(OPS_PORT),
+    ], opsAdviceFetch(calls));
+
+    expect(stderr).toContain(`Error: --port 8124 and the operations endpoint on ${OPS_PORT} do not name one instance`);
+    expect(stderr).toContain("records HTTP port 8123");
+    expect(calls.map((c) => c?.op ?? c?.operation)).toEqual(["get_configuration"]);
+    expect(existsSync(keysDir)).toBe(false);
+  });
+
   test("an older server prints the upgrade sentence once, with one `Error: `", async () => {
     const stderr = await runGrantCli("cli-old-server", [
       "--issuer", ISSUER, "--keys-dir", keysDir, "--manifest", manifestPath, "--admin-pass", "fixture",
