@@ -63,6 +63,31 @@ describe("workflow coverage-gate checker — fixtures", () => {
     });
   }
 
+  test("accepts the queue-verdict condition on the gate job and the adapter", () => {
+    const docs = fixture("accepted.yml");
+    const jobs = docs[0].jobs;
+    if (!jobs) throw new Error("fixture drift: jobs missing");
+    jobs["queue-verdict"] = { name: "queue-verdict", steps: [{ run: "node scripts/ci/queue-verdict.mjs" }] };
+    jobs["test-unit"].needs = ["queue-verdict"];
+    jobs["test-unit"].if = "${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}";
+    jobs["test-unit-gate"].needs = ["test-unit", "test-darwin-gated", "custody-denial-root", "queue-verdict"];
+    jobs["test-unit-gate"].if = "${{ always() && needs.queue-verdict.outputs.passed != 'true' }}";
+    expect(() => checkCoverageGate(docs, GATE)).not.toThrow();
+  });
+
+  test("still refuses an extra clause beside the queue-verdict condition", () => {
+    const docs = fixture("accepted.yml");
+    const jobs = docs[0].jobs;
+    if (!jobs) throw new Error("fixture drift: jobs missing");
+    jobs["queue-verdict"] = { name: "queue-verdict", steps: [{ run: "true" }] };
+    jobs["test-unit"].needs = ["queue-verdict"];
+    jobs["test-unit"].if =
+      "${{ !cancelled() && !startsWith(github.head_ref, 'release/') && needs.queue-verdict.outputs.passed != 'true' }}";
+    expect(() => checkCoverageGate(docs, GATE)).toThrow(
+      'the job "test-unit" holding "Verify root unit shard coverage" has if; it must be absent, or exactly !cancelled() && needs.queue-verdict.outputs.passed != \'true\', the queue verdict\'s one allowed condition',
+    );
+  });
+
   test("accepts the adapter script with re-indented, trailing-whitespace lines", () => {
     const docs = fixture("accepted.yml");
     const step = docs[0].jobs?.["test-unit-gate"]?.steps?.[0];

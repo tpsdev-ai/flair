@@ -8,6 +8,7 @@ import { HarperInstance, startHarper, stopHarper, HARPER_STOP_BUDGET_MS } from "
 import { WRITE_BACK_ATTEMPTS } from "../../resources/write-back.ts";
 import { getModelId } from "../../resources/embeddings-provider.ts";
 import { promotionContentHash } from "../../resources/promotion-binding.ts";
+import { warmInstanceEmbeddings } from "../../scripts/ci/embedding-readiness.mjs";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
 function mkAgent(id: string): TestAgent {
@@ -78,6 +79,73 @@ async function updateRow(harper: HarperInstance, row: Record<string, unknown>): 
 async function putRow(harper: HarperInstance, row: Record<string, unknown>): Promise<number> {
   const res = await adminOp(harper, { operation: "put", database: "flair", table: "Memory", records: [row] });
   return res.status;
+}
+/** The start time a paused attempt was given, as the pause recorded it. The
+ *  marker file exists before its content is written, so poll until it parses. */
+async function pausedStart(point: string, timeoutMs = 20_000): Promise<number> {
+  const path = join(pauseDir, `paused.${point}`);
+  const deadline = Date.now() + timeoutMs;
+  let seen = "nothing";
+  while (Date.now() < deadline) {
+    try {
+      const payload = JSON.parse(readFileSync(path, "utf8"));
+      if (typeof payload?.start === "number") return payload.start;
+      seen = JSON.stringify(payload);
+    } catch (err) {
+      seen = String(err);
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`paused.${point} never carried a start time within ${timeoutMs} ms (last read: ${seen})`);
+}
+
+/** The settled outcome lines one write-back wrote, once `expected` of them are
+ *  in the attempt log: the outcome line can land after the row is visible. */
+async function settledAttempts(prefix: string, expected: number, timeoutMs: number): Promise<string[]> {
+  const path = join(pauseDir, "attempts.write-back");
+  const deadline = Date.now() + timeoutMs;
+  let lines: string[] = [];
+  while (Date.now() < deadline) {
+    try {
+      lines = readFileSync(path, "utf8").split("\n")
+        .filter((line) => line.startsWith(prefix) && line.split("\t").length === 4);
+    } catch {
+      lines = [];
+    }
+    if (lines.length >= expected) return lines;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return lines;
+}
+/** What the version probe (test/fixtures/write-back-app/WriteBackVersionProbe.js)
+ *  reads back from the store after the call. */
+interface VersionProbeAnswer { version: number | null; value: any }
+async function versionProbe(harper: HarperInstance, body: Record<string, unknown>): Promise<VersionProbeAnswer> {
+  const res = await fetch(`${harper.httpURL}/WriteBackVersionProbe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+    body: JSON.stringify(body),
+  });
+  expect(res.status, await res.clone().text()).toBe(200);
+  return await res.json() as VersionProbeAnswer;
+}
+/** The version the committed row is stored at. */
+async function storedVersion(harper: HarperInstance, table: string, id: string): Promise<number | null> {
+  return (await versionProbe(harper, { table, id })).version;
+}
+/** A Memory row written at an explicit version, or (with remove) removed at one.
+ *  The probe reads back what is stored: a plant asserts that version and value,
+ *  a removal that no live row is left. */
+async function plantMemory(record: Record<string, unknown>, version: number, remove = false): Promise<void> {
+  const answer = await versionProbe(harper, remove
+    ? { table: "Memory", id: record.id, removeAt: version }
+    : { table: "Memory", record, version });
+  if (remove) {
+    expect(answer.value, "the removed row is not live").toBeNull();
+    return;
+  }
+  expect(answer.version, "the row is stored at the requested version").toBe(version);
+  expect(answer.value, "the stored row is the one planted").toMatchObject(record);
 }
 async function waitFor(path: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
@@ -165,7 +233,7 @@ beforeAll(async () => {
   writeFileSync(join(stubDir, "generate-response.json"), JSON.stringify({ candidates: [] }));
   appDir = mkdtempSync(join(tmpdir(), "flair-wbc-app-"));
   for (const name of ["dist", "schemas", "config.yaml"]) cpSync(resolve(name), join(appDir, name), { recursive: true });
-  for (const name of ["WriteBackIndexProbe.js", "WriteBackTrace.js"]) {
+  for (const name of ["WriteBackIndexProbe.js", "WriteBackTrace.js", "WriteBackVersionProbe.js", "WriteBackStagedRefusalProbe.js"]) {
     cpSync(resolve(`test/fixtures/write-back-app/${name}`), join(appDir, `dist/resources/${name}`));
   }
   symlinkSync(resolve("node_modules"), join(appDir, "node_modules"), "dir");
@@ -182,6 +250,11 @@ beforeAll(async () => {
     ].join("\n"),
   });
   assertOwnInstance(harper);
+  // Until the embedding engine has loaded, a Memory write can answer 503 and never reach its pause point.
+  await warmInstanceEmbeddings({
+    baseUrl: harper.httpURL, opsUrl: harper.opsURL, deadlineMs: 120_000,
+    authHeader: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`),
+  });
   await seedAgent(harper, feedAgent);
   await seedAgent(harper, reflectAgent);
   await seedAgent(harper, admin, "admin");
@@ -538,6 +611,134 @@ describe("flair#2653 — usage contributions across agents (real Harper)", () =>
     }
     expect((await readRow(harper, id))?.usageCount).toBe(2);
   }, 60_000);
+});
+
+describe("flair#3491 — a write-back held 11 s (real Harper)", () => {
+  // Three of these cases wait 11 seconds, to give Harper 5.4.6 an opportunity to
+  // advance its timestamp floor. Only the uncontended case and the retry compare
+  // the stored version with the attempt's start time.
+  const HOLD_MS = 11_000;
+
+  it("lands at the start time its read was given after an 11 s hold", async () => {
+    const id = "wbc-keep-start";
+    await insertRow(harper, { id, agentId: reflectAgent.id, content: "keep start", contentHash: id, instanceToken: randomUUID(), usageCount: 0 });
+    const { response, paused, released } = await withPaused("usage-count-commit",
+      () => authSend(harper, reflectAgent, "POST", "/RecordUsage", { memoryIds: [id] }),
+      () => new Promise<void>((resolve) => setTimeout(resolve, HOLD_MS)));
+    expect(paused).toBe(true);
+    expect(released).toBe("go");
+    const start = await pausedStart("usage-count-commit");
+    expect(response.status, (await response.clone().text()).slice(0, 300)).toBe(200);
+    expect(await response.json()).toEqual({ recorded: true });
+    expect((await readRow(harper, id))?.usageCount).toBe(1);
+    expect(await storedVersion(harper, "Memory", id), "the stored version is the start time the read was given").toBe(start);
+  }, 90_000);
+
+  it("keeps a newer committed write when its own commit is held 11 s", async () => {
+    const id = "wbc-keep-start-contended";
+    await insertRow(harper, { id, agentId: reflectAgent.id, content: "keep start contended", contentHash: id, instanceToken: randomUUID(), usageCount: 3 });
+    const attemptLog = join(pauseDir, "attempts.write-back");
+    const { response, competed, paused, released } = await withPaused("usage-count-commit",
+      () => authSend(harper, reflectAgent, "POST", "/RecordUsage", { memoryIds: [id] }),
+      async () => {
+        const marker = randomUUID();
+        expect(await updateRow(harper, { id, usageCount: 9, writeBackWriteId: marker })).toBe(200);
+        await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
+        return marker;
+      });
+    expect(paused).toBe(true);
+    expect(released).toBe("go");
+    expect(response.status, (await response.clone().text()).slice(0, 300)).toBe(200);
+    expect(await response.json()).toEqual({ recorded: true });
+    expect(await readRow(harper, id)).toMatchObject({ usageCount: 9, writeBackWriteId: competed });
+    const settled = readFileSync(attemptLog, "utf8").split("\n")
+      .filter((line) => line.startsWith(`usage-recording\t${id}\t`) && line.split("\t").length === 4);
+    expect(settled).toEqual([`usage-recording\t${id}\t1\tunconfirmed`]);
+  }, 90_000);
+
+  it("reports a row already stored above its start time unconfirmed and leaves it", async () => {
+    const id = "wbc-keep-start-ahead";
+    const version = Date.now() + 60_000;
+    await plantMemory({ id, agentId: reflectAgent.id, content: "keep start ahead", contentHash: id, instanceToken: randomUUID(), usageCount: 4,
+      visibility: "shared", archived: false, createdAt: "2026-01-01T00:00:00.000Z", embedding: [0.1, 0.1, 0.1], embeddingModel: getModelId() }, version);
+    const attemptLog = join(pauseDir, "attempts.write-back");
+    try {
+      const response = await authSend(harper, reflectAgent, "POST", "/RecordUsage", { memoryIds: [id] });
+      expect(response.status, (await response.clone().text()).slice(0, 300)).toBe(200);
+      expect(await response.json()).toEqual({ recorded: true });
+      const row = await readRow(harper, id);
+      expect(row?.usageCount).toBe(4);
+      expect(row?.writeBackWriteId).toBeUndefined();
+      const settled = readFileSync(attemptLog, "utf8").split("\n")
+        .filter((line) => line.startsWith(`usage-recording\t${id}\t`) && line.split("\t").length === 4);
+      expect(settled).toEqual([`usage-recording\t${id}\t1\tunconfirmed`]);
+    } finally {
+      await plantMemory({ id }, version + 1, true);
+    }
+  }, 90_000);
+
+  it("refuses a start time once its transaction holds a staged write, and leaves the row alone", async () => {
+    const id = "wbc-staged-refusal";
+    await insertRow(harper, { id, agentId: reflectAgent.id, content: "staged refusal", contentHash: id, instanceToken: randomUUID() });
+    const before = await readRow(harper, id);
+    const beforeVersion = await storedVersion(harper, "Memory", id);
+    const res = await fetch(`${harper.httpURL}/WriteBackStagedRefusalProbe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+      body: JSON.stringify({ id }),
+    });
+    const text = await res.text();
+    expect(res.status, text.slice(0, 300)).toBe(200);
+    const answer = JSON.parse(text) as { name: string | null; reason: string | null };
+    expect(answer.name, "the staged write is refused by name").toBe("StartTimeRefused");
+    expect(answer.reason).toContain("already holds a staged write");
+    expect(await readRow(harper, id), "the stored row did not change").toEqual(before);
+    expect(await storedVersion(harper, "Memory", id), "the stored version did not change").toBe(beforeVersion);
+  }, 60_000);
+
+  it("an idempotent write-back's next attempt reads the newer row and lands", async () => {
+    const id = "wbc-retry-start-time";
+    const point = "backfill-embedding-commit";
+    const marker = (name: string) => join(pauseDir, `${name}.${point}`);
+    await insertRow(harper, { id, agentId: reflectAgent.id, content: "retry start", contentHash: id, instanceToken: randomUUID() });
+    for (const name of ["claimed", "paused", "go", "released"]) rmSync(marker(name), { force: true });
+    writeFileSync(marker("arm"), "");
+    const pending = authSend(harper, reflectAgent, "PATCH", `/Memory/${id}`, { subject: "retry start subject" });
+    expect(await waitFor(marker("paused"), 20_000), "the first attempt was not paused at its commit gap").toBe(true);
+    const firstStart = await pausedStart(point);
+    const newer = `retry start newer ${randomUUID()}`;
+    const current = await readRow(harper, id);
+    expect(await putRow(harper, { ...current, subject: newer }), "the competing full write").toBe(200);
+    const competingVersion = await storedVersion(harper, "Memory", id);
+    expect(competingVersion, "the competing write is stored at a version").not.toBeNull();
+    // Reset before the hold: the first attempt times out at its 20 s pause limit,
+    // and its retry must find the point armed. That attempt keeps only its
+    // `paused` and `released` descriptors open, so removing the three markers and
+    // arming the point again gives the point to the retry.
+    for (const name of ["claimed", "paused", "released"]) rmSync(marker(name), { force: true });
+    writeFileSync(marker("arm"), "");
+    await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
+    expect(await waitFor(marker("paused"), 40_000), "the retry was not paused at the same point").toBe(true);
+    const retryStart = await pausedStart(point);
+    await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
+    writeFileSync(marker("go"), "");
+    const response = await pending;
+    expect(response.status, (await response.clone().text()).slice(0, 300)).toBeLessThan(300);
+    expect(firstStart, "the first attempt was given a start time").toBeLessThan(retryStart);
+    expect(retryStart, "the retry's start is later than the competing write's version").toBeGreaterThan(competingVersion as number);
+    const row = await readUntil(id, (r) => Array.isArray(r?.embedding) && r.embedding.length > 100, 120_000);
+    expect(row?.embedding?.length, "the retry wrote a computed embedding").toBeGreaterThan(100);
+    expect(row?.subject, "the newer write is kept").toBe(newer);
+    const stored = await storedVersion(harper, "Memory", id);
+    expect(stored, "the retry stored a version").not.toBeNull();
+    expect(stored as number, "the stored version is the start time the retry was given").toBe(retryStart);
+    expect(stored as number, "the stored version is later than the competing write's").toBeGreaterThan(competingVersion as number);
+    const settled = await settledAttempts(`backfillEmbedding\t${id}\t`, 2, 30_000);
+    expect(settled).toEqual([
+      `backfillEmbedding\t${id}\t1\tunconfirmed`,
+      `backfillEmbedding\t${id}\t2\tapplied`,
+    ]);
+  }, 240_000);
 });
 
 describe("flair#2354 — a self-referential derivedFrom (real Harper)", () => {

@@ -12,7 +12,7 @@
  * (Memory, MemoryUsage), with the REAL resolveReadScope predicate. Isolated
  * lane: the `harper` module mock below is process-global.
  *
- * flair#2333: the ledger row READ decides whether this (agent, memory) pair
+ * flair#2333: the initial ledger row READ decides whether this (agent, memory) pair
  * already has a row, so a read that FAILS is not "no row" — the contribution
  * aborts (named UsageLedgerReadError, no ledger write, no count bump) rather
  * than upsert over the stored row and bump the count a second time.
@@ -20,18 +20,31 @@
 import { afterAll, describe, it, expect, beforeEach, mock } from "bun:test";
 import { installFakeHarperTransaction } from "../helpers/fake-harper-txn";
 
-/** Commits a staged Memory write into the in-memory store when its owned
- *  transaction resolves (flair#2441: the count bump is a write-back). */
-const txn = installFakeHarperTransaction((id, row) => memory.set(id, row));
+/** Commits staged Memory and ledger writes when their owned transaction
+ *  resolves (flair#2441: the count bump is a write-back). */
+const txn = installFakeHarperTransaction((id, row) => {
+  if (row.ledgerEntry) {
+    usage.set(id, row.ledgerEntry.value);
+    usageVersions.set(id, row.ledgerEntry.version);
+    claimEvents.push("commit");
+  } else memory.set(id, row);
+});
 
 afterAll(() => txn.restore());
 
 const memory = new Map<string, any>();
 const usage = new Map<string, any>();
+const usageVersions = new Map<string, number>();
+let confirmingRead: (() => any) | undefined;
+let claimTransaction: any;
+const claimEvents: string[] = [];
 /** Ledger ids whose read throws, to pin the fail-closed ledger read (flair#2333). */
 const usageReadThrow = new Set<string>();
 /** Every ledger id written through MemoryUsage.put, to prove none is overwritten. */
 const usageWrites: string[] = [];
+/** A row a competing contribution stored first for a ledger id: the claim's
+ *  put is then dropped, as Harper drops a write under a newer version. */
+const usageCompetitorBeforePut = new Map<string, any>();
 /** Per-id queue of rows Memory.get returns before falling back to `memory`,
  *  so a test can change a row between the core's two reads of it. */
 const memoryReadScript = new Map<string, any[]>();
@@ -93,14 +106,28 @@ mock.module("harper", () => ({
           if (usageReadThrow.has(id)) throw new Error("simulated ledger read failure");
           return usage.get(id) ?? null;
         },
-        put: async (row: any) => {
+        put: async (row: any, context: any) => {
+          claimTransaction = context.transaction;
           usageWrites.push(row.id);
-          usage.set(row.id, { ...row });
+          const competitor = usageCompetitorBeforePut.get(row.id);
+          if (competitor) {
+            usage.set(row.id, { ...competitor });
+            usageVersions.set(row.id, context.transaction.timestamp + 1);
+            return;
+          }
+          txn.stage(row.id, { ledgerEntry: { value: { ...row }, version: context.transaction.timestamp } });
         },
         // Fake per-key lock for serialization within one Harper process.
         primaryStore: (() => {
           const held = new Set<string>();
           return {
+            getEntry: (id: string, options: unknown) => {
+              claimEvents.push("confirm");
+              expect(options).toEqual({ uncachedRead: true });
+              expect(claimTransaction.open).toBe(0);
+              if (confirmingRead) return confirmingRead();
+              return usage.has(id) ? { value: usage.get(id), version: usageVersions.get(id) } : undefined;
+            },
             tryLock: (key: unknown) => {
               const k = JSON.stringify(key);
               if (held.has(k)) return false;
@@ -129,8 +156,13 @@ const NOW = "2026-09-29T00:00:00.000Z";
 beforeEach(() => {
   memory.clear();
   usage.clear();
+  usageVersions.clear();
+  confirmingRead = undefined;
+  claimTransaction = undefined;
+  claimEvents.length = 0;
   usageReadThrow.clear();
   usageWrites.length = 0;
+  usageCompetitorBeforePut.clear();
   memoryReadScript.clear();
   competitorBeforeWrite.clear();
   memory.set("own-private", { id: "own-private", agentId: REPORTER, visibility: "private", content: "own" });
@@ -149,6 +181,71 @@ describe("recordUsageContribution — the contributing agent's read scope", () =
     expect(usage.has(`${REPORTER}:own-private`)).toBe(true);
     expect(memory.get("own-private").usageCount).toBe(1);
   });
+
+  it("confirms its own version after commit outside the transaction: one bump", async () => {
+    await contribute("own-private");
+    expect(usage.get(`${REPORTER}:own-private`).createdAt, "the staged record is stored").toBe(NOW);
+    expect(claimEvents).toEqual(["commit", "confirm"]);
+    expect(memory.get("own-private").usageCount, "one bump").toBe(1);
+  });
+
+  it("a foreign ledger row stored first is kept and the count is not bumped", async () => {
+    const ledgerId = `${REPORTER}:own-private`;
+    usageCompetitorBeforePut.set(ledgerId, { id: ledgerId, agentId: REPORTER, memoryId: "own-private", createdAt: NOW, attribution: "first" });
+    await contribute("own-private");
+    expect(usage.get(ledgerId).attribution, "the competing row is kept").toBe("first");
+    expect(memory.get("own-private").usageCount, "no count bump").toBeUndefined();
+  });
+
+  it("a competing row with identical fields and another version does not bump", async () => {
+    const ledgerId = `${REPORTER}:own-private`;
+    const competitor = { id: ledgerId, agentId: REPORTER, memoryId: "own-private", createdAt: NOW };
+    usageCompetitorBeforePut.set(ledgerId, competitor);
+    await contribute("own-private");
+    expect(usage.get(ledgerId)).toEqual(competitor);
+    expect(memory.get("own-private").usageCount).toBeUndefined();
+  });
+
+  it("no row on confirmation does not bump", async () => {
+    confirmingRead = () => undefined;
+    await contribute("own-private");
+    expect(memory.get("own-private").usageCount).toBeUndefined();
+  });
+
+  it("a throwing confirmation raises UsageLedgerReadError with the ledger still stored and no bump", async () => {
+    confirmingRead = () => { throw new Error("confirmation failed"); };
+    await expect(contribute("own-private")).rejects.toThrow(UsageLedgerReadError);
+    expect(usage.get(`${REPORTER}:own-private`)).toEqual({
+      id: `${REPORTER}:own-private`, agentId: REPORTER, memoryId: "own-private", createdAt: NOW,
+    });
+    expect(claimEvents).toEqual(["commit", "confirm"]);
+    expect(memory.get("own-private").usageCount).toBeUndefined();
+  });
+
+  for (const version of [undefined, 0, -1, NaN, Infinity]) {
+    it(`an unusable confirming version ${String(version)} raises UsageLedgerReadError`, async () => {
+      confirmingRead = () => ({ value: usage.get(`${REPORTER}:own-private`), version });
+      await expect(contribute("own-private")).rejects.toThrow(UsageLedgerReadError);
+      expect(memory.get("own-private").usageCount).toBeUndefined();
+    });
+  }
+
+  it("a confirming row with an earlier version does not bump", async () => {
+    confirmingRead = () => ({ value: usage.get(`${REPORTER}:own-private`), version: claimTransaction.timestamp - 1 });
+    await contribute("own-private");
+    expect(memory.get("own-private").usageCount).toBeUndefined();
+  });
+
+  for (const field of ["id", "agentId", "memoryId", "createdAt", "attribution"]) {
+    it(`a confirming row with this claim's version and a different ${field} does not bump`, async () => {
+      confirmingRead = () => ({
+        value: { ...usage.get(`${REPORTER}:own-private`), [field]: "different" },
+        version: claimTransaction.timestamp,
+      });
+      await contribute("own-private");
+      expect(memory.get("own-private").usageCount).toBeUndefined();
+    });
+  }
 
   it("counts another agent's shared memory", async () => {
     await contribute("other-shared");

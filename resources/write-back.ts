@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
-import { withOwnedTransaction } from "./request-transaction.js";
+import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
 
 /** The narrow surface the helper needs of a Harper table: a primary-key read
  *  that accepts a context, and a full-record write that accepts one. An `update`
@@ -13,8 +13,12 @@ export interface WriteBackTable {
   update?(id: string, patch: Record<string, unknown>, ctx?: any): Promise<any>;
 }
 
-/** A call site's test-only pause: its own `txnPausePoint("<name>")` call. */
-export type WriteBackPause = () => Promise<void> | undefined;
+/** A call site's test-only pause: its own `txnPausePoint("<name>")` call. The
+ *  pauses inside the owned transaction (`pausePoint`, `pauseAfterStage`,
+ *  `confirmPoint`, `pauseBeforeCommit`) are offered the attempt's start time
+ *  ({@link keepStartTime}), so a test can compare it with the version the row is
+ *  stored at (flair#3491); `pausePre` and `pauseBeforeVerify` receive nothing. */
+export type WriteBackPause = (facts?: { start: number }) => Promise<void> | undefined;
 
 /** What the `plan` callback decides for the row it was handed.
  *
@@ -130,11 +134,7 @@ export function sameFullStoredRow(row: any, basis: any): boolean {
 }
 
 /**
- * The named 409 for a write refused because the row it read is no longer the
- * stored one: the row is gone (a delete or a purge committed) or its identity
- * changed (a same-id replace committed: a field {@link sameStoredRow} compares,
- * such as the incarnation token, differs; Memory.put's `_reindex` branch refuses
- * on a difference in any stored field, through {@link sameFullStoredRow}).
+ * The named 409 for a missing row or a mismatch against the expected state.
  * Nothing was written when the refusal comes from a pre-commit check; a
  * post-commit verification refusal can follow a committed write. A writer's
  * final confirmation and its commit are separate operations, so a change
@@ -144,7 +144,7 @@ export function storedRowChangedRefusal(tableName: string): Response {
   return new Response(
     JSON.stringify({
       error: "stored_row_changed",
-      message: `${tableName} row changed since it was read; not written`,
+      message: `${tableName} row did not match the expected state`,
     }),
     { status: 409, headers: { "content-type": "application/json" } },
   );
@@ -218,8 +218,8 @@ export class CommittedRowChanged extends Error {
  * this read and before the commit is not seen by it.
  *
  * Exported so a writer that cannot hand its write to the helper (Memory.put,
- * which joins a request-owned transaction) runs the same re-read, with its own
- * predicate (the helper compares the whole row; Memory.put, sameStoredRow).
+ * which can join a request-owned transaction) runs the same re-read with its
+ * own predicate.
  */
 export async function confirmCommittedRow(
   table: Pick<WriteBackTable, "get">,
@@ -358,13 +358,17 @@ export async function writeBackCommittedRow(
     try {
       decision = await withOwnedTransaction<WriteBackPlan>(opts.ctx, async (c) => {
         const row = await table.get(id, c);
+        // Keep this attempt's start time: a write staged after the floor has
+        // passed this read's time can otherwise land above a newer committed
+        // write (flair#3491).
+        const start = keepStartTime(c);
         if (opts.matches && !opts.matches(row)) return { skip: true };
         const decision = await plan(row);
         if ("skip" in decision) return decision;
         if (!sameTarget(row)) throw new WriteBackConflictError(opts.label, id, attempt);
         // Test-only: inert unless the fault-injection opt-in is armed.
         if (opts.pausePoint) {
-          const pause = opts.pausePoint();
+          const pause = opts.pausePoint({ start });
           if (pause) await pause;
         }
         let values = "update" in decision ? decision.update : decision.write;
@@ -376,18 +380,18 @@ export async function writeBackCommittedRow(
         if ("update" in decision) await applyFieldUpdate(table, id, values, c);
         else await table.put(values, c);
         if (opts.pauseAfterStage) {
-          const staged = opts.pauseAfterStage();
+          const staged = opts.pauseAfterStage({ start });
           if (staged) await staged;
         }
         await confirmCommittedRow(table, id, (committed) => isDeepStrictEqual(committed, row));
         if (opts.confirmPoint) {
-          const confirmed = opts.confirmPoint();
+          const confirmed = opts.confirmPoint({ start });
           if (confirmed) await confirmed;
         }
         // Test-only: holds this write after its last pre-commit confirmation,
         // before the transaction commits (flair#2653).
         if (opts.pauseBeforeCommit) {
-          const pause = opts.pauseBeforeCommit();
+          const pause = opts.pauseBeforeCommit({ start });
           if (pause) await pause;
         }
         return decision;

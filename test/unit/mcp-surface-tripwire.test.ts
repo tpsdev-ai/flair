@@ -47,6 +47,7 @@ import { TOOLS, TOOL_NAME_OVERRIDES, mcpToolName } from "../../resources/mcp-too
 import {
   NATIVE_TOOL_DESCRIPTORS,
   STDIO_TOOL_DESCRIPTORS,
+  toStdioMcpToolDef,
   descriptorNames,
   toMcpToolDef,
 } from "../../packages/flair-tool-descriptors/src/index.ts";
@@ -256,5 +257,50 @@ describe("MCP surface tripwire — derived set == descriptor set (flair#1580)", 
 
   it("ADAPTER_TOOL_NAMES is the stdio descriptor list", () => {
     expect([...ADAPTER_TOOL_NAMES].sort()).toEqual(descriptorNames(STDIO_TOOL_DESCRIPTORS).sort());
+  });
+});
+
+/**
+ * flair#3475 — memory_store's declaration. The native contract types
+ * `similarTo` as an optional string and does not declare `deduplicated` or
+ * `matchedId`. The description each surface registers (native, stdio, pi)
+ * states when the answer carries `similarTo`.
+ */
+describe("memory_store declaration — similarTo (flair#3475)", () => {
+  const CONDITION =
+    "Similarity never suppresses a write; when the server reports a match with a non-empty string id, the answer returns that id in similarTo.";
+
+  it("the native contract types similarTo as an optional string; each registered description states its condition", async () => {
+    const { default: registerPiFlair } = await import("../../packages/pi-flair/src/index.ts");
+    const contract = TOOLS.memory_store.contract;
+    expect(contract.fieldTypes?.similarTo).toBe("string");
+    expect(contract.requiredFields).not.toContain("similarTo");
+    expect(contract.fieldTypes ?? {}).not.toHaveProperty("deduplicated");
+    expect(contract.fieldTypes ?? {}).not.toHaveProperty("matchedId");
+
+    for (const list of [NATIVE_TOOL_DESCRIPTORS, STDIO_TOOL_DESCRIPTORS]) {
+      const descriptor = list.find((d) => d.name === "memory_store");
+      expect(descriptor, "memory_store is on the surface").toBeDefined();
+      expect(descriptor!.outputShape).toContain("similarTo");
+    }
+    expect(TOOLS.memory_store.def.description).toContain(CONDITION);
+    const stdio = STDIO_TOOL_DESCRIPTORS.find((d) => d.name === "memory_store")!;
+    expect(toStdioMcpToolDef(stdio).description).toContain(CONDITION);
+
+    const tools = new Map<string, any>();
+    const previousAgentId = process.env.FLAIR_AGENT_ID;
+    process.env.FLAIR_AGENT_ID = "declaration-agent";
+    try {
+      registerPiFlair({
+        registerTool(spec: any) {
+          tools.set(spec.name, spec);
+        },
+        on() {},
+      } as any);
+    } finally {
+      if (previousAgentId === undefined) delete process.env.FLAIR_AGENT_ID;
+      else process.env.FLAIR_AGENT_ID = previousAgentId;
+    }
+    expect(tools.get("memory_store")?.description).toContain(CONDITION);
   });
 });

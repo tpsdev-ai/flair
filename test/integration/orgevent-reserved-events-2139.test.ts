@@ -535,7 +535,7 @@ describe("OrgEventMaintenance expiry", () => {
     const maintText = await res.text();
     expect(res.status, `maintenance ${res.status}: ${maintText.slice(0, 300)}`).toBeLessThan(300);
 
-    expect(JSON.parse(maintText)).toEqual({ deleted: 1, skipped: 0, failed: 0 });
+    expect(JSON.parse(maintText)).toEqual({ deleted: 1, skipped: 0, failed: 0, ahead: 0 });
     expect(await readEvent(reserved)).not.toBeNull();
     expect(await readEvent(expiredReserved)).not.toBeNull();
     expect(await readEvent(expired)).toBeNull();
@@ -590,6 +590,33 @@ async function pausedSweep(point: string, compete: () => Promise<void>): Promise
   return response.json();
 }
 
+/** One sweep case waits 11 seconds, to give Harper 5.4.6 an opportunity to
+ *  advance its timestamp floor. */
+const HOLD_MS = 11_000;
+
+/** What the version probe reads back from the store after the call: the
+ *  version the row is stored at, and the value stored there. */
+interface EventProbeAnswer { version: number | null; value: any }
+/** An OrgEvent row written at an explicit version, or removed at one (see the
+ *  version probe in test/fixtures/orgevent-hook-2139/probe.js). A plant asserts
+ *  that version and value; a removal that no live row is left. */
+async function probeEvent(body: Record<string, unknown>): Promise<EventProbeAnswer> {
+  const res = await fetch(`${harper.httpURL}/OrgEventVersionProbe`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: basic() }, body: JSON.stringify(body),
+  });
+  expect(res.status, await res.clone().text()).toBe(200);
+  return await res.json() as EventProbeAnswer;
+}
+async function plantEventAtVersion(id: string, version: number, record: Record<string, unknown>): Promise<void> {
+  const answer = await probeEvent({ id, version, record });
+  expect(answer.version, "the row is stored at the requested version").toBe(version);
+  expect(answer.value, "the stored row is the one planted").toMatchObject({ ...record, id });
+}
+async function removeEventAtVersion(id: string, version: number): Promise<void> {
+  const answer = await probeEvent({ id, removeAt: version });
+  expect(answer.value, "the removed row is not live").toBeNull();
+}
+
 describe("OrgEventMaintenance interleavings", () => {
   for (const point of ["org-event-expiry-pre", "org-event-expiry-read", "org-event-expiry-commit"]) {
     it(`${point}: a selected row changed to reserved survives and counts as skipped`, async () => {
@@ -607,7 +634,7 @@ describe("OrgEventMaintenance interleavings", () => {
         });
         expect(await readEvent(id)).toEqual(newer);
         expect(newer.kind).toBe("soul.changed");
-        expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+        expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
       } finally {
         await deleteEvent(id);
       }
@@ -629,11 +656,50 @@ describe("OrgEventMaintenance interleavings", () => {
       });
       expect(await readEvent(id)).toEqual(newer);
       expect(newer.summary).toBe("newer ordinary");
-      expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+      expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
     } finally {
       await deleteEvent(id);
     }
   }, 45_000);
+
+  it("org-event-expiry-read held 11 s: the newer write survives and counts as skipped", async () => {
+    const id = `expiry-held-${randomUUID()}`;
+    await plantEvent(id, { kind: "status", expiresAt: "2001-01-01T00:00:00.000Z" });
+    let newer: any;
+    try {
+      const result = await pausedSweep("org-event-expiry-read", async () => {
+        const before = await readEvent(id);
+        await adminOp({ operation: "update", table: "OrgEvent", records: [{
+          id, authorId: before.authorId, kind: before.kind, summary: "held newer",
+          createdAt: before.createdAt, expiresAt: before.expiresAt,
+        }] });
+        newer = await readEvent(id);
+        await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
+      });
+      expect(await readEvent(id)).toEqual(newer);
+      expect(newer.summary).toBe("held newer");
+      expect(result).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
+    } finally {
+      await deleteEvent(id);
+    }
+  }, 60_000);
+
+  it("counts a row stored above the start time as ahead and leaves it", async () => {
+    const id = `expiry-ahead-${randomUUID()}`;
+    const version = Date.now() + 60_000;
+    await plantEventAtVersion(id, version, {
+      authorId: agent.id, kind: "status", summary: "ahead",
+      createdAt: new Date().toISOString(), expiresAt: "2001-01-01T00:00:00.000Z",
+    });
+    try {
+      const res = await send(adminAgent, "POST", "/OrgEventMaintenance/", {});
+      expect(res.status, (await res.clone().text()).slice(0, 300)).toBe(200);
+      expect(await res.json()).toEqual({ deleted: 0, skipped: 0, failed: 0, ahead: 1 });
+      expect(await readEvent(id)).not.toBeNull();
+    } finally {
+      await removeEventAtVersion(id, version + 1);
+    }
+  }, 60_000);
 });
 
 describe("OrgEvent write interleavings with the operations API", () => {

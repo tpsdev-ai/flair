@@ -1,5 +1,5 @@
 import { WRITE_BACK_ATTEMPTS, WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
-import { txnPausePoint } from "./txn-pause-point.js";
+import { pauseLimitMs, txnPausePoint } from "./txn-pause-point.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
 import { server, databases } from "harper";
 // Namespace import for `markCredentialRejection` only: a unit test that mocks
@@ -332,7 +332,7 @@ async function backfillEmbedding(memoryId: string): Promise<void> {
               pausePre: () => txnPausePoint("backfill-embedding-pre"),
               pausePoint: () => txnPausePoint("backfill-embedding"),
               pauseAfterStage: () => txnPausePoint("backfill-embedding-staged"),
-              pauseBeforeCommit: () => txnPausePoint("backfill-embedding-commit"),
+              pauseBeforeCommit: (facts) => txnPausePoint("backfill-embedding-commit", process.env, pauseLimitMs(), facts),
             },
           );
           // Test-only: the update has committed and been read back; the lock is

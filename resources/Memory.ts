@@ -1218,8 +1218,19 @@ export function buildReindexRow(
   if (drift) {
     return { status: 409, error: "reindex_would_change_row", message: `the _reindex re-PUT may not change '${drift}'` };
   }
+  const hasEmbedding = Object.hasOwn(content, "embedding");
+  const hasModel = Object.hasOwn(content, "embeddingModel");
+  const storedVector = isEmptyEmbedding(existing.embedding) ? null : existing.embedding;
+  if (hasEmbedding !== hasModel && (storedVector != null || existing.embeddingModel != null)) {
+    const field = hasEmbedding ? "embedding" : "embeddingModel";
+    const partner = hasEmbedding ? "embeddingModel" : "embedding";
+    const normalized = (value: unknown) => hasEmbedding && isEmptyEmbedding(value) ? null : value;
+    if (!sameDeclaredField(normalized(existing[field]), normalized(content[field]))) {
+      return { status: 409, error: "reindex_would_change_row", message: `the _reindex re-PUT may not change '${field}' without '${partner}'` };
+    }
+  }
   stampInstanceToken(content, existing);
-  for (const field of REINDEX_PROTECTED_FIELDS) {
+  for (const field of DECLARED_MEMORY_ATTRIBUTES) {
     if (!Object.prototype.hasOwnProperty.call(content, field) && existing[field] !== undefined) {
       content[field] = existing[field];
     }
@@ -3866,9 +3877,7 @@ export class Memory extends (databases as any).flair.Memory {
       // flair#3476 compares every stored field, not only identity. The rebuild
       // read joins this transaction (`c`); the final confirmation uses an
       // explicit fresh context, never a contextless one (see
-      // resources/write-back.ts). This re-PUT's final confirmation and its
-      // commit are separate operations, so a change after the final
-      // confirmation is not covered.
+      // resources/write-back.ts).
       // flair#2656: the re-PUT owns its transaction even when the request
       // carries one (it writes one row and no pointer), so its commit has
       // settled when withOwnedTransaction returns and the read-back below runs
@@ -3908,8 +3917,12 @@ export class Memory extends (databases as any).flair.Memory {
           const stagedPause = txnPausePoint("memory-reindex-staged");
           if (stagedPause) await stagedPause;
           await confirmCommittedRow((databases as any).flair.Memory, reindexExisting!.id, (committed) => sameFullStoredRow(committed, confirmed));
-          // Test-only: holds the re-PUT after its final pre-commit confirmation,
-          // before its transaction commits.
+          // A writer outside the id lock can commit between confirmation and
+          // commit. Admin reindex tolerates this gap because the lock spans
+          // commit and read-back rejects a missing row or a mismatch in
+          // identity or staged application fields. The two pre-commit
+          // checks compare the whole row.
+          // Test-only pause in that gap.
           const confirmedPause = txnPausePoint("memory-reindex-confirmed");
           if (confirmedPause) await confirmedPause;
           return r;

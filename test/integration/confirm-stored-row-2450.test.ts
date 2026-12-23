@@ -15,18 +15,18 @@
  * `wholeRow` option). Soul, Agent and Relationship have no instanceToken or
  * contentHash; Message has contentHash but no instanceToken or agentId. Its hash
  * excludes mutable lifecycle fields, whose changes an identity check misses
- * (see the "pre-window" cases below). Memory's initial check and the `_reindex`
- * confirmations use sameStoredRow's identity fields. The helper's final
- * confirmation compares the whole committed row with its in-transaction read.
+ * (see the "pre-window" cases below). Both pre-commit `_reindex` checks compare
+ * the whole row. The helper's final confirmation compares the whole
+ * committed row with its in-transaction read.
  * A mismatch seen by the applicable check refuses the write.
  * `_reindex` answers 409 stored_row_changed; a merge is skipped by
  * name (merge_target_changed). Harper has no compare-and-set on a table write, so
  * a change committed AFTER the final confirm read — taken inside the same
  * transaction, before its commit — is not seen by that read
  * (resources/write-back.ts). `_reindex` owns its transaction and reads the
- * committed row back after the commit (flair#2656): a row that does not show
- * the re-PUT answers 409 stored_row_changed, a failed read 503
- * write_outcome_unknown (the flair#2656 cases below).
+ * committed row back after the commit (flair#2656). A missing row or a mismatch
+ * in identity or staged application fields yields 409 stored_row_changed.
+ * A failed read yields 503 write_outcome_unknown (the flair#2656 cases below).
  *
  * Test-only pause points (resources/txn-pause-point.ts, armed
  * through FLAIR_ENABLE_TEST_FAULT_INJECTION / FLAIR_TEST_PAUSE_DIR) hold each
@@ -207,7 +207,7 @@ describe("flair#2450 — the _reindex re-PUT confirms the stored row (real Harpe
   const seed = (id: string, token: string) =>
     insertRow("Memory", { id, agentId: owner.id, content: `reindex ${id}`, contentHash: id, instanceToken: token, durability: "persistent", visibility: "shared", archived: false, createdAt: new Date(Date.now() - 60_000).toISOString() });
 
-  it("a DELETE between the read and the write is refused and the row stays deleted", async () => {
+  it("the re-PUT is refused after a DELETE between read and write", async () => {
     const id = `csr2-reidx-del-${Date.now()}`;
     await seed(id, randomUUID());
     const { response, released, paused } = await withPaused("memory-reindex", () => reindexPut(id), () => deleteRow("Memory", id));
@@ -237,7 +237,7 @@ describe("flair#2450 — the _reindex re-PUT confirms the stored row (real Harpe
     expect(await readRow("Memory", id), "the purge did not remove the row the re-PUT committed").toBeNull();
   }, 60_000);
 
-  it("a same-id UPDATE with a new token is refused and not overwritten", async () => {
+  it("the re-PUT is refused after a same-id UPDATE with a new token", async () => {
     const id = `csr2-reidx-rep-${Date.now()}`;
     const T2 = randomUUID();
     await seed(id, randomUUID());
@@ -254,7 +254,7 @@ describe("flair#2450 — the _reindex re-PUT confirms the stored row (real Harpe
     expect(row?.content, "the competing content is overwritten").toBe("replaced");
   }, 60_000);
 
-  it("a DELETE between the staged write and its commit is refused and the row stays deleted", async () => {
+  it("the staged re-PUT is refused after a DELETE", async () => {
     const id = `csr2-reidx-staged-del-${Date.now()}`;
     await seed(id, randomUUID());
     const { response, released, paused } = await withPaused("memory-reindex-staged", () => reindexPut(id), () => deleteRow("Memory", id));
@@ -300,7 +300,9 @@ describe("flair#2656 — the _reindex re-PUT reads its committed row back (real 
     // Behaviour first, so a run that never paused still reports the outcome.
     const text = await response.clone().text();
     expect(response.status, text.slice(0, 200)).toBe(409);
-    expect(JSON.parse(text).error).toBe("stored_row_changed");
+    const body = JSON.parse(text);
+    expect(body.error).toBe("stored_row_changed");
+    expect(body.message).toBe("Memory row did not match the expected state");
     const row = await readRow("Memory", id);
     expect(row?.instanceToken, "the competing incarnation token was not kept").toBe(T2);
     expect(row?.content, "the competing content was not kept").toBe("replaced");
@@ -493,7 +495,7 @@ for (const c of CASES) {
       data: { id, ...c.landed(id) },
     });
 
-    it("a same-id UPDATE between the merge read and the helper's in-transaction read is refused", async () => {
+    it("the merge is skipped after a same-id UPDATE between reads", async () => {
       const id = `csr2-${c.table.toLowerCase()}-pre-${Date.now()}`;
       await insertRow(c.table, c.seed(id, "original"));
       const stored = await readRow(c.table, id);

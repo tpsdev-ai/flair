@@ -102,6 +102,11 @@ function runInit(f: Fixture) {
           readStartSecondMs: () => Date.now(),
         }),
       }) }));
+      {
+        const { provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
+        const { resetCommandInstanceGuards } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/guarded-instance-fetch.js")).href)});
+        resetCommandInstanceGuards({ io: provableLoopbackIo(), env: {} });
+      }
       const stored = new Map();
       globalThis.fetch = async (url, options = {}) => {
         if (options.method === "PUT") stored.set(String(url), { id: decodeURIComponent(String(url).split("/").pop()), ...JSON.parse(options.body) });

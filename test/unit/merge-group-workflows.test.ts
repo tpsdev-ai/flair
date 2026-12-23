@@ -64,6 +64,12 @@ function eventContext(event: "merge_group" | "pull_request" | "push" | "workflow
       run_id: opts.runId ?? RUN_ID,
       head_ref: event === "pull_request" ? (opts.headRef ?? "feature/x") : "",
       base_ref: event === "pull_request" ? "main" : "",
+      ref:
+        event === "pull_request"
+          ? `refs/pull/${String((payload.pull_request as { number: number }).number)}/merge`
+          : event === "merge_group"
+            ? `refs/heads/gh-readonly-queue/main/pr-3079-${BASE_SHA}`
+            : "refs/heads/main",
       token: "TOKEN",
       event: { [event]: payload[event], ...(event === "push" ? payload.push as object : {}) },
     },
@@ -166,12 +172,13 @@ describe("merge_group trigger", () => {
 });
 
 describe("token permissions", () => {
-  test("test.yml grants contents: read at the top, and sast-codeql and docs-freshness are the jobs with their own permissions", () => {
+  test("test.yml grants contents: read at the top, and sast-codeql, docs-freshness and queue-verdict are the jobs with their own permissions", () => {
     const doc = load(readFileSync(join(WORKFLOWS, "test.yml"), "utf8")) as Workflow & { permissions?: unknown };
     expect(doc.permissions).toEqual({ contents: "read" });
     const own = Object.entries(doc.jobs).filter(([, job]) => job.permissions !== undefined).map(([id]) => id).sort();
-    expect(own).toEqual(["docs-freshness", "sast-codeql"]);
+    expect(own).toEqual(["docs-freshness", "queue-verdict", "sast-codeql"]);
     expect(doc.jobs["sast-codeql"].permissions).toEqual({ "security-events": "write" });
+    expect(doc.jobs["queue-verdict"].permissions).toEqual({ actions: "read", contents: "read" });
   });
 });
 
@@ -182,10 +189,18 @@ describe("required checks run on the merge-queue commit", () => {
       const doc = workflow(file);
       const [id] = jobNamed(doc, check);
       const ctx = eventContext("merge_group", { workflow: doc.name });
-      const skipped = needsClosure(doc, id).filter((job) => !evaluateIf(doc.jobs[job].if, ctx));
+      // queue-verdict is skipped on every non-push event by design; its absent
+      // output does not skip any of the required jobs checked here.
+      const skipped = needsClosure(doc, id).filter((job) => job !== "queue-verdict" && !evaluateIf(doc.jobs[job].if, ctx));
       expect(skipped).toEqual([]);
     },
   );
+
+  test("queue-verdict is the push-only helper and is skipped on merge_group", () => {
+    const doc = workflow("test.yml");
+    expect(evaluateIf(doc.jobs["queue-verdict"].if, eventContext("merge_group"))).toBe(false);
+    expect(evaluateIf(doc.jobs["queue-verdict"].if, eventContext("push"))).toBe(true);
+  });
 
   test.each(REQUIRED_ACTIONS_CHECKS)(
     "%s: no actions/checkout step in %s or a job it needs overrides ref or repository",
@@ -230,11 +245,11 @@ describe("Node matrices and their aggregate gates on merge_group", () => {
   });
 
   test.each([
-    ["Unit Tests", ["custody-denial-root", "test-darwin-gated", "test-unit"]],
-    ["Integration Tests", ["test-integration", "test-mutations"]],
-    ["Type Check", ["typecheck"]],
-    ["Install-from-tarball smoke", ["pack-smoke"]],
-  ])("the %s gate still runs, and fails, when any job it needs did not succeed", (gateName, expectedNeeds) => {
+    ["Unit Tests", ["custody-denial-root", "queue-verdict", "test-darwin-gated", "test-unit"]],
+    ["Integration Tests", ["agent-write-serialization", "queue-verdict", "test-integration", "test-mutations"]],
+    ["Type Check", ["queue-verdict", "typecheck"]],
+    ["Install-from-tarball smoke", ["pack-smoke", "queue-verdict"]],
+  ])("the %s gate still runs, and exits 1, when a test job it needs did not succeed", (gateName, expectedNeeds) => {
     const doc = workflow("test.yml");
     const [, gate] = jobNamed(doc, gateName);
     expect([...needsOf(gate)].sort()).toEqual(expectedNeeds);
@@ -248,11 +263,10 @@ describe("Node matrices and their aggregate gates on merge_group", () => {
       return { runs, status };
     };
     expect(outcome(null)).toEqual({ runs: true, status: 0 });
-    for (const need of needsOf(gate)) {
-      for (const result of ["failure", "cancelled", "skipped"]) {
+    for (const need of needsOf(gate).filter((entry) => entry !== "queue-verdict")) {
+      for (const result of ["failure", "cancelled", "skipped", ""]) {
         const { runs, status } = outcome(need, result);
-        expect({ need, result, runs }).toEqual({ need, result, runs: true });
-        expect(status).not.toBe(0);
+        expect({ need, result, runs, status }).toEqual({ need, result, runs: true, status: 1 });
       }
     }
   });

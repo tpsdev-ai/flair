@@ -117,7 +117,7 @@ beforeEach(() => {
   lexicalUpserts = [];
   readsAtCommit = -1;
   discardCommit = false;
-  preRow = { id: "mr", agentId: "alice", content: "note", meta: { a: 1, b: 2 }, retrievalCount: 3 };
+  preRow = { id: "mr", agentId: "alice", content: "note", createdAt: "2026-01-01T00:00:00.000Z", instanceToken: "token-a", meta: { a: 1, b: 2 }, retrievalCount: 3 };
   // A distinct object with the same value (key order differs; deep equality holds).
   inRow = { ...preRow, meta: { b: 2, a: 1 } };
   memoryStore.set("mr", preRow);
@@ -160,7 +160,9 @@ test("a refused post-commit verification does not call the lexical hook", async 
 
   expect(result instanceof Response).toBe(true);
   expect(result.status).toBe(409);
-  expect((await result.json()).error).toBe("stored_row_changed");
+  const body = await result.json();
+  expect(body.error).toBe("stored_row_changed");
+  expect(body.message).toBe("Memory row did not match the expected state");
   expect(putCalls).toHaveLength(1);
   // The verification read ran after the commit, and refused.
   expect(readsAtCommit).toBeGreaterThanOrEqual(2);
