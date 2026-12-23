@@ -1008,7 +1008,8 @@ export function register(program: Command): void {
       .command("grant <name>")
       .description(
         "Provision a named, individually-revocable machine client for the /mcp OAuth surface " +
-          "(flair Agent + Ed25519 keypair; the existing CIMD path — see `flair mcp token` — makes it usable).",
+          "(flair Agent + Ed25519 keypair; the existing CIMD path — see `flair mcp token` — makes it usable). " +
+          "The Agent row is created through the server's administrator command, so the server must have it.",
       )
       .option("--issuer <url>", "Public origin for the CIMD client_id (defaults to FLAIR_MCP_ISSUER/FLAIR_PUBLIC_URL)")
       .option("--keys-dir <dir>", "Directory to write the new key pair into (else FLAIR_KEY_DIR, ~/.flair/keys)")

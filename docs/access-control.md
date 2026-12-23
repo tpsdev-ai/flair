@@ -817,6 +817,10 @@ bytes). With `FLAIR_MCP_ISSUER=https://flair.example.com`, the document for
 }
 ```
 
+`flair mcp grant <name>` creates this record through the server's
+administrator command. On a server that does not have that command the grant
+refuses with the upgrade sentence and writes no key file.
+
 With neither variable set, the path answers HTTP 501 (`mcp_issuer_not_configured`).
 For an unknown agent, or one with no public key, it answers HTTP 404
 (`agent_not_found_or_no_key`). For a record whose public key does not decode to
