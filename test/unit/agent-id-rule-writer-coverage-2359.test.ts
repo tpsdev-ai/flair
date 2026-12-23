@@ -63,7 +63,7 @@ test("the files using a checked direct Agent writer idiom reference the shared a
   // The known writers must actually be detected — the enumeration is not vacuous.
   for (const expected of [
     "resources/AgentSeed.ts", "resources/XAA.ts", "resources/mcp-handler.ts",
-    "src/cli.ts", "src/commands/principal.ts", "src/lib/mcp-enable.ts",
+    "src/cli.ts", "src/commands/principal.ts",
   ]) {
     expect(files, `${expected} is enumerated`).toContain(expected);
   }

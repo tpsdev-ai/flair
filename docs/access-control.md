@@ -72,12 +72,22 @@ flair mcp enable \
   username.
 - `--principal` is the principal the connector identity maps to. It defaults
   to `self`. If no principal with that id
-  exists, the step creates a non-admin one, of kind `human` unless you pass
-  `--principal-kind agent`.
+  exists, the step creates a non-admin one through the target's administrator
+  command (`POST /AgentAdminMutation`), of kind `human` unless you pass
+  `--principal-kind agent`. The command records the IdP mapping on the
+  administrator's word; it does not prove the subject.
 - `--admin-pass` is the target instance's admin password. Outside `--dry-run`,
   this command does not fall back to `FLAIR_ADMIN_PASS` or
-  `~/.flair/admin-pass`. It writes the mapping through the target's operations
-  API on port 9925 of the `--instance` host. <!-- docs-freshness-allow: hosted operations API port, not the data port -->
+  `~/.flair/admin-pass`. The Credential mapping is written through the target's
+  operations API on port 9925 of the `--instance` host. <!-- docs-freshness-allow: hosted operations API port, not the data port -->
+- A create sends the admin credential to the served origin. The CLI's
+  credential-destination check refuses a non-loopback target that does not use
+  https, and for a loopback target it requires one Harper process to own both
+  ports. A create over plain http to a remote host is not sent.
+- If the target answers the command's `prepare` with an untyped 404 or 405, or a
+  400 `invalid_agent_command`, the step stops and says to upgrade the server;
+  no Agent or Credential row is written then. An existing principal needs no
+  command, so an older server still maps it.
 - In a terminal, and outside `--dry-run`, it prompts for the GitHub OAuth app's
   client id and secret when `--idp-client-id` and `--idp-client-secret` are not
   passed.

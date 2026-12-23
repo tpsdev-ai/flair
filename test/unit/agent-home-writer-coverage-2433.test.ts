@@ -46,7 +46,6 @@ test("files matching the ops-API Agent create pattern name shared home helpers",
   for (const expected of [
     "src/cli.ts",
     "src/commands/mcp.ts",
-    "src/lib/mcp-enable.ts",
   ]) {
     expect(files, `${expected} is enumerated`).toContain(expected);
   }
