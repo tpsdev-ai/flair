@@ -177,10 +177,10 @@ const TABLE: Row[] = [
   { file: "src/commands/agent.ts", kind: "ops-update", sites: 0, label: "key rotation update (now the rotateKey command)", status: "converted-slice-2b-ii" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 0, label: "removal delete (now the remove command)", status: "converted-slice-2b-ii" },
   { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 0, label: "grant insert (now the mcpClient insertAgent command)", status: "converted-slice-2c-i" },
-  { file: "src/commands/mcp.ts", kind: "ops-delete", sites: 1, label: "grant delete", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "ops-delete", sites: 0, label: "revoke delete (now the version-bound remove command)", status: "converted-slice-2c-i" },
   { file: "src/commands/mcp.ts", kind: "sql-write", sites: 0, label: "grant rollback DELETE (now the version-bound remove command)", status: "converted-slice-2c-i" },
   { file: "src/commands/mcp.ts", kind: "creation-client", sites: 2, label: "grant preparation and insert", status: "converted-slice-2c-i" },
-  { file: "src/commands/mcp.ts", kind: "removal-client", sites: 1, label: "grant rollback removal", status: "converted-slice-2c-i" },
+  { file: "src/commands/mcp.ts", kind: "removal-client", sites: 3, label: "revoke's preparation and removal, and grant's rollback removal", status: "converted-slice-2c-i" },
   { file: "src/lib/mcp-enable.ts", kind: "ops-insert", sites: 1, label: "MCP enable insert", status: "pending-slice-2" },
 ];
 
@@ -221,6 +221,7 @@ const CONVERTED_SLICE_2B_II = [
 /** The (file, kind) keys slice 2c-i converts. */
 const CONVERTED_SLICE_2C_I = [
   "src/commands/mcp.ts\u0000ops-insert",
+  "src/commands/mcp.ts\u0000ops-delete",
   "src/commands/mcp.ts\u0000sql-write",
   "src/commands/mcp.ts\u0000creation-client",
   "src/commands/mcp.ts\u0000removal-client",

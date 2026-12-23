@@ -826,7 +826,8 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   if (prepared.kind === "upgrade_required") {
     throw new Error(
       `${serverUpgradeRequiredText(target.httpUrl, "prepare", "revoke the machine client there")} ` +
-        "The client stays active there until the instance is upgraded; deleting its key files here only removes this copy.",
+        "The client stays active there until the instance is upgraded; deleting its key files here only removes this copy. " +
+        `To stop it on that instance before the upgrade, run \`flair principal disable ${id}\`: it refuses the client's tool calls, though it does not withdraw its metadata document.`,
     );
   }
   if (prepared.kind === "not_sent") {
@@ -881,7 +882,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
       : "";
     throw new Error(
       `The revoke of Agent '${id}' could not be confirmed (${removal.observed}); the row may or may not exist. ` +
-        `Key files and manifest entry were kept. ${again}${recheck}`,
+        `Key files and manifest entry were kept. Deleting this client's two key files at ${entry.keyFile} and ${entry.pubKeyFile} disables this copy; the Agent row is not removed by that. ${again}${recheck}`,
     );
   }
 
@@ -1278,7 +1279,7 @@ export function register(program: Command): void {
   addAdminPassOptions(
     mcp
       .command("revoke <name>")
-      .description("Server-side revoke a granted machine client (deletes its backing Agent record), then clean up locally.")
+      .description("Server-side revoke a granted machine client through the server's administrator command (removes its Agent record), then clean up locally.")
       .option("--manifest <path>", "Path to the local machine-client manifest (else ~/.flair/mcp-clients.json)"),
     "Admin password (or set FLAIR_ADMIN_PASS)",
   )
