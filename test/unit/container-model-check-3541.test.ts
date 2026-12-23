@@ -82,6 +82,8 @@ describe("container-model-check (#3541)", () => {
       return [status, stdout, stderr];
     };
     expect(call()).toEqual([0, `PASS: the container read the fetched model ${join(dir, "model.gguf")}\n`, ""]);
+    file(join(dir, "model.gguf"), 1);
+    expect(call()).toEqual([1, "", `FAIL: the container downloaded a model itself: ${join(dir, "model.gguf")} is newer than the container\n`]);
     rmSync(join(dir, "model.gguf"));
     expect(call()).toEqual([1, "", `FAIL: no pinned model in ${dir}\n`]);
   }, 30_000);
@@ -104,6 +106,40 @@ describe("container-model-check (#3541)", () => {
       const step = all[at(checkedBy)];
       expect([step.if, step["continue-on-error"]]).toEqual([undefined, undefined]);
     }
-    expect(readFileSync(join(REPO, "test/e2e-cli.sh"), "utf8")).toContain(`docker exec "$FLAIR_E2E_CONTAINER" ${check}`);
+    // The whole command: the start time comes from docker, and nothing after it hides the result.
+    const started = (container: string): string => `"$(docker inspect -f '{{.State.StartedAt}}' ${container})"\n`;
+    expect(steps("smoke.yml", "smoke").map((step) => step.run))
+      .toContain(`docker exec harper-flair-smoke ${check} \\\n  ${started("harper-flair-smoke")}`);
   });
+
+  test("e2e-cli.sh runs the check after the first embedding, and also when the wait for it fails", () => {
+    const bin = join(base, "bin");
+    const calls = join(base, "calls");
+    mkdirSync(bin);
+    const program = (name: string, body: string): void => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    program("curl", "exit 0");
+    program("node", `case "$1" in *embedding-readiness.mjs) exit "$READY";; esac\necho "node $(basename "$1") $2" >> "$CALLS"; exit 9`);
+    program("docker", `echo "docker $*" >> "$CALLS"\ncase "$1" in inspect) echo ${STARTED};; logs) echo "the container's log"; exit 1;; exec) echo "the check ran"; exit "$CHECK";; esac`);
+    const inspect = "docker inspect -f {{.State.StartedAt}} box";
+    const check = `docker exec box node /flair/scripts/ci/container-model-check.mjs ${STARTED}`;
+    const run = (ready: number, checkExit: number, container?: string) => {
+      writeFileSync(calls, "");
+      const { status, stdout } = spawnSync("/bin/bash", [join(REPO, "test/e2e-cli.sh")], {
+        encoding: "utf8", timeout: 20_000,
+        env: { PATH: `${bin}:/usr/bin:/bin`, CALLS: calls, READY: `${ready}`, CHECK: `${checkExit}`, ...(container && { FLAIR_E2E_CONTAINER: container }) },
+      });
+      return { status, stdout, calls: readFileSync(calls, "utf8").trim().split("\n") };
+    };
+    // The wait fails: the log and the check, whatever they answer, then exit 1.
+    for (const checkExit of [0, 1]) {
+      const failed = run(1, checkExit, "box");
+      expect([failed.status, failed.calls]).toEqual([1, ["docker logs --tail 40 box", inspect, check]]);
+      for (const text of ["FAIL: embedding readiness", "the container's log", "the check ran"]) expect(failed.stdout).toContain(text);
+    }
+    expect(run(1, 0)).toMatchObject({ status: 1, calls: [""] });
+    // The wait succeeds: a failed check ends the script, a passed one lets it go on to the CLI.
+    expect(run(0, 1, "box")).toMatchObject({ status: 1, calls: [inspect, check] });
+    expect(run(0, 0, "box")).toMatchObject({ status: 9, calls: [inspect, check, "node cli.js status"] });
+    expect(run(0, 0)).toMatchObject({ status: 9, calls: ["node cli.js status"] });
+  }, 130_000);
 });

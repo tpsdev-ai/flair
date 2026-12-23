@@ -1443,8 +1443,8 @@ jobs:
     # runs `node .../dist/cli.js` directly (no Bun in the loop). That's exactly
     # the path the motivating incident hit (flair running in production on a
     # Node major CI never exercised), it's not network/download-heavy like
-    # test-integration (no Docker image, no HuggingFace model pull, no
-    # Playwright), and its own timeout budget (15 min) has headroom — so the
+    # test-integration (no Docker image, no Playwright; `flair init` below does
+    # download the embedding model), and its own timeout budget (15 min) has headroom — so the
     # 3x cost buys real, high-signal coverage rather than padding the matrix
     # for its own sake.
     name: "Install-from-tarball smoke (node ${{ matrix.node-version }})"
