@@ -397,7 +397,8 @@ test("agent remove stops on a leftover pointer row of a second run and prints th
   expect(operations).not.toContain("remove:");
   expect(agentIds.has("owner"), "the Agent row is still there").toBe(true);
   expect(errors()).toContain("memory-gone");
-  expect(errors()).toContain("flair rem light --agent owner");
+  expect(errors()).toMatch(/`FLAIR_URL=http:\/\/127\.0\.0\.1:\d+\/ flair rem light --agent owner`/);
+  expect(errors()).toContain("set FLAIR_ADMIN_PASS to the administrator password and unset FLAIR_TOKEN");
   expect(output()).not.toContain("removed successfully");
 });
 
@@ -445,7 +446,8 @@ test("agent remove prints the fleet-wide maintenance run, never the id as an arg
   await invokeAgentRemoveWith(id, ["--keep-keys"]);
   expect(process.exitCode).toBe(1);
   expect(operations).not.toContain("remove:");
-  expect(errors()).toContain("a fleet-wide `flair rem light`, with FLAIR_AGENT_ID unset");
+  expect(errors()).toMatch(/a fleet-wide `FLAIR_URL=http:\/\/127\.0\.0\.1:\d+\/ flair rem light`, with FLAIR_AGENT_ID unset/);
+  expect(errors()).toContain("set FLAIR_ADMIN_PASS to the administrator password and unset FLAIR_TOKEN");
   expect(errors()).not.toContain("--agent owner");
 });
 
