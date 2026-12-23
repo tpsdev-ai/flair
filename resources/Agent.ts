@@ -2,7 +2,7 @@ import { databases } from "harper";
 import { resolveAgentAuth, allowVerified, allowAdmin } from "./agent-auth.js";
 import { agentIsAdmin, agentRecordIsAdmin, reconcileAdminFields } from "./agent-admin.js";
 import { admitPrincipalWrite, statusWriteRefusal } from "./agent-status-guard.js";
-import { applyFederationBookkeeping, applyOriginatorInstanceId, dropClientFederationBookkeeping, resolveStoredRow, stampOriginatorOnCreate } from "./originator-instance.js";
+import { applyFederationBookkeeping, applyOriginatorInstanceId, dropClientFederationBookkeeping, idTargetMismatchDenial, resolveStoredRow, stampOriginatorOnCreate } from "./originator-instance.js";
 import { currentInstanceId, localInstanceId } from "./instance-identity.js";
 import { AGENT_ID_ERROR, invalidAgentIdMessage, isValidAgentId } from "../src/lib/agent-id-rule.js";
 import { AGENT_HOME_STAMP_FIELD, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, isForeignAgentHome, isHomeLessAgentRow, isSyncOriginatedAgentRow, pickPrincipalWriteBackFields } from "../src/lib/agent-home-fields.js";
@@ -561,6 +561,12 @@ export class Agent extends (databases as any).flair.Agent {
         establishes: admin && "status" in content,
       },
       async (fresh) => {
+        // A body id that disagrees with the address the PATCH was sent to names
+        // no row this write lands on: refused 400 before any decision, as
+        // resolveStoredRow refuses it on PUT.
+        if (content.id != null && String(content.id) !== String(target)) {
+          return { kind: "refused" as const, response: idTargetMismatchDenial(content.id, target) };
+        }
         // P5 to P9: decide again ONLY the caller's own administrator status, and
         // only narrow. A caller admitted as an administrator from its own stored
         // row, writing its own row, must still be one on the fresh row; a grant

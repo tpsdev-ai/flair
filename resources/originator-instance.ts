@@ -217,7 +217,7 @@ function urlTargetId(resource: unknown): string | number | null {
 /** A 400 for a body `id` that disagrees with the address the write was sent to:
  *  Harper writes to the URL-bound target and rewrites the row's primary key to
  *  it, so a mismatching body id names a row this write does NOT land on. */
-function idTargetMismatchDenial(bodyId: unknown, targetId: unknown): Response {
+export function idTargetMismatchDenial(bodyId: unknown, targetId: unknown): Response {
   return new Response(JSON.stringify({
     error: "id_target_mismatch",
     message: `the request body id ${JSON.stringify(bodyId)} does not match the address it was sent to (${JSON.stringify(targetId)})`,
