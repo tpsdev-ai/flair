@@ -104,7 +104,7 @@ export async function prepareAgentCreation(
 }
 
 export type AgentCreationOutcome =
-  | { readonly kind: "inserted"; readonly stored: Record<string, unknown> }
+  | { readonly kind: "inserted"; readonly stored: Record<string, unknown>; readonly version?: string | null }
   | { readonly kind: "updated"; readonly stored: Record<string, unknown> }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
@@ -130,7 +130,7 @@ function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMut
 export async function insertAgentViaAdminMutation(
   target: AgentCreationTarget,
   id: string,
-  mode: "bootstrap" | "ordinary",
+  mode: "bootstrap" | "ordinary" | "mcpClient",
   publicKey: string,
 ): Promise<AgentCreationOutcome> {
   const command: Extract<AgentAdminMutationCommand, { op: "insertAgent" }> = { op: "insertAgent", id, mode, publicKey };
@@ -138,7 +138,12 @@ export async function insertAgentViaAdminMutation(
   if (result.kind !== "ok") return creationFailure(result, command.op);
   const verdict = verifyAgentAdminMutationBody(result.body, command);
   if (!verdict.ok) return { kind: "unconfirmed", observed: "a malformed success answer" };
-  return { kind: "inserted", stored: verdict.stored };
+  // A create answers the stored-row version the rollback binds to; a body
+  // without a string version is a confirmed row with no version to bind.
+  const version = typeof (result.body as Record<string, unknown>).version === "string"
+    ? ((result.body as Record<string, unknown>).version as string)
+    : null;
+  return { kind: "inserted", stored: verdict.stored, version };
 }
 
 /** Send one `addPrincipal` command: create or eligible write-back. */
@@ -233,8 +238,14 @@ export async function removeAgentViaAdminMutation(
   target: AgentCreationTarget,
   id: string,
   expectedVersion: string,
+  expectedPublicKey?: string,
 ): Promise<AgentRemovalOutcome> {
-  const command: Extract<AgentAdminMutationCommand, { op: "remove" }> = { op: "remove", id, expectedVersion };
+  const command: Extract<AgentAdminMutationCommand, { op: "remove" }> = {
+    op: "remove",
+    id,
+    expectedVersion,
+    ...(expectedPublicKey === undefined ? {} : { expectedPublicKey }),
+  };
   const result = await postAgentAdminMutation({ ...target, command });
   if (result.kind === "transport_error") {
     return { kind: "unconfirmed", observed: `transport error (${boundServerText(result.reason)})` };
