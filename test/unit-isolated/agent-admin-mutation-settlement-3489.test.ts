@@ -1401,6 +1401,15 @@ describe("R7 — the removal-only id exception (unit-isolated)", () => {
     expect(response.body).toEqual({ op: "prepare", for: "remove", id: "agent-a", protocol: 1, mode: null, version: "1" });
   });
 
+  test("remove applies no stored-kind or status rule", async () => {
+    installTransaction("commit");
+    rows.set("agent-a", { ...rows.get("agent-a"), kind: "surface", status: "deactivated" });
+    const response = await post({ op: "remove", id: "agent-a", expectedVersion: "1" });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body.deleted_hashes).toEqual(["agent-a"]);
+    expect(rows.has("agent-a")).toBe(false);
+  });
+
   test("prepare for remove answers 404 for an absent row", async () => {
     expect(await post({ op: "prepare", id: "agent-new", for: "remove" })).toEqual({
       status: 404,
