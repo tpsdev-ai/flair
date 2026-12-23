@@ -531,10 +531,11 @@ describe("flair agent rotate-key over the administrator command", () => {
   /**
    * With a current key, a refusal, an unconfirmed answer, a stopped send or a
    * failed read-back after staging exits 1, reports no success and keeps, and names, the current key, its backup and the
-   * staged key. When Flair may hold the new public key it prints that key to compare, and lets the staged file go only
-   * after a later rotation; otherwise the one remedy is to delete the staged file. Returns the staged path.
+   * staged key. When Flair may hold the new public key it prints that key to compare. If another key is stored, the
+   * staged file may go at once after a confirmed update, and only after a later rotation otherwise. When Flair does not
+   * hold the new key, the one remedy is to delete the staged file. Returns the staged path.
    */
-  function expectKept(result: { code: number; stdout: string; stderr: string }, seed: Buffer, mayHold: boolean, adminUser = "admin"): string {
+  function expectKept(result: { code: number; stdout: string; stderr: string }, seed: Buffer, mayHold: boolean | "confirmed", adminUser = "admin"): string {
     expect(result.code).toBe(1);
     expect(result.stdout).not.toContain("Public key updated");
     expect(result.stdout).not.toContain("Key rotation complete");
@@ -550,13 +551,22 @@ describe("flair agent rotate-key over the administrator command", () => {
       `FLAIR_URL=http://127.0.0.1:${HTTP_PORT}/ FLAIR_OPS_TARGET=http://127.0.0.1:${OPS_PORT}/ flair agent show -- ${ID}. ` +
       `For that command, set FLAIR_ADMIN_USER to '${adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ` +
       `If it is ${stagedPublicKey(staged[0])}, move the new private key into place: mv -- `;
-    const later = "keep the staged file and rotate again: an unconfirmed rotation can still take effect until a later one has completed. Then delete the staged file: rm -- ";
     const discard = "Flair did not take the new public key, so delete the staged file: rm -- ";
     expect(result.stderr).toContain(mayHold ? compare : discard);
-    if (mayHold) expect(result.stderr).toContain(later);
-    else expect(result.stderr).not.toContain("rotate again");
+    if (mayHold) expectOtherKeyRemedy(result.stderr, mayHold === "confirmed");
+    else expect(result.stderr).not.toContain("If it is another key");
     expect(result.stderr).not.toContain(mayHold ? "did not take" : "mv -- ");
     return staged[0];
+  }
+
+  /** What the message says about another stored key: exactly one of the two remedies. */
+  function expectOtherKeyRemedy(stderr: string, confirmed: boolean): void {
+    const replaced = "If it is another key, a later change has replaced the new one, so delete the staged file: rm -- ";
+    const pending =
+      `If it is another key, keep the staged file until a later rotation of '${ID}' has completed, because this one can still ` +
+      "take effect until then. If none has, rotate again. Then delete the staged file: rm -- ";
+    expect(stderr).toContain(confirmed ? replaced : pending);
+    expect(stderr).not.toContain(confirmed ? "rotate again" : "has replaced the new one");
   }
 
   const prepared = (): Response => json(200, { op: "prepare", for: "rotateKey", id: ID, protocol: 1, mode: null, version: VERSION });
@@ -672,11 +682,28 @@ describe("flair agent rotate-key over the administrator command", () => {
       const { sent } = server({ prepare: prepared, readback });
       const seed = readFileSync(currentPath());
       const result = await runRotate();
-      const staged = expectKept(result, seed, true);
+      const staged = expectKept(result, seed, "confirmed");
       expect(result.stderr).toContain(says);
       expect(sent).toEqual([prepareRequest, rotateRequest(staged), readbackRequest]);
     });
   }
+
+  test("a failed rename after a verified update says that another stored key is a later change", async () => {
+    // A directory with an entry appears at the key's path during the read-back: the rename onto it fails.
+    server({
+      prepare: prepared,
+      readback: () => {
+        rmSync(currentPath());
+        mkdirSync(join(currentPath(), "entry"), { recursive: true });
+        return json(200, [{ id: ID, publicKey: lastRotateKey }]);
+      },
+    });
+    const result = await runRotate();
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`the update was verified, but replacing ${currentPath()} failed (`);
+    expectOtherKeyRemedy(result.stderr, true);
+    expect(stagedFiles(), "the staged key is kept").toHaveLength(1);
+  });
 
   test("a rotation with no current key says there was no key at that path", async () => {
     rmSync(currentPath());
