@@ -20,6 +20,13 @@ const INDEX = join(import.meta.dir, "..", "src", "index.ts");
 const ADAPTER_TOOLS = join(import.meta.dir, "..", "src", "adapter-tools.ts");
 
 describe("adapter-surface derivation (flair#1580)", () => {
+  test("flair_workspace_set names here, and only here, the refs that can be set only once (flair#3555)", () => {
+    const tool = STDIO_TOOL_DESCRIPTORS.find((d) => d.name === "flair_workspace_set")!;
+    const exception = " Exception: a ref with one dot followed by json, csv, cbor, msgpack or a column name of the table (config.json, x.summary) can be set only once; a second call is refused with 409.";
+    expect(toStdioMcpToolDef(tool).description).toContain(exception);
+    expect(toStdioMcpToolDef(tool).description.replace(exception, "")).toBe(tool.description);
+  });
+
   test("ADAPTER_TOOL_NAMES is derived from STDIO_TOOL_DESCRIPTORS", () => {
     expect([...ADAPTER_TOOL_NAMES].sort()).toEqual(descriptorNames(STDIO_TOOL_DESCRIPTORS).sort());
   });

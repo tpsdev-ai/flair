@@ -269,7 +269,8 @@ describe("the stdio MCP tools' operations run under the agent account (17 succee
   }, 60_000);
 
   test("flair_workspace_set: a second call for a ref replaces the whole stored state (flair#3555)", async () => {
-    for (const ref of [`feat/again-${sfx}`, `feat/a b#c?d%e*f-${sfx}`]) {
+    // The last three have a dot that a path does not cut at.
+    for (const ref of [`feat/again-${sfx}`, `feat/a b#c?d%e*f-${sfx}`, `v1.2.3-${sfx}`, `a.${sfx}.json`, `config-${sfx}.JSON`]) {
       await tool("flair_workspace_set", { ref, label: "first label", task: "first-task", phase: "design", summary: "first" });
       expect(await row("WorkspaceState", `${AGENT}:${ref}`), ref).toMatchObject({ label: "first label", taskId: "first-task", phase: "design", summary: "first" });
       await tool("flair_workspace_set", { ref, summary: "second" });

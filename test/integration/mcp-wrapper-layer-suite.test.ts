@@ -377,14 +377,19 @@ describe("/mcp TOOLS wrapper layer — every tool driven through its real .impl"
   }, 120_000);
 
   test("flair_workspace_set: a second call for a ref replaces the whole stored state (#3555)", async () => {
-    const ref = `feat/a b#c?d%e*f-${sfx}`;
-    const id = `${AGENT}:${ref}`;
-    expect(await tool("flair_workspace_set", { ref, label: "first label", task: "first-task", phase: "design", summary: "first" })).toBe(id);
-    expect((await opsSearchEquals("WorkspaceState", "id", id))[0]).toMatchObject({ label: "first label", taskId: "first-task", phase: "design", summary: "first" });
-    expect(await tool("flair_workspace_set", { ref, summary: "second" })).toBe(id);
-    const rows = await opsSearchEquals("WorkspaceState", "ref", ref);
-    expect(rows.map((r) => [r.id, r.agentId, r.provider, r.summary])).toEqual([[id, AGENT, "mcp", "second"]]);
-    for (const field of ["label", "taskId", "phase"]) expect(rows[0][field] ?? null, field).toBeNull();
+    // `.json` and a column name after one dot: a path would cut the id there.
+    const base = `config-${sfx}`;
+    await tool("flair_workspace_set", { ref: base, summary: "plain" });
+    for (const ref of [`feat/a b#c?d%e*f-${sfx}`, `${base}.json`, `${base}.summary`]) {
+      const id = `${AGENT}:${ref}`;
+      expect(await tool("flair_workspace_set", { ref, label: "first label", task: "first-task", phase: "design", summary: "first" })).toBe(id);
+      expect((await opsSearchEquals("WorkspaceState", "id", id))[0], ref).toMatchObject({ label: "first label", taskId: "first-task", phase: "design", summary: "first" });
+      expect(await tool("flair_workspace_set", { ref, summary: "second" })).toBe(id);
+      const rows = await opsSearchEquals("WorkspaceState", "ref", ref);
+      expect(rows.map((r) => [r.id, r.agentId, r.provider, r.summary]), ref).toEqual([[id, AGENT, "mcp", "second"]]);
+      for (const field of ["label", "taskId", "phase"]) expect(rows[0][field] ?? null, `${ref}: ${field}`).toBeNull();
+    }
+    expect((await opsSearchEquals("WorkspaceState", "id", `${AGENT}:${base}`))[0]).toMatchObject({ ref: base, summary: "plain" });
   }, 120_000);
 
   test("flair_workspace_set: cannot write another agent's state (#3555)", async () => {
