@@ -44,6 +44,7 @@ function header(agent: TestAgent, method: string, path: string): string {
 /** Test-only resource: the fence switch, the stored version, and a writer whose transaction starts now and commits when told. */
 const RESOURCE_SRC = `import { Resource, databases } from "harper";
 import { withOwnedTransaction } from "./request-transaction.js";
+import { writeAgentVerb } from "./agent-verb-write.js";
 import { existsSync, writeFileSync } from "node:fs";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export class AgentVerbHold3489 extends Resource {
@@ -51,6 +52,16 @@ export class AgentVerbHold3489 extends Resource {
     const table = databases.flair.Agent;
     if (data.op === "mark") { (await import("./agent-write-lock.js")).markAgentWriteOutcomeUnknown(String(data.id)); return { marked: true }; }
     if (data.op === "clear") { (await import("./agent-write-lock.js")).clearAgentWriteOutcomeFence(String(data.id)); return { cleared: true }; }
+    if (data.op === "nested") {
+      // A verb called inside a section of the same context must throw, never
+      // wait for itself or swap the context's transaction.
+      const options = { context: this.getContext(), store: table.primaryStore, table, id: String(data.id), admin: true, establishes: false };
+      await writeAgentVerb(options, async () => {
+        await writeAgentVerb(options, async () => ({ kind: "written", value: null }));
+        return { kind: "written", value: null };
+      });
+      return { nested: "no throw" };
+    }
     if (data.op === "version") {
       const entry = table.primaryStore.getEntry(String(data.id), { uncachedRead: true });
       return { version: entry === undefined ? null : String(entry.version) };
@@ -281,6 +292,22 @@ describe("the guard at the staged commit — the two writers that do not take th
     expect(after?.runtime, "our field was not written").toBe("stored-runtime");
   }, 60_000);
 
+  test("a delete that commits before the staged commit answers 409 and the row stays absent", async () => {
+    const agent = mkAgent("verb-deleted");
+    await seed(agent);
+    const path = `/Agent/${agent.id}`;
+    clearPoint(BEFORE_COMMIT);
+    armPoint(BEFORE_COMMIT);
+    const pending = patch(path, { runtime: "our-runtime" }, agent);
+    expect(await waitFor(marker(`paused.${BEFORE_COMMIT}`), 20_000), "the PATCH never reached its staged commit").not.toBeNull();
+    await adminOp({ operation: "delete", database: "flair", table: "Agent", ids: [agent.id] });
+    writeFileSync(marker(`go.${BEFORE_COMMIT}`), "");
+    const res = await pending;
+    expect(res.status, res.text.slice(0, 300)).toBe(409);
+    expect(JSON.parse(res.text)).toEqual({ error: "stored_row_changed" });
+    expect(await rowIn(agent.id), "the PATCH created the deleted row again").toBeNull();
+  }, 60_000);
+
   test("a write started earlier and committed before the staged commit answers 409 and stands", async () => {
     const agent = mkAgent("verb-earlier");
     await seed(agent);
@@ -392,6 +419,21 @@ describe("the answers the ordinary PATCH adds", () => {
     expect(JSON.parse(res.text)).toEqual({ error: "agent_busy" });
     expect((await rowIn(agent.id))?.runtime, "the expired hold wrote nothing").toBe("stored-runtime");
   }, 60_000);
+
+  test("a verb called inside a section of the same context throws instead of waiting for itself", async () => {
+    const agent = mkAgent("verb-nested");
+    await seed(agent);
+    const res = await fetch(`${harper.httpURL}/AgentVerbHold3489`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+      body: JSON.stringify({ op: "nested", id: agent.id }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    expect(res.status, text.slice(0, 300)).toBe(500);
+    expect(text).toContain("a section is already open on this context");
+    expect((await rowIn(agent.id))?.runtime, "the nested call wrote nothing").toBe("stored-runtime");
+  }, 30_000);
 
   test("PATCH /Agent/ by an administrator is refused 400 agent_patch_requires_id and changes no row", async () => {
     const admin = mkAgent("verb-admin-noid");

@@ -482,7 +482,14 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
     const agentId = String(c.tpsAgent);
     const policy = await requirePrincipalPolicy(agentId, readAgentRow, { missing: "allow", layer: "annotated" });
     if (!policy.ok) throw refusalFor(context, policy.refusal);
-    return { kind: "agent", agentId, isAdmin: c.tpsAgentIsAdmin === true, adminFromRow: c.tpsAgentAdminFromVerifiedRow === true };
+    return {
+      kind: "agent",
+      agentId,
+      isAdmin: c.tpsAgentIsAdmin === true,
+      // The field is present ONLY when the gate decided the flag from the row
+      // it verified; an in-process agentContext() keeps the verdict shape it had.
+      ...(c.tpsAgentAdminFromVerifiedRow === true ? { adminFromRow: true } : {}),
+    };
   }
 
   // flair#610 — CREDENTIAL-EVIDENCE GATE. Harper's `authorizeLocal: true` forges

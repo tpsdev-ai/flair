@@ -1256,11 +1256,13 @@ jobs:
             "order 2: the command holds after its read and the PATCH waits unadmitted, then decides on the committed row" \
             "a write started later and committed before the staged commit answers 409 stored_row_changed and stands" \
             "a write started earlier and committed before the staged commit answers 409 and stands" \
+            "a delete that commits before the staged commit answers 409 and the row stays absent" \
             "a removed administrator's own PATCH is refused 403 and its role stays removed" \
             "a removed administrator whose row is gone is refused 404 and creates no row" \
             "a grant that commits while a non-administrator waits adds no rights: role plus admin:false is refused 403" \
             "a fenced id refuses an agent's PATCH 503 write_outcome_unknown and admits an administrator's status PATCH" \
             "a hold that expires under the key answers 503 agent_busy and leaves the row unchanged" \
+            "a verb called inside a section of the same context throws instead of waiting for itself" \
             "PATCH /Agent/ by an administrator is refused 400 agent_patch_requires_id and changes no row" \
             "an empty PATCH body answers 204 and leaves every stored field in place" \
             "If-Match: a stale precondition stores nothing where the write checks it, and the PATCH applies where the header is ignored"
