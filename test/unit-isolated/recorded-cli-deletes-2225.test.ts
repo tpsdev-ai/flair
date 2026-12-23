@@ -177,7 +177,7 @@ for (const kind of ["hygiene", "remove"] as const) {
       await expect(invoke(kind, source === "--ops-port" ? [source, "19925"] : [])).rejects.toThrow(source);
       expect(deletes).toEqual([]);
       expect(otherInstance.has(row.id)).toBe(true);
-      expect(requests.filter(r => r.includes(":19925/"))).toEqual(["POST:http://127.0.0.1:19925/"]);
+      expect(requests).toEqual(["POST:http://127.0.0.1:19925/"]);
     });
   }
   test(`${kind}: nonadjacent ports come from the scanned instance configuration`, async () => {
@@ -195,7 +195,7 @@ for (const kind of ["hygiene", "remove"] as const) {
     test(`${kind}: an unpaired configuration refuses before scanning or deletion: ${JSON.stringify(config)}`, async () => {
       configuration = config;
       await expect(invoke(kind, ["--ops-port", "19925"])).rejects.toThrow("--ops-port 19925: the local HTTP/ops pair could not be proven");
-      expect(requests.filter(r => r.includes(":19925/"))).toEqual(["POST:http://127.0.0.1:19925/"]);
+      expect(requests).toEqual(["POST:http://127.0.0.1:19925/"]);
       expect(otherInstance.has(row.id)).toBe(true);
       expect(deletes).toEqual([]);
     });

@@ -53,6 +53,8 @@ const deleteCalls: Array<{ id: string }> = [];
 let deleteResult: unknown = true;
 /** Per-case read delay, in ms, for the row under test. */
 let readDelayMs = 0;
+/** Per-case uncached-entry read delay, in ms. */
+let entryDelayMs = 0;
 let readThrows = false;
 let adminReadHook: (() => Promise<void>) | null = null;
 /** Per-case replacement for the row `recheck` reads. */
@@ -78,7 +80,8 @@ const store = {
     entryCalls.set(text, call);
     if (entryFaults.get(text)?.includes(call)) throw new Error("the entry could not be read");
     const row = rows.get(text);
-    return row === undefined ? undefined : { version: entryVersion, value: entryValueHook ? entryValueHook(row) : { ...row } };
+    const entry = row === undefined ? undefined : { version: entryVersion, value: entryValueHook ? entryValueHook(row) : { ...row } };
+    return entryDelayMs > 0 ? new Promise((resolve) => setTimeout(() => resolve(entry), entryDelayMs)) : entry;
   },
   tryLock: (key: unknown) => {
     if (gateFault === "acquire" && Array.isArray(key) && key.length === 1) throw new Error("gate");
@@ -309,6 +312,7 @@ afterEach(() => {
   updateCalls.length = 0;
   readThrows = false;
   readDelayMs = 0;
+  entryDelayMs = 0;
   deleteCalls.length = 0;
   deleteResult = true;
   adminReadHook = null;
@@ -1314,6 +1318,30 @@ describe("R6 — the removal path (unit-isolated)", () => {
     expect(rows.has("agent-a")).toBe(false);
   });
 
+  test("an applied removal whose read-back finds a row is not a deletion", async () => {
+    installTransaction("commit", () => {
+      rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", name: "created again" });
+    });
+    const response = await post({ ...remove });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a").name).toBe("created again");
+  });
+
+  test("a fenced id is prepared and removed for removal only, and the fence stays", async () => {
+    installTransaction("commit");
+    markAgentWriteOutcomeUnknown("agent-a");
+    const prepared = await post({ op: "prepare", id: "agent-a", for: "remove" });
+    expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
+    expect(agentWriteOutcomeUnknown("agent-a"), "the preparation does not clear the fence").toBe(true);
+    const rotation = await post({ op: "prepare", id: "agent-a", for: "rotateKey" });
+    expect(rotation.status).toBe(503);
+    expect(rotation.body.error).toBe("write_outcome_unknown");
+    const response = await post({ op: "remove", id: "agent-a", expectedVersion: prepared.body.version });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(rows.has("agent-a")).toBe(false);
+    expect(agentWriteOutcomeUnknown("agent-a"), "the removal does not clear the fence").toBe(true);
+  });
+
   test("a delete that answers false refuses with no fence and leaves the row", async () => {
     installTransaction("commit");
     deleteResult = false;
@@ -1435,6 +1463,15 @@ describe("preparation checks the hold signal after each read", () => {
       expect(entryReads, "no second read starts").toHaveLength(0);
       expect(updateCalls).toHaveLength(0);
       expect(deleteCalls).toHaveLength(0);
+    }, 15_000);
+
+    test(`a second read that settles past the hold limit refuses prepare(${purpose})`, async () => {
+      installTransaction("commit");
+      entryDelayMs = 1600;
+      const response = await post({ op: "prepare", id: "agent-a", for: purpose });
+      expect(response.status, JSON.stringify(response.body)).toBe(503);
+      expect(response.body).toEqual({ error: "agent_busy" });
+      expect(entryReads).toHaveLength(1);
     }, 15_000);
   }
 });
