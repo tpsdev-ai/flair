@@ -95,7 +95,9 @@ async function readRow(harper: HarperInstance, table: string, id: string): Promi
   });
   const text = await res.text();
   expect(res.status, `row read of ${table}/${id} returned ${res.status}: ${text.slice(0, 200)}`).toBe(200);
-  return (JSON.parse(text) as any[])[0] ?? null;
+  const rows = JSON.parse(text);
+  expect(Array.isArray(rows)).toBe(true);
+  return rows[0] ?? null;
 }
 async function waitFor(path: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
@@ -181,11 +183,16 @@ function pointsFor(point: string) {
   };
 }
 
-/** Arm `point`, start the delete, once it is paused commit `compete`, then release it. */
-async function withPausedDelete<T>(point: string, del: () => Promise<Response>, compete: () => Promise<T>) {
+function armDelete(point: string) {
   const p = pointsFor(point);
   for (const marker of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${marker}.${point}`), { force: true });
   writeFileSync(p.arm, "");
+  return p;
+}
+
+/** Arm `point`, start the delete, once it is paused commit `compete`, then release it. */
+async function withPausedDelete<T>(point: string, del: () => Promise<Response>, compete: () => Promise<T>) {
+  const p = armDelete(point);
   const pending = del();
   const paused = await waitFor(p.paused, 15_000);
   let competed: T | undefined;
@@ -208,7 +215,7 @@ function changeOwner(c: ResourceCase, id: string) {
 
 beforeAll(async () => {
   pauseDir = mkdtempSync(join(tmpdir(), "flair-odr-2355-pause-"));
-  harper = await startHarper({ serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir } });
+  harper = await startHarper({ serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir, FLAIR_TEST_PAUSE_LIMIT_MS: "60000" } });
   assertOwnInstance(harper);
   await seedAgent(harper, owner);
   await seedAgent(harper, other);
@@ -220,6 +227,43 @@ afterAll(async () => {
 }, HARPER_STOP_BUDGET_MS);
 
 describe("flair#2355 — an owner-scoped delete confirms the committed owner while its write transaction is open (real Harper)", () => {
+  it("same-owner writes survive the held deletes with stored_row_changed for the five helper callers", async () => {
+    const fields: Record<string, string> = {
+      Credential: "label", MemoryGrant: "scope", WorkspaceState: "ref",
+      MemoryCandidate: "claim", Relationship: "subject",
+    };
+    const cases = CASES.filter((c) => fields[c.table]).map((c) => ({
+      c, id: idFor(c, "same-owner"), field: fields[c.table], value: `updated-${c.table}`,
+    }));
+    for (const { c, id } of cases) await insertRow(harper, c.table, c.seed(id, owner.id));
+    const points = cases.map(({ c }) => armDelete(c.point));
+    const pending = cases.map(({ c, id }) => authSend(harper, owner, "DELETE", `/${c.table}/${id}`));
+    let responses: Response[] = [];
+    try {
+      expect(await Promise.all(points.map((p) => waitFor(p.paused, 20_000)))).toEqual(cases.map(() => true));
+      for (const { c, id, field, value } of cases) {
+        const updated = await adminOp(harper, {
+          operation: "update", database: "flair", table: c.table, records: [{ ...c.seed(id, owner.id), [field]: value }],
+        });
+        expect(updated.status).toBe(200);
+        expect((await readRow(harper, c.table, id))?.[field]).toBe(value);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 11_000));
+    } finally {
+      for (const p of points) writeFileSync(p.go, "");
+      responses = await Promise.all(pending);
+    }
+    for (const [index, { c, id, field, value }] of cases.entries()) {
+      expect(readFileSync(points[index].released, "utf8")).toBe("go");
+      expect(responses[index].status, c.table).toBe(409);
+      expect(await responses[index].json()).toEqual({
+        error: "stored_row_changed",
+        message: `a ${c.table} row is present after the delete; the deletion could not be confirmed`,
+      });
+      expect((await readRow(harper, c.table, id))?.[field]).toBe(value);
+    }
+  }, 60_000);
+
   for (const c of CASES) {
     it(`${c.name}: unchanged ownership still deletes`, async () => {
       const id = idFor(c, "ctl");

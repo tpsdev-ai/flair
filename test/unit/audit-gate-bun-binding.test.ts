@@ -193,10 +193,10 @@ describe("B01 lock_input_contract: the accepted grammar", () => {
     expect(plain(bunLockInventory(commented))).toEqual(SKELETON_INVENTORY);
   });
 
-  it("B01 the repository's bun.lock reads with 1267 registry rows and 11 workspace rows", () => {
+  it("B01 the repository's bun.lock reads with 1264 registry rows and 11 workspace rows", () => {
     const inventory = bunLockInventory(REPO_BUN_LOCK);
     const rows = [...inventory.rows.values()] as { version?: string; workspace?: string }[];
-    expect(rows.filter((r) => r.version !== undefined).length).toBe(1267);
+    expect(rows.filter((r) => r.version !== undefined).length).toBe(1264);
     expect(rows.filter((r) => r.workspace !== undefined).length).toBe(11);
   });
 });

@@ -8,6 +8,7 @@ import { HarperInstance, startHarper, stopHarper, HARPER_STOP_BUDGET_MS } from "
 import { WRITE_BACK_ATTEMPTS } from "../../resources/write-back.ts";
 import { getModelId } from "../../resources/embeddings-provider.ts";
 import { promotionContentHash } from "../../resources/promotion-binding.ts";
+import { warmInstanceEmbeddings } from "../../scripts/ci/embedding-readiness.mjs";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
 function mkAgent(id: string): TestAgent {
@@ -251,6 +252,11 @@ beforeAll(async () => {
     ].join("\n"),
   });
   assertOwnInstance(harper);
+  // Until the embedding engine has loaded, a Memory write can answer 503 and never reach its pause point.
+  await warmInstanceEmbeddings({
+    baseUrl: harper.httpURL, opsUrl: harper.opsURL, deadlineMs: 120_000,
+    authHeader: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`),
+  });
   await seedAgent(harper, feedAgent);
   await seedAgent(harper, reflectAgent);
   await seedAgent(harper, admin, "admin");

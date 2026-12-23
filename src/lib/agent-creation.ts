@@ -59,15 +59,15 @@ export function observedAnswer(result: AgentAdminMutationPostResult): string {
   }
 }
 
-export function printServerUpgradeRequired(httpUrl: string, command: string): void {
+export function printServerUpgradeRequired(httpUrl: string, command: string, action = "create the principal there"): void {
   console.error(
-    `Error: ${new URL(httpUrl).origin} did not accept the AgentAdminMutation ${command} command, so this CLI cannot create the ` +
-      `principal there. Upgrade the instance to a server that has it, then retry; check the principal's state first.`,
+    `Error: ${new URL(httpUrl).origin} did not accept the AgentAdminMutation ${command} command, so this CLI cannot ${action}. ` +
+      `Upgrade the instance to a server that has it, then retry; check the principal's state first.`,
   );
 }
 
 export type AgentPrepareOutcome =
-  | { readonly kind: "prepared"; readonly mode: "bootstrap" | "ordinary" | null }
+  | { readonly kind: "prepared"; readonly mode: "bootstrap" | "ordinary" | null; readonly version: string | null }
   | { readonly kind: "upgrade_required" }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
@@ -92,7 +92,7 @@ export async function prepareAgentCreation(
   const result = await postAgentAdminMutation({ ...target, command });
   if (result.kind === "ok") {
     const verdict = verifyAgentPrepareBody(result.body, command);
-    if (verdict.verdict === "prepared") return { kind: "prepared", mode: verdict.mode };
+    if (verdict.verdict === "prepared") return { kind: "prepared", mode: verdict.mode, version: verdict.version };
     return { kind: "unconfirmed", observed: "a malformed prepare answer" };
   }
   if (isServerUpgradeAnswer(result)) return { kind: "upgrade_required" };
@@ -110,8 +110,14 @@ export type AgentCreationOutcome =
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
   | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string };
 
+/** Three failure variants shared by creation and rotation execution. */
+type AgentMutationFailure =
+  | { readonly kind: "refused"; readonly status: number; readonly code: string }
+  | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
+  | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string };
+
 /** Classify one creation answer that is not a validated success. */
-function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMutationCommand["op"]): AgentCreationOutcome {
+function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMutationCommand["op"]): AgentMutationFailure {
   if (result.kind === "ok") return { kind: "unconfirmed", observed: "a malformed success answer" };
   if (result.kind === "typed_error" && isKnownNoWrite(op, result.status, result.code)) {
     return { kind: "refused", status: result.status, code: result.code };
@@ -158,6 +164,47 @@ export async function addPrincipalViaAdminMutation(
   if (!verdict.ok) return { kind: "unconfirmed", observed: "a malformed success answer" };
   const effect = (result.body as Record<string, unknown>).effect;
   return effect === "updated" ? { kind: "updated", stored: verdict.stored } : { kind: "inserted", stored: verdict.stored };
+}
+
+/** A rotation's preparation: its stored version, or the same failures a creation reports. */
+export type AgentRotationPrepareOutcome =
+  | { readonly kind: "prepared"; readonly version: string }
+  | { readonly kind: "upgrade_required" }
+  | AgentMutationFailure;
+
+/**
+ * Send one `prepare` command for `rotateKey` and return the stored version the
+ * rotation must carry. Runs before any key is generated, backed up or staged.
+ */
+export async function prepareAgentRotation(target: AgentCreationTarget, id: string): Promise<AgentRotationPrepareOutcome> {
+  const prepared = await prepareAgentCreation(target, id, "rotateKey");
+  if (prepared.kind !== "prepared") return prepared;
+  if (prepared.version === null) {
+    return { kind: "unconfirmed", observed: "a prepare answer without a stored version" };
+  }
+  return { kind: "prepared", version: prepared.version };
+}
+
+export type AgentRotationOutcome =
+  | { readonly kind: "updated"; readonly stored: Record<string, unknown> }
+  | AgentMutationFailure;
+
+/** Send one version-bound `rotateKey` command. */
+export async function rotateAgentKey(
+  target: AgentCreationTarget,
+  id: string,
+  expectedVersion: string,
+  publicKey: string,
+): Promise<AgentRotationOutcome> {
+  const command: Extract<AgentAdminMutationCommand, { op: "rotateKey" }> = { op: "rotateKey", id, expectedVersion, publicKey };
+  const result = await postAgentAdminMutation({ ...target, command });
+  if (result.kind === "transport_error") {
+    return { kind: "unconfirmed", observed: `transport error (${boundServerText(result.reason)})` };
+  }
+  if (result.kind !== "ok") return creationFailure(result, command.op);
+  const verdict = verifyAgentAdminMutationBody(result.body, command);
+  if (!verdict.ok) return { kind: "unconfirmed", observed: "a malformed success answer" };
+  return { kind: "updated", stored: verdict.stored };
 }
 
 export type RecoveryHint = { readonly remote: boolean; readonly target: string };

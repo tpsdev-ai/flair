@@ -388,6 +388,15 @@ describe("txnPausePointSync — synchronous pause (flair#2866)", () => {
     expect(readFileSync(join(dir, "released.supersede-close"), "utf-8")).toBe("go");
   });
 
+  for (const [form, pause] of [["synchronous", txnPausePointSync], ["asynchronous", txnPausePoint]] as const) {
+    it(`the ${form} form consumes the arm before it creates the paused marker`, () => {
+      arm();
+      writeFileSync(join(dir, "paused.supersede-close"), "existing"); // stops the hook at that marker
+      pause("supersede-close", env(), 0);
+      expect(readdirSync(dir).sort()).toEqual(["claimed.supersede-close", "paused.supersede-close"]);
+    });
+  }
+
   it("releases itself at its limit and records a timeout", () => {
     arm();
     txnPausePointSync("supersede-close", env(), 30);

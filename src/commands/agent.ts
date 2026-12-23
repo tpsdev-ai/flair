@@ -59,13 +59,14 @@ import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import {
   insertAgentViaAdminMutation,
   prepareAgentCreation,
+  prepareAgentRotation,
   printCreationNotSent,
   printCreationUnconfirmed,
   printServerUpgradeRequired,
+  rotateAgentKey,
 } from "../lib/agent-creation.js";
 import {
   agentHomeEndpoint,
-  readStoredAgentRow,
   resolveTargetInstanceId,
   runAgentHomeStamp,
   stampLeftoverLines,
@@ -394,21 +395,49 @@ function quotePosixPath(path: string): string {
   return "'" + path.replace(/'/g, "'\\''") + "'";
 }
 
-/** A kept staged key after the update request was sent but the rename did not run. */
-function rotationStagedKeyMessage(id: string, stagedPath: string, currentPath: string, detail: string): string {
+/** The sentences both rotation failure messages share: the state of the
+ *  current key and its backup, the kept staged file and the two remedies. */
+function rotationFailureTail(currentPath: string, stagedPath: string, backupPath: string | undefined): string {
+  const keyState = backupPath
+    ? `The current private key ${currentPath} is unchanged. The old key backup is ${backupPath}.`
+    : `No key existed at ${currentPath} before this rotation, so this run made no backup.`;
   return (
-    `Error: ${detail} Flair may now hold the new public key for '${id}'. ` +
-    `The current private key ${currentPath} is unchanged. The new private key is kept at ${stagedPath}. ` +
+    `${keyState} The new private key is kept at ${stagedPath}. ` +
     `If Flair holds the new public key, move it into place: mv -- ${quotePosixPath(stagedPath)} ${quotePosixPath(currentPath)}, then chmod -- 600 ${quotePosixPath(currentPath)}. ` +
     `If it does not, delete the staged file: rm -- ${quotePosixPath(stagedPath)}.`
   );
+}
+
+/** A kept staged key when Flair may hold the new public key: an unconfirmed
+ *  outcome (a lost answer included), a failed read-back or a failed rename. */
+function rotationStagedKeyMessage(
+  id: string,
+  stagedPath: string,
+  currentPath: string,
+  backupPath: string | undefined,
+  detail: string,
+): string {
+  return (
+    `Error: ${detail} Flair may now hold the new public key for '${id}'. ` +
+    rotationFailureTail(currentPath, stagedPath, backupPath)
+  );
+}
+
+/** A kept staged key after a refusal, or after a request stopped before it was sent. */
+function rotationKeptKeyMessage(
+  stagedPath: string,
+  currentPath: string,
+  backupPath: string | undefined,
+  detail: string,
+): string {
+  return `Error: ${detail}. ` + rotationFailureTail(currentPath, stagedPath, backupPath);
 }
 
 /** A failure after the rename: the private key on disk is the new one. */
 function rotationReplacedKeyMessage(currentPath: string, detail: string, backupPath: string | undefined): string {
   const backup = backupPath
     ? `The old key backup is ${backupPath}.`
-    : "No key existed before this rotation, so there is no backup.";
+    : "No key existed before this rotation, so this run made no backup.";
   return `Error: ${detail} The private key at ${currentPath} was already replaced. ${backup}`;
 }
 
@@ -782,6 +811,29 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      // The complete port pair is resolved and checked before the keys directory
+      // is prepared and before the rotation lock is taken.
+      let pair: { httpPort: number; opsPort: number };
+      try {
+        // The resolvers can replace or round a supplied value, so it is checked as text first.
+        for (const [what, value] of [
+          ...(opts.port === undefined ? [] : [["supplied --port value", opts.port]]),
+          ...(opts.opsPort === undefined ? [] : [["supplied --ops-port value", opts.opsPort]]),
+          ["resolved HTTP port", httpPort],
+          ["resolved operations port", opsPort],
+        ]) {
+          const port = Number(value);
+          if (!/^\d+$/.test(String(value)) || port < 1 || port > 65535) {
+            throw new Error(`the ${what} ${JSON.stringify(value)} is not an integer from 1 to 65535. Pass both ports (--port and --ops-port) for one instance.`);
+          }
+        }
+        pair = resolveAgentHomeTarget({ port: httpPort, opsPort });
+      } catch (err) {
+        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        process.exitCode = 1;
+        return;
+      }
+
       try {
         ensureAgentKeysDir(keysDir);
       } catch (err) {
@@ -791,6 +843,8 @@ export function register(program: Command): void {
         }
         throw err;
       }
+      const currentPrivPath = privKeyPath(id, keysDir);
+      const currentPubPath = pubKeyPath(id, keysDir);
       // flair#3151 — the lock serializes rotations of this agent that use this
       // keys directory on a filesystem with reliable exclusive create. It is
       // taken before the current key is read and held through the read-back
@@ -804,46 +858,72 @@ export function register(program: Command): void {
         process.exit(1);
       }
       const rotationLock = lockResult.lock;
+      let backupPrivPath: string | undefined;
+      let stagedPrivPath: string | undefined;
+      let replaced = false;
       try {
-        const currentPrivPath = privKeyPath(id, keysDir);
-        const currentPubPath = pubKeyPath(id, keysDir);
-
         // Read before writing: POSIX uses a no-follow descriptor; Windows reads by path.
         // A wide POSIX mode is reported; successful rotation replaces the file.
         let current: ReturnType<typeof readAgentKeyForRotation>;
         try {
           current = readAgentKeyForRotation(currentPrivPath);
         } catch (err) {
-          if (err instanceof AgentKeyFileRefusal) {
-            console.error(`Error: ${err.message}`);
-            process.exit(1);
-          }
-          throw err;
+          const message = err instanceof Error ? err.message : String(err);
+          console.error(err instanceof AgentKeyFileRefusal ? `Error: ${message}` : `Error: could not read the current key ${currentPrivPath}: ${message}. No update was sent.`);
+          process.exitCode = 1;
+          return;
         }
         if (current?.widerThanOwnerOnly) {
           console.log(`Old key ${currentPrivPath} has group or world permission bits and is being replaced.`);
         }
 
-        // flair#3452 — classify the STORED row under this rotation lock, after the
-        // current key's safety checks and before a new key is generated or the old
-        // one is backed up. A preflight refusal generates no new key, creates no
-        // backup or staged key, and sends no Agent update; an unreadable read
-        // refuses too.
-        const opsUrl = `http://127.0.0.1:${opsPort}/`;
-        const auth = Buffer.from(`${adminUser}:${adminPass}`).toString("base64");
-        const storedRow = await readStoredAgentRow({ opsUrl, authHeader: `Basic ${auth}`, id });
-        if (storedRow.state === "unreadable") {
-          console.error(`Error: could not read principal '${id}' before rotating its key (${storedRow.reason}); no key was generated, backed up or updated.`);
-          process.exit(1);
+        // flair#3489 slice 2b-ii — prepare under the server's id lock, after the
+        // current key's safety checks and before a key is generated, backed up or
+        // staged and before the rotation is sent. This replaces the raw row read: an
+        // absent row keeps its message, a 403 policy refusal blames neither party,
+        // and an answer `isServerUpgradeAnswer` recognizes gets the upgrade message.
+        const creationTarget = {
+          httpUrl: `http://127.0.0.1:${pair.httpPort}`,
+          opsUrl: `http://127.0.0.1:${pair.opsPort}/`,
+          adminUser,
+          adminPass,
+        };
+        const prepared = await prepareAgentRotation(creationTarget, id);
+        if (prepared.kind === "not_sent") {
+          printCreationNotSent("preparation", prepared.remedy);
+          process.exitCode = 1;
+          return;
         }
-        if (storedRow.state === "absent") {
-          console.error(`Error: no agent '${id}' exists; no key was generated, backed up or updated.`);
-          process.exit(1);
+        if (prepared.kind === "upgrade_required") {
+          printServerUpgradeRequired(creationTarget.httpUrl, "preparation for key rotation", "rotate the key there");
+          process.exitCode = 1;
+          return;
         }
-        if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
-          console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); no key was generated, backed up or updated.`);
-          process.exit(1);
+        if (prepared.kind === "refused") {
+          if (prepared.status === 404 && prepared.code === "agent_not_found") {
+            console.error(`Error: no agent '${id}' exists; no key was generated, backed up or updated.`);
+          } else if (prepared.status === 403 && (prepared.code === "surface_principal_dormant" || prepared.code === "principal_policy_invalid")) {
+            console.error(
+              `Error: the server refused to prepare key rotation for '${id}' (HTTP 403 ${prepared.code}); no key was generated, backed up or updated. ` +
+                `This code can refer to the calling administrator or to '${id}'.`,
+            );
+          } else {
+            console.error(`Error: the server refused to prepare key rotation for '${id}' (HTTP ${prepared.status} ${prepared.code}); no key was generated, backed up or updated.`);
+          }
+          process.exitCode = 1;
+          return;
         }
+        if (prepared.kind !== "prepared") {
+          printCreationUnconfirmed(
+            "the preparation read",
+            id,
+            creationTarget,
+            prepared.kind === "unconfirmed" ? prepared.observed : "unexpected version",
+          );
+          process.exitCode = 1;
+          return;
+        }
+        const expectedVersion = prepared.version;
 
         // Generate new keypair
         console.log(`Generating new keypair for agent '${id}'...`);
@@ -853,7 +933,6 @@ export function register(program: Command): void {
 
         // Back up the current key to a NEW timestamped file. An existing backup
         // is never replaced or written into.
-        let backupPrivPath: string | undefined;
         if (current) {
           backupPrivPath = `${currentPrivPath}.bak.${rotationBackupStamp()}`;
           try {
@@ -861,78 +940,83 @@ export function register(program: Command): void {
           } catch (err) {
             if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
               console.error(`Error: backup path ${backupPrivPath} already exists; move it aside and run again.`);
-              process.exit(1);
+            } else {
+              const message = err instanceof Error ? err.message : String(err);
+              console.error(`Error: could not back up the current key to ${backupPrivPath}: ${message}. No update was sent; the current key is unchanged.`);
             }
-            throw err;
+            process.exitCode = 1;
+            return;
           }
           console.log(`Old key backed up to: ${backupPrivPath}`);
         }
 
         // Stage the new private key before the update is sent. A staging failure
         // sends no update and leaves the current key unchanged.
-        let stagedPrivPath: string;
         try {
           stagedPrivPath = stageAgentKeyFile(currentPrivPath, newSeed);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           console.error(`Error: could not stage the new private key next to ${currentPrivPath}: ${message}. No update was sent; the current key is unchanged.`);
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
 
-        // Update publicKey in Flair via operations API
-        console.log(`Updating public key in Flair via operations API...`);
-        const updateBody = {
-          operation: "update",
-          database: "flair",
-          table: "Agent",
-          records: [{ id, publicKey: newPubKeyB64url, updatedAt: new Date().toISOString() }],
-        };
-        let updateRes: Response;
-        try {
-          updateRes = await fetch(opsUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Basic ${auth}` },
-            body: JSON.stringify(updateBody),
-            signal: AbortSignal.timeout(10_000),
-          });
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          console.error(rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, `the update request failed (${message}).`));
-          process.exit(1);
+        // Update the stored key through the server's administrator command. Three
+        // cases are reported apart: the request was not sent, a proven refusal from
+        // the closed no-write table, and an uncertain outcome with its recheck. Each
+        // leaves the staged key, and the current key and its backup if there was one.
+        console.log(`Updating public key in Flair via the administrator command...`);
+        const rotation = await rotateAgentKey(creationTarget, id, expectedVersion, newPubKeyB64url);
+        if (rotation.kind === "not_sent") {
+          printCreationNotSent("key rotation", rotation.remedy);
+          console.error(rotationKeptKeyMessage(stagedPrivPath, currentPrivPath, backupPrivPath, "the request was not sent"));
+          process.exitCode = 1;
+          return;
         }
-        if (!updateRes.ok) {
-          const text = await updateRes.text().catch(() => "");
+        if (rotation.kind === "refused") {
           console.error(
-            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, `Flair refused the update (${updateRes.status}): ${text}`),
+            rotationKeptKeyMessage(stagedPrivPath, currentPrivPath, backupPrivPath,
+              `the server refused the rotation (HTTP ${rotation.status} ${rotation.code}); this request committed no Agent update`),
           );
-          process.exit(1);
+          process.exitCode = 1;
+          return;
+        }
+        if (rotation.kind === "unconfirmed") {
+          console.error(rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, `the rotation command's outcome is not confirmed (${rotation.observed}).`));
+          printCreationUnconfirmed("the key rotation", id, creationTarget, rotation.observed);
+          process.exitCode = 1;
+          return;
         }
         // A 2xx that changed no row is a failure: require the stored public key
         // to match the staged key before the rename.
         const readback = await readAgentPublicKeyAfterUpdate(opsPort, id, adminUser, adminPass);
         if (readback.ok === false) {
           console.error(
-            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, `the update was sent, but reading the Agent row back failed: ${readback.reason}.`),
+            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was sent, but reading the Agent row back failed: ${readback.reason}.`),
           );
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         if (readback.publicKey !== newPubKeyB64url) {
           console.error(
-            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, "the update was sent, but the Agent row's public key does not match the new key."),
+            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, "the update was sent, but the Agent row's public key does not match the new key."),
           );
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         console.log(`Public key updated in Flair ✓`);
 
         // Replace the current key by rename. A failed rename keeps the staged file.
         try {
           replaceAgentKeyFile(currentPrivPath, stagedPrivPath);
+          replaced = true;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           console.error(
-            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, `the update was verified, but replacing ${currentPrivPath} failed (${message}).`),
+            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was verified, but replacing ${currentPrivPath} failed (${message}).`),
           );
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
 
         try {
@@ -940,7 +1024,8 @@ export function register(program: Command): void {
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           console.error(rotationReplacedKeyMessage(currentPrivPath, `writing the public key to ${currentPubPath} failed (${message}).`, backupPrivPath));
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         console.log(`New private key written: ${currentPrivPath} ✓`);
 
@@ -955,11 +1040,13 @@ export function register(program: Command): void {
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           console.error(rotationReplacedKeyMessage(currentPrivPath, `the new key's auth verification failed (${message}).`, backupPrivPath));
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         if (!verifyRes.ok) {
           console.error(rotationReplacedKeyMessage(currentPrivPath, `the new key's auth verification failed (${verifyRes.status}).`, backupPrivPath));
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         console.log(`Ed25519 auth verified ✓`);
 
@@ -967,6 +1054,18 @@ export function register(program: Command): void {
         console.log(`   New public key: ${newPubKeyB64url}`);
         console.log(`   Private key:    ${currentPrivPath}`);
         if (backupPrivPath) console.log(`   Old key backup: ${backupPrivPath}`);
+      } catch (err) {
+        // A failure no step above reported: print it, set the exit code and
+        // return, so the queued stderr drains and `finally` releases the lock.
+        const detail = `key rotation for '${id}' failed: ${err instanceof Error ? err.message : String(err)}.`;
+        if (replaced) {
+          console.error(rotationReplacedKeyMessage(currentPrivPath, detail, backupPrivPath));
+        } else if (stagedPrivPath) {
+          console.error(rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, detail));
+        } else {
+          console.error(`Error: ${detail} No update was sent and the current key was not replaced.`);
+        }
+        process.exitCode = 1;
       } finally {
         rotationLock.release();
       }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import nacl from "tweetnacl";
 
 import { verifyAuditLog } from "../../src/cli.ts";
+import { InstanceGuardRefusal } from "../../src/lib/guarded-instance-fetch.ts";
 
 /**
  * flair#970 — audit-log positive control.
@@ -186,6 +187,15 @@ describe("verifyAuditLog (flair#970: audit-log positive control)", () => {
     const result = await verifyAuditLog(BASE_URL, AGENT_ID, keysDir, OPS_URL, ADMIN_USER, ADMIN_PASS);
     expect(result.state).toBe("degraded");
     if (result.state === "degraded") expect(result.cause).toBe("disabled");
+  });
+
+  it("passes a guard refusal of the administrator read on, instead of reporting 'skipped'", async () => {
+    const calls = mockServer({});
+    const refusal = new InstanceGuardRefusal("unproven_local_instance", OPS_URL, "the listener", "changed", "Re-run.");
+    const readFetch = (async () => { throw refusal; }) as unknown as typeof fetch;
+    const err = await verifyAuditLog(BASE_URL, AGENT_ID, keysDir, OPS_URL, ADMIN_USER, ADMIN_PASS, readFetch).then(() => null, (e: unknown) => e);
+    expect(err).toBe(refusal);
+    expect(calls.filter((c) => c.url.startsWith(OPS_URL))).toEqual([]);
   });
 
   it("returns 'skipped' when the ops API is unreachable (rendered UNVERIFIED, never a pass)", async () => {
