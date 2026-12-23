@@ -124,8 +124,9 @@ request, and a REMOTE target gets no `--admin-pass` fallback (the rule
 `flair principal unlink <principal> --idp-subject <login>` defaults to provider
 `github`; pass `--idp-provider <name>` for a different provider. Unlink reports
 success only after confirmed updates and no resolvable subject mapping on
-readback. With `FLAIR_MCP_JIT_PROVISION` on, a known tool call after an
-unmapped login may provision a new principal.
+readback. Unlink keeps the row, revoked, so a later call with that login is
+refused, also with `FLAIR_MCP_JIT_PROVISION` on; only after that Credential row
+is deleted does the next known tool call create a new principal.
 `flair principal links <principal>` lists a principal's current mappings, and
 both take the same `--instance` and `--admin-pass`.
 
@@ -179,11 +180,13 @@ credential's provider or subject, or change its status to anything other than
 `FLAIR_MCP_JIT_PROVISION` is off by default; `1`, `true`, `yes` or `on` turns
 it on. It changes the "no mapping" case: instead of refusing, Flair creates a
 principal for the login on its first call to a known tool and maps the login to
-it (if that write fails, the call is refused as in the "no mapping" case). The
-new principal is a non-admin agent with trust tier `unverified`, and its id has
-the form `agt_mcp_<login>_<8 hex digits>`, where characters other than letters
-and digits become `_` and the login part is cut to 24 characters. Its
-credential records the provider as `mcp-oauth`.
+it. The principal and its credential are written together or not at all, and a
+creation that cannot be confirmed is an `unavailable` answer the caller can
+retry. The new principal is a non-admin agent with trust tier `unverified`, and
+its id has the form `agt_mcp_<login>_<8 hex digits>`, where characters other
+than letters and digits become `_` and the login part is cut to 24 characters.
+Its credential records the provider as `mcp-oauth`, and its id is derived from
+the login.
 
 Flair adds no check of its own in this mode: a login the authorization server
 issued a token for gets a principal on its first call to a known tool. Flair's

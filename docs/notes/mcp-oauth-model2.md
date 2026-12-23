@@ -43,7 +43,9 @@ aud, scope }`. The handler maps `sub` → a flair `Agent` id:
    `lastUsedAt` is updated, best effort, after a tool has run; the update
    writes that field alone.
 2. If no mapping and `FLAIR_MCP_JIT_PROVISION` is on, JIT-provision a
-   non-admin `Agent` + `Credential(kind:"idp")` from the sub.
+   non-admin `Agent` + `Credential(kind:"idp")` from the sub; the two rows are
+   written together or not at all, the credential's id is derived from the sub,
+   and an unconfirmed creation answers -32000 with `data.retryable`.
 3. Otherwise **deny** — an unresolvable sub never runs as anonymous or admin.
 
 A failed credential lookup or principal read during identity resolution
