@@ -6,11 +6,12 @@
  *     "$(docker inspect -f '{{.State.StartedAt}}' <container>)"
  *
  * It passes when the container has the embedding model that its job fetched and
- * downloaded none itself: FLAIR_MODELS_DIR holds a model, every model file there has
- * its pinned sha256, and none there or in <ROOTPATH>/models is newer than the
- * container. A newer one is the container's own download, and then the lane depends
- * on how fast Hugging Face answers. The hash alone cannot tell: a download brings the
- * same bytes. It does not show that the model was loaded.
+ * downloaded none itself: FLAIR_MODELS_DIR holds a model, every model file directly in
+ * it has its pinned sha256, and none there or directly in <ROOTPATH>/models is newer
+ * than the container (by one clock, the host's). A newer one is the container's own
+ * download, and then the lane depends on how fast Hugging Face answers. The hash alone
+ * cannot tell: a download brings the same bytes. It does not show that the model was
+ * loaded.
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";

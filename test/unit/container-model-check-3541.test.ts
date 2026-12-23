@@ -94,7 +94,7 @@ describe("container-model-check (#3541)", () => {
   }, 30_000);
 
   test("both container lanes pass the directory the job fetched into and run the check without a condition", () => {
-    interface Step { name?: string; if?: unknown; "continue-on-error"?: unknown; run?: string }
+    interface Step { name?: string; if?: unknown; "continue-on-error"?: unknown; run?: string; env?: Record<string, string> }
     const steps = (file: string, job: string): Step[] =>
       (loadYaml(readFileSync(join(REPO, ".github/workflows", file), "utf8")) as { jobs: Record<string, { steps: Step[] }> }).jobs[job].steps;
     const check = "node /flair/scripts/ci/container-model-check.mjs";
@@ -110,6 +110,8 @@ describe("container-model-check (#3541)", () => {
       expect(at(checkedBy)).toBeGreaterThan(startAt);
       const step = all[at(checkedBy)];
       expect([step.if, step["continue-on-error"]]).toEqual([undefined, undefined]);
+      // e2e-cli.sh skips the check when it is not told the container's name.
+      if (checkedBy !== check) expect(all[startAt].run).toMatch(new RegExp(`--name ${step.env?.FLAIR_E2E_CONTAINER} \\\\\n`));
     }
     // The whole command: the start time comes from docker, and nothing after it hides the result.
     const started = (container: string): string => `"$(docker inspect -f '{{.State.StartedAt}}' ${container})"\n`;
