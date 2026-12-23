@@ -105,7 +105,8 @@ export const CONDITION = Object.freeze({
   CHECKS_FAILED: "checks-failed",
   CHECKS_PENDING: "checks-pending",
   // Not one of the ten numbered conditions either: the commit carries no check
-  // runs at all, or none of them belongs to the CI workflow's check suite. An
+  // runs at all, none of them belongs to the CI workflow's check suite, or a
+  // check in REQUIRED_SUCCESSES has no successful run (flair#3559). An
   // empty list is NOT "all checks green" — a commit CI never ran on must never
   // tag itself just because there is nothing to contradict it (round 2, item 3).
   CHECKS_MISSING: "checks-missing",
@@ -149,6 +150,12 @@ export const WRITE_VERDICT = Object.freeze({ TAGGED: "TAGGED", SKIP: "SKIP", REF
 
 export const VERSION_SHAPE = /^\d+\.\d+\.\d+$/;
 export const CONCLUSION_WHITELIST = Object.freeze(["success", "neutral", "skipped"]);
+
+/**
+ * Checks that need one successful run on <sha> (flair#3559). A run may skip the
+ * macOS job, and a skipped check is on the whitelist above.
+ */
+export const REQUIRED_SUCCESSES = Object.freeze(["Darwin-gated unit tests"]);
 export const DEFAULT_REVIEWERS = Object.freeze(["tps-kern", "tps-sherlock"]);
 export const DEFAULT_VERSION_FILE = "package.json";
 // The Python package whose release the auto-tag also marks (slice 3 of #1928).
@@ -1038,10 +1045,11 @@ export async function conditionReviews(api, { pr, reviewers }) {
 
 /**
  * Condition 9: every check run on <sha> completed on a whitelisted conclusion,
- * except allowlisted names. Polls every `pollMs` until `deadlineMs`, then REFUSE
- * `checks-pending`. This workflow's OWN check runs are excluded by check suite
- * id: without that exclusion the job waits on itself whenever the release merge
- * is still main's HEAD, which is the common case.
+ * except allowlisted names, and each of REQUIRED_SUCCESSES succeeded. Polls
+ * every `pollMs` until `deadlineMs`, then REFUSE `checks-pending`. This
+ * workflow's OWN check runs are excluded by check suite id: without that
+ * exclusion the job waits on itself whenever the release merge is still main's
+ * HEAD, which is the common case.
  */
 export async function conditionChecks(deps, { sha, selfCheckSuiteId, allowlist, deadlineMs, pollMs, ciCheckSuiteIds = null }) {
   const started = deps.now();
@@ -1110,6 +1118,10 @@ export async function conditionChecks(deps, { sha, selfCheckSuiteId, allowlist, 
   }
   if (blocking.length) {
     return { ok: false, condition: CONDITION.CHECKS_FAILED, summary: [`not on the conclusion whitelist: ${blocking.join(", ")}`] };
+  }
+  const absent = REQUIRED_SUCCESSES.filter((name) => !runs.some((r) => r?.name === name && r?.conclusion === "success"));
+  if (absent.length) {
+    return { ok: false, condition: CONDITION.CHECKS_MISSING, summary: [`no successful run on ${sha} of: ${absent.join(", ")}`] };
   }
   return { ok: true, tolerated, waitedMs: deps.now() - started };
 }

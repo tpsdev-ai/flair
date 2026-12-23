@@ -59,6 +59,7 @@ const SHA = "a".repeat(40); // the release commit
 const HEAD = "b".repeat(40); // the release PR's final head
 const PREVIOUS = "0.56.0";
 const VERSION = "0.57.0";
+const MAC = "Darwin-gated unit tests";
 const TMP: string[] = [];
 
 function scratchDir(): string {
@@ -95,7 +96,11 @@ function reviews(over: ReviewShape[] = []): ReviewShape[] {
 }
 
 function checks(over: CheckRunShape[] = []): CheckRunShape[] {
-  return [{ name: "Unit Tests", status: "completed", conclusion: "success", check_suite: { id: 1 } }, ...over];
+  return [
+    { name: "Unit Tests", status: "completed", conclusion: "success", check_suite: { id: 1 } },
+    { name: MAC, status: "completed", conclusion: "success", check_suite: { id: 1 } },
+    ...over,
+  ];
 }
 
 function fixtureApi(over: Partial<GitHubClient> = {}): GitHubClient {
@@ -1023,6 +1028,18 @@ describe("release auto-tag — condition 9", () => {
     const { deps } = harness({ api: { listCheckRuns: async () => checks() } });
     const result = await decide({ sha: SHA, deps, options: { ciCheckSuiteIds: [1] } });
     expect(result.verdict).toBe(VERDICT.TAG);
+  });
+
+  test("condition 9: the macOS job needs a successful run, also when it is skipped, missing or on the allowlist", async () => {
+    for (const conclusion of ["skipped", "neutral", "failure", null]) {
+      const h = harness({
+        allowlist: [MAC],
+        api: { listCheckRuns: async () => [checks()[0], ...(conclusion ? [{ name: MAC, status: "completed", conclusion, check_suite: { id: 1 } }] : [])] },
+      });
+      const result = await decide({ sha: SHA, deps: h.deps, options: { allowlist: h.allowlist } });
+      expect([conclusion, result.verdict, result.condition]).toEqual([conclusion, VERDICT.REFUSE, CONDITION.CHECKS_MISSING]);
+      expect((result.summary ?? []).join(" ")).toContain(MAC);
+    }
   });
 
   test("condition 9: an allowlisted failure is tolerated, listed, and does not refuse", async () => {
@@ -2660,6 +2677,27 @@ describe("release auto-tag — the CLI surface", () => {
     const text = readFileSync(out, "utf8");
     expect(text).toContain("verdict=REFUSE");
     expect(text).toContain(`condition=${CONDITION.VERSION_ORIGIN_NOT_FOUND}`);
+  });
+
+  test("the CLI's nightly path REFUSEs checks-missing when only the merge-queue run checked the commit", async () => {
+    // A merge-queue run of test.yml is a completed CI run on the commit. Here it skipped the macOS job (flair#3559).
+    const nightly = async (push: CheckRunShape[]) => {
+      const out = join(scratchDir(), "out.txt");
+      const { deps } = harness({
+        fileHistory: [SHA],
+        api: {
+          listCheckRuns: async () => [
+            { name: "Unit Tests", status: "completed", conclusion: "success", check_suite: { id: 1 } },
+            { name: MAC, status: "completed", conclusion: "skipped", check_suite: { id: 1 } },
+            ...push,
+          ],
+        },
+      });
+      await main(["decide", "--repo", REPO, "--nightly", "--output", out], { deps });
+      return readFileSync(out, "utf8").split("\n").slice(0, 2);
+    };
+    expect(await nightly([])).toEqual(["verdict=REFUSE", `condition=${CONDITION.CHECKS_MISSING}`]);
+    expect(await nightly([{ name: MAC, status: "completed", conclusion: "success", check_suite: { id: 2 } }])).toEqual(["verdict=TAG", "condition="]);
   });
 
   test("the CLI rejects a tag invocation without --version", async () => {

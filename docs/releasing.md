@@ -88,6 +88,7 @@ If an allowlisted advisory job fails that CI run, the immediate path is skipped 
 nightly recovery makes the tag instead. It runs at **04:23 UTC daily**, so expect up
 to **24 hours plus run time**. It uses completed CI runs regardless of their overall
 conclusion and tolerates only exact names in [the advisory allowlist](../.github/release-auto-tag-advisories.json).
+Both paths need one successful run of `Darwin-gated unit tests` on the commit.
 All other release conditions must pass, and it targets the version still declared
 on `main`, so a newer version supersedes a missed release.
 

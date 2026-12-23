@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import yaml from "js-yaml";
 import { canaryScriptClosure } from "../helpers/canary-script-closure";
+import { REQUIRED_SUCCESSES } from "../../scripts/release-auto-tag.mjs";
 
 interface Step {
   name?: string;
@@ -365,6 +366,14 @@ describe("release-auto-tag workflow — the coupling and the allowlist file", ()
   test("the allowlist seed is exactly the check main declares advisory", () => {
     const parsed = yaml.load(readFileSync(ADVISORY_PATH, "utf8")) as unknown as { allow: string[] };
     expect(parsed.allow).toEqual(["launchd adopt-then-upgrade (macOS, advisory)"]);
+  });
+
+  test("the check the tagger needs one success of is the name of exactly one job in test.yml, and is not on the allowlist (#3559)", () => {
+    const names = Object.values((yaml.load(ciRaw) as unknown as { jobs: Record<string, { name?: string }> }).jobs).map((j) => j.name);
+    const { allow } = yaml.load(readFileSync(ADVISORY_PATH, "utf8")) as unknown as { allow: string[] };
+    expect(REQUIRED_SUCCESSES).toEqual(["Darwin-gated unit tests"]);
+    expect(names.filter((n) => n === REQUIRED_SUCCESSES[0])).toHaveLength(1);
+    expect(allow).not.toContain(REQUIRED_SUCCESSES[0]);
   });
 });
 

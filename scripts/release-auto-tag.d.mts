@@ -35,6 +35,7 @@ export const VERDICT: { TAG: "TAG"; SKIP: "SKIP"; REFUSE: "REFUSE" };
 export const WRITE_VERDICT: { TAGGED: "TAGGED"; SKIP: "SKIP"; REFUSE: "REFUSE" };
 export const VERSION_SHAPE: RegExp;
 export const CONCLUSION_WHITELIST: readonly string[];
+export const REQUIRED_SUCCESSES: readonly string[];
 export const DEFAULT_REVIEWERS: readonly string[];
 export const DEFAULT_VERSION_FILE: string;
 export const ADK_PYPROJECT_PATH: string;
