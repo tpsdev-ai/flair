@@ -558,6 +558,8 @@ const CANNOT_RUN_ON_PUSH = ["first-publish-preflight", "launchd-lane-changes"];
 const NEW = ["queue-verdict", "push-caches"];
 
 const LEAF = "${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}";
+const DARWIN_LEAF =
+  "${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' && needs.launchd-lane-changes.outputs.mac_tests != 'queue' }}";
 const WITH_BUILD =
   "${{ !cancelled() && needs.build.result == 'success' && needs.queue-verdict.outputs.passed != 'true' }}";
 const GATE = "${{ always() && needs.queue-verdict.outputs.passed != 'true' }}";
@@ -565,7 +567,8 @@ const GATE = "${{ always() && needs.queue-verdict.outputs.passed != 'true' }}";
 const EXTRA_NEEDS: Record<string, string[]> = {
   "pack-smoke": ["build"],
   "dist-esm-guard": ["build"],
-  "test-unit-gate": ["test-unit", "test-darwin-gated", "custody-denial-root"],
+  "test-darwin-gated": ["launchd-lane-changes"],
+  "test-unit-gate": ["test-unit", "test-darwin-gated", "custody-denial-root", "launchd-lane-changes"],
   "test-integration-gate": ["test-integration", "test-mutations", "agent-write-serialization"],
   "pack-smoke-gate": ["pack-smoke"],
   "typecheck-gate": ["typecheck"],
@@ -605,9 +608,11 @@ describe("queue-gated jobs in test.yml", () => {
       const expected =
         id === "pack-smoke" || id === "dist-esm-guard"
           ? WITH_BUILD
-          : id.endsWith("-gate")
-            ? GATE
-            : LEAF;
+          : id === "test-darwin-gated"
+            ? DARWIN_LEAF
+            : id.endsWith("-gate")
+              ? GATE
+              : LEAF;
       expect([id, jobs[id].if]).toEqual([id, expected]);
       const needs = needsOf(jobs[id]);
       expect([id, needs.filter((entry) => entry === "queue-verdict").length]).toEqual([id, 1]);

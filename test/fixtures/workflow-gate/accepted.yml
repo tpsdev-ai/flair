@@ -35,9 +35,12 @@ jobs:
             echo "::error::One or more Unit Tests Node-version legs did not succeed"
             exit 1
           fi
-          if [ "${{ needs.test-darwin-gated.result }}" != "success" ]; then
-            echo "::error::Darwin-gated unit tests did not succeed (flair#1012)"
-            exit 1
+          if [ "${DARWIN_RESULT}" != "success" ]; then
+            if [ "${DARWIN_RESULT}" != "skipped" ] || [ "${EVENT_NAME}" != "pull_request" ] || [ "${FILTER_RESULT}" != "success" ] || [ "${FILTER_MAC_TESTS}" != "queue" ]; then
+              echo "::error::Darwin-gated unit tests did not succeed (flair#1012)"
+              exit 1
+            fi
+            echo "::notice::The Mac tests of this pull request run in the merge queue."
           fi
           if [ "${{ needs.custody-denial-root.result }}" != "success" ]; then
             echo "::error::Custody denial (root) did not succeed (flair#971)"

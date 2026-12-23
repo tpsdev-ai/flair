@@ -394,13 +394,25 @@ jobs:
   # require it green via this adapter, but if that ruleset is revisited,
   # add "Darwin-gated unit tests" so a future workflow rename cannot
   # bypass the real-launchd acceptance.
+  #
+  # A pull request whose Mac tests run in the merge queue skips
+  # `test-darwin-gated`, so this adapter accepts that one `skipped` result:
+  # only when the event is a pull request, `launchd-lane-changes` succeeded and
+  # its `mac_tests` output is exactly `queue`, and it then prints a notice.
+  # Every other result but `success` fails, as before. The values reach bash
+  # through `env:`, never interpolated into the script.
   test-unit-gate:
     name: Unit Tests
-    needs: [test-unit, test-darwin-gated, custody-denial-root, queue-verdict]
+    needs: [test-unit, test-darwin-gated, custody-denial-root, queue-verdict, launchd-lane-changes]
     runs-on: ubuntu-24.04
     if: ${{ always() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - name: Require all Node-version legs and the darwin-gated lane to pass
+        env:
+          DARWIN_RESULT: ${{ needs.test-darwin-gated.result }}
+          FILTER_RESULT: ${{ needs.launchd-lane-changes.result }}
+          FILTER_MAC_TESTS: ${{ needs.launchd-lane-changes.outputs.mac_tests }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           echo "test-unit matrix result: ${{ needs.test-unit.result }}"
           echo "test-darwin-gated result: ${{ needs.test-darwin-gated.result }}"
@@ -409,9 +421,12 @@ jobs:
             echo "::error::One or more Unit Tests Node-version legs did not succeed"
             exit 1
           fi
-          if [ "${{ needs.test-darwin-gated.result }}" != "success" ]; then
-            echo "::error::Darwin-gated unit tests did not succeed (flair#1012)"
-            exit 1
+          if [ "${DARWIN_RESULT}" != "success" ]; then
+            if [ "${DARWIN_RESULT}" != "skipped" ] || [ "${EVENT_NAME}" != "pull_request" ] || [ "${FILTER_RESULT}" != "success" ] || [ "${FILTER_MAC_TESTS}" != "queue" ]; then
+              echo "::error::Darwin-gated unit tests did not succeed (flair#1012)"
+              exit 1
+            fi
+            echo "::notice::The Mac tests of this pull request run in the merge queue."
           fi
           if [ "${{ needs.custody-denial-root.result }}" != "success" ]; then
             echo "::error::Custody denial (root) did not succeed (flair#971)"
@@ -507,12 +522,20 @@ jobs:
   # own fixture root, in its own step below. Needs Node (Harper NAPI
   # + the CLI's process.execPath in the regenerated plist) and dist/cli.js.
   # Timeout is headroom for two real Harper boots per repair shape.
+  #
+  # A pull request with no macOS-touching change leaves this job to the merge
+  # queue: `launchd-lane-changes` reads the diff and reports `queue`, and the
+  # condition below then skips this job there. The queue builds the real merge
+  # commit and admits it to main. A skipped or failed helper job leaves the
+  # output empty, so the job runs; `!cancelled()` keeps that true when a needed
+  # job was skipped. On merge_group, push and workflow_dispatch the helper is
+  # skipped and the Mac tests run.
   test-darwin-gated:
     name: Darwin-gated unit tests
     runs-on: macos-latest
     timeout-minutes: 110
-    needs: queue-verdict
-    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
+    needs: [queue-verdict, launchd-lane-changes]
+    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' && needs.launchd-lane-changes.outputs.mac_tests != 'queue' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -640,6 +663,13 @@ jobs:
   # triggers. It only runs for pull requests; pushes to main and
   # workflow_dispatch run the lane unconditionally, and merge-queue
   # (merge_group) runs skip it (see the lane's own comment).
+  #
+  # Its second output `mac_tests` answers whether this pull request builds the
+  # required Darwin-gated job at all: `scripts/ci/mac-tests-scope.mjs` answers
+  # `queue` when every changed file was read and none can reach macOS, and
+  # `here` otherwise (a release branch, a macOS path, a macOS word in a changed
+  # file, an empty diff, a failed read). On any other event this job is skipped
+  # and the output is empty, which keeps the Mac tests on that event.
   launchd-lane-changes:
     name: "launchd adopt-then-upgrade: changed-files gate"
     if: github.event_name == 'pull_request'
@@ -647,6 +677,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ steps.filter.outputs.run }}
+      mac_tests: ${{ steps.mac-tests.outputs.mac_tests }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -670,6 +701,12 @@ jobs:
             run=true
           fi
           echo "run=${run}" >> "$GITHUB_OUTPUT"
+      - id: mac-tests
+        name: Decide whether the Mac tests run here or in the merge queue
+        shell: bash
+        env:
+          MAC_TESTS_BASE: origin/${{ github.base_ref }}
+        run: node scripts/ci/mac-tests-scope.mjs
 
   launchd-adopt-upgrade-darwin:
     name: "launchd adopt-then-upgrade (macOS, advisory)"
