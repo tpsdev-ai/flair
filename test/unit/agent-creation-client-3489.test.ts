@@ -12,7 +12,7 @@ import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { observedAnswer, prepareAgentCreation, prepareAgentRotation, rotateAgentKey } from "../../src/lib/agent-creation.js";
 import { afterEach, beforeEach, describe, expect, test, spyOn } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { program } from "../../src/cli.js";
@@ -516,6 +516,7 @@ describe("flair agent rotate-key over the administrator command", () => {
         expect(result.code, result.stderr).toBe(1);
         expect(result.stderr).toContain("Upgrade the instance to a server that has it");
         expect(result.stderr).toContain("preparation for key rotation");
+        expect(result.stderr).toContain("No key was generated, backed up or updated.");
         expect(result.stdout).not.toContain("Generating new keypair");
         expect(readdirSync(keysDir).sort()).toEqual(before);
         expect(readFileSync(join(keysDir, `${ID}.key`)).equals(Buffer.alloc(32, 7))).toBe(true);
@@ -543,7 +544,7 @@ describe("flair agent rotate-key over the administrator command", () => {
     const staged = stagedFiles();
     expect(staged, "exactly one staged key").toHaveLength(1);
     for (const path of [staged[0], currentPath(), saved[0]]) expect(result.stderr).toContain(path);
-    const compare = `flair agent show ${ID}. If it is ${stagedPublicKey(staged[0])}, move the new private key into place: mv -- `;
+    const compare = `FLAIR_URL=http://127.0.0.1:${HTTP_PORT}/ flair agent show -- ${ID}. If it is ${stagedPublicKey(staged[0])}, move the new private key into place: mv -- `;
     const discard = "Flair did not take the new public key, so delete the staged file: rm -- ";
     expect(result.stderr).toContain(mayHold ? compare : discard);
     expect(result.stderr).not.toContain(mayHold ? "did not take" : "mv -- ");
@@ -706,6 +707,21 @@ describe("flair agent rotate-key over the administrator command", () => {
     expect(result.stderr).toContain("No key was generated, backed up or updated.");
     expect(sent).toEqual([]);
     expect(readdirSync(keysDir).sort()).toEqual(before);
+  });
+
+  test("an empty --keys-dir fails before a request and leaves the current directory alone", async () => {
+    const { sent } = server({ prepare: prepared });
+    const savedCwd = process.cwd();
+    chmodSync(home, 0o755);
+    process.chdir(home);
+    try {
+      await expect(runRotate(undefined, "")).rejects.toThrow("ENOENT");
+    } finally {
+      process.chdir(savedCwd);
+    }
+    expect(sent).toEqual([]);
+    expect(statSync(home).mode & 0o777).toBe(0o755);
+    expect(readdirSync(home)).toEqual(["keys"]);
   });
 
   test("a relative --keys-dir is printed as an absolute path", async () => {

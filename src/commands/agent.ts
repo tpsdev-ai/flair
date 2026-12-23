@@ -407,6 +407,7 @@ function rotationKeptFiles(currentPath: string, stagedPath: string, backupPath: 
  *  outcome (a lost answer included), a failed read-back or a failed rename. */
 function rotationStagedKeyMessage(
   id: string,
+  httpPort: number,
   publicKey: string,
   stagedPath: string,
   currentPath: string,
@@ -416,7 +417,7 @@ function rotationStagedKeyMessage(
   return (
     `Error: ${detail} Flair may now hold the new public key for '${id}'. ` +
     `${rotationKeptFiles(currentPath, stagedPath, backupPath)} ` +
-    `Read the stored public key from the same server: flair agent show ${id}. ` +
+    `Read the stored public key from the server this rotation used: FLAIR_URL=http://127.0.0.1:${httpPort}/ flair agent show -- ${id}. ` +
     `If it is ${publicKey}, move the new private key into place: mv -- ${quotePosixPath(stagedPath)} ${quotePosixPath(currentPath)}, then chmod -- 600 ${quotePosixPath(currentPath)}. ` +
     `If it is another key, delete the staged file: rm -- ${quotePosixPath(stagedPath)}.`
   );
@@ -810,7 +811,8 @@ export function register(program: Command): void {
       const writtenKeysDir: string = opts.keysDir ?? defaultKeysDir();
       // Absolute, so that a printed command works from any directory. A `..` stays as
       // written: resolving it here would change which directories are created and checked.
-      const keysDir = isAbsolute(writtenKeysDir) ? writtenKeysDir : `${process.cwd()}${sep}${writtenKeysDir}`;
+      // An empty value (an unset shell variable) stays empty, so it fails before a request.
+      const keysDir = writtenKeysDir === "" || isAbsolute(writtenKeysDir) ? writtenKeysDir : `${process.cwd()}${sep}${writtenKeysDir}`;
 
       if (!adminPass) {
         console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for key rotation");
@@ -904,6 +906,7 @@ export function register(program: Command): void {
         }
         if (prepared.kind === "upgrade_required") {
           printServerUpgradeRequired(creationTarget.httpUrl, "preparation for key rotation", "rotate the key there");
+          console.error("No key was generated, backed up or updated.");
           process.exitCode = 1;
           return;
         }
@@ -992,7 +995,7 @@ export function register(program: Command): void {
           return;
         }
         if (rotation.kind === "unconfirmed") {
-          console.error(rotationStagedKeyMessage(id, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, `the rotation command's outcome is not confirmed (${rotation.observed}).`));
+          console.error(rotationStagedKeyMessage(id, pair.httpPort, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, `the rotation command's outcome is not confirmed (${rotation.observed}).`));
           printCreationUnconfirmed("the key rotation", id, creationTarget, rotation.observed);
           process.exitCode = 1;
           return;
@@ -1002,14 +1005,14 @@ export function register(program: Command): void {
         const readback = await readAgentPublicKeyAfterUpdate(opsPort, id, adminUser, adminPass);
         if (readback.ok === false) {
           console.error(
-            rotationStagedKeyMessage(id, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was sent, but reading the Agent row back failed: ${readback.reason}.`),
+            rotationStagedKeyMessage(id, pair.httpPort, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was sent, but reading the Agent row back failed: ${readback.reason}.`),
           );
           process.exitCode = 1;
           return;
         }
         if (readback.publicKey !== newPubKeyB64url) {
           console.error(
-            rotationStagedKeyMessage(id, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, "the update was sent, but the Agent row's public key does not match the new key."),
+            rotationStagedKeyMessage(id, pair.httpPort, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, "the update was sent, but the Agent row's public key does not match the new key."),
           );
           process.exitCode = 1;
           return;
@@ -1023,7 +1026,7 @@ export function register(program: Command): void {
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           console.error(
-            rotationStagedKeyMessage(id, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was verified, but replacing ${currentPrivPath} failed (${message}).`),
+            rotationStagedKeyMessage(id, pair.httpPort, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was verified, but replacing ${currentPrivPath} failed (${message}).`),
           );
           process.exitCode = 1;
           return;
@@ -1071,7 +1074,7 @@ export function register(program: Command): void {
         if (replaced) {
           console.error(rotationReplacedKeyMessage(currentPrivPath, detail, backupPrivPath));
         } else if (stagedPrivPath) {
-          console.error(rotationStagedKeyMessage(id, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, detail));
+          console.error(rotationStagedKeyMessage(id, pair.httpPort, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, detail));
         } else {
           console.error(`Error: ${detail} No update was sent and the current key was not replaced.`);
         }
