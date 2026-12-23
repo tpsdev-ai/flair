@@ -1535,6 +1535,18 @@ describe("revokeMcpClient — the 2c-i removal table", () => {
     expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
   });
 
+  test("an entry whose key file is gone compares the key it recorded", async () => {
+    const entry = await granted("recorded-key", mockOpsFetch().fetchImpl);
+    const recorded = readFileSync(entry.pubKeyFile).toString("base64url");
+    unlinkSync(entry.pubKeyFile);
+
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch();
+    const result = await revokeMcpClient(params("recorded-key"), { fetchImpl: revokeFetch });
+
+    expect(result.keyCompared).toBe(true);
+    expect(calls[1]).toEqual({ op: "remove", id: "recorded-key", expectedVersion: "7", expectedPublicKey: recorded });
+  });
+
   test("an entry without a recorded key whose file is gone still revokes and says the key could not be compared", async () => {
     const entry = await granted("no-key-source", mockOpsFetch().fetchImpl);
     const manifest = readMcpClientManifest(manifestPath).map((e) => {
