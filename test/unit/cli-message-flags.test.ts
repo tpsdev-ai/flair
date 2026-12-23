@@ -755,15 +755,13 @@ describe("flair#2116 — flags named in src/ literals are declared by the comman
     }
   }, 30_000);
 
-  // flair#2124: capture the same next-steps printer the deploy action calls.
-  // Execute its example through a POSIX shell and the real commander entry point
-  // with an owner-only password file. The URL's path includes shell
-  // metacharacters and an embedded quote (the printer shows a target as
-  // scheme, host, port and path, so a query would not be printed); reaching the
-  // Agent read path proves --target stayed one value through shell parsing and
-  // passed the remote credential guard.
-  test("flair#2124: the emitted deploy example reaches the Agent read path", async () => {
-    const target = "http://127.0.0.1:2/path/O'Brien&mode=deploy";
+  // Exercise the printer through a POSIX shell: the quote and metacharacters
+  // must stay in one target argument even when its path is refused.
+  test.each([
+    ["reaches the Agent read path", ""],
+    ["refuses a path prefix", "/path/O'Brien&mode=deploy"],
+  ])("flair#2124: the emitted deploy example %s", async (_outcome, path) => {
+    const target = "http://127.0.0.1:2" + path;
     const output: string[] = [];
     const log = spyOn(console, "log").mockImplementation((line: unknown) => { output.push(String(line)); });
     try {
@@ -773,7 +771,7 @@ describe("flair#2116 — flags named in src/ literals are declared by the comman
     }
     const line = output.find((l) => l.trim().startsWith("flair agent add "));
     expect(line).toBeTruthy();
-    expect(line).toContain(`--target 'http://127.0.0.1:2/path/O'\\''Brien&mode=deploy'`);
+    if (path) expect(line).toContain(`--target 'http://127.0.0.1:2/path/O'\\''Brien&mode=deploy'`);
     const accepted = registry.get("agent add");
     expect(accepted).toBeTruthy();
     for (const flag of line!.match(FLAG_TOKEN) ?? []) expect(accepted!.has(flag)).toBe(true);
@@ -799,7 +797,7 @@ describe("flair#2116 — flags named in src/ literals are declared by the comman
       });
       const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited]);
       expect(exitCode).not.toBe(0);
-      expect(stderr).toContain("could not read Agent 'my-agent'");
+      expect(stderr).toContain(path ? "without a path prefix" : "could not read Agent 'my-agent'");
       expect(stderr).not.toContain("is required for agent add");
       expect(stderr).not.toContain("command not found");
       expect(stderr).not.toContain(secret);
@@ -842,7 +840,7 @@ describe("flair#2116 — flags named in src/ literals are declared by the comman
       to: "Environment, then re-run with --confirm-secrets-applied-now.",
       // flair#2283: `flair doctor` and `flair deploy` now import this module for
       // the shared discovery discriminator, widening the fallback reach.
-      expected: "--confirm-secrets-applied-now → 36 commands in reach",
+      expected: "--confirm-secrets-applied-now → 37 commands in reach",
     },
   ];
   for (const row of mutationRows) {

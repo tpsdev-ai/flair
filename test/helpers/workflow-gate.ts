@@ -49,6 +49,11 @@ const RESULT_CHECKED_JOBS = new Set(
   [...ADAPTER_RUN.matchAll(/if \[ "\$\{\{ needs\.([\w-]+)\.result \}\}" != "success" \]; then/g)].map((match) => match[1]),
 );
 const normalise = (text: string) => text.trim().replace(/\s+/g, " ");
+// The queue verdict is absent on every pull request, so the comparison with
+// 'true' never skips a job there: it is not a path filter.
+const QUEUE_GATE_LEAF = "!cancelled() && needs.queue-verdict.outputs.passed != 'true'";
+const QUEUE_GATE_ADAPTER = "always() && needs.queue-verdict.outputs.passed != 'true'";
+const normaliseCondition = (value: unknown) => normalise(String(value).replace(/^\s*\$\{\{(.*)\}\}\s*$/s, "$1"));
 /** The script's commands, one per non-blank line, with surrounding whitespace trimmed. */
 const scriptLines = (text: string) => text.split("\n").map((line) => line.trim()).filter((line) => line !== "");
 /**
@@ -150,7 +155,11 @@ export function checkCoverageGate(docs: WorkflowDoc[], gate: Gate): void {
     if (typeof step.run !== "string" || step.run.trim().replace(/\s+/g, " ") !== gate.command) {
       throw new Error(`"${gate.step}" must run exactly "${gate.command}"`);
     }
-    if ("if" in job) throw new Error(`the job "${id}" holding "${gate.step}" has if; it must be absent`);
+    if ("if" in job && normaliseCondition(job.if) !== QUEUE_GATE_LEAF) {
+      throw new Error(
+        `the job "${id}" holding "${gate.step}" has if; it must be absent, or exactly ${QUEUE_GATE_LEAF}, the queue verdict's one allowed condition`,
+      );
+    }
     if ("continue-on-error" in job) throw new Error(`the job "${id}" holding "${gate.step}" has continue-on-error; it must be absent`);
     if ("shell" in job) throw new Error(`the job "${id}" holding "${gate.step}" has shell; it must run under the default shell`);
     if (job.defaults?.run?.shell !== undefined) throw new Error(`the job "${id}" holding "${gate.step}" sets defaults.run.shell; it must run under the default shell`);
@@ -164,7 +173,8 @@ export function checkCoverageGate(docs: WorkflowDoc[], gate: Gate): void {
       if ("shell" in job) throw new Error(`${label} has shell; it must run under the default shell`);
       if (job.defaults?.run?.shell !== undefined) throw new Error(`${label} sets defaults.run.shell; it must run under the default shell`);
       if (doc.defaults?.run?.shell !== undefined) throw new Error(`the workflow sets defaults.run.shell; ${label} must run under the default shell`);
-      if (!("if" in job) || normalise(String(job.if).replace(/^\s*\$\{\{(.*)\}\}\s*$/s, "$1")) !== "always()") {
+      const adapterIf = "if" in job ? normaliseCondition(job.if) : "";
+      if (adapterIf !== "always()" && adapterIf !== QUEUE_GATE_ADAPTER) {
         throw new Error(`${label} must have if: always()`);
       }
       const steps = job.steps ?? [];
@@ -208,7 +218,7 @@ export function respacedGate(dir: string, gate: Gate): WorkflowDoc[] {
 }
 
 /** Every negative case for `gate`, each with the error the checker has to throw. */
-export function gateCases(dir: string, gate: Gate): GateCase[] {
+export function gateCases(dir: string, gate: Gate, flag = "--verify"): GateCase[] {
   const mutate = (edit: (doc: WorkflowDoc, job: WorkflowJob, step: WorkflowStep) => void) => () => mutateWorkflow(dir, gate, edit);
   const adapt = (edit: (job: WorkflowJob, step: WorkflowStep) => void) => () => mutateAdapter(dir, edit);
   const runError = `"${gate.step}" must run exactly "${gate.command}"`;
@@ -253,7 +263,7 @@ export function gateCases(dir: string, gate: Gate): GateCase[] {
       step.run = joined;
     }), `${adapter} must run the canonical adapter script`],
     ["rename the step", mutate((_doc, _job, step) => { step.name = "Verify coverage"; }), `no step is named "${gate.step}"`],
-    ["drop --verify", mutate((_doc, _job, step) => { step.run = gate.command.replace(" --verify", ""); }), runError],
+    [`drop ${flag}`, mutate((_doc, _job, step) => { step.run = gate.command.replace(` ${flag}`, ""); }), runError],
     ["drop the last argument", mutate((_doc, _job, step) => { step.run = gate.command.split(" ").slice(0, -1).join(" "); }), runError],
     ...[
       ["echo", `echo ${gate.command}`],

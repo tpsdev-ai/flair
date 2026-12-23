@@ -1,0 +1,876 @@
+/**
+ * agent-admin-mutation-settlement-3489.test.ts — flair#3489 slice 2a: the
+ * handler's own settlement path, driven through `AgentAdminMutation.post` with
+ * a mocked `harper` and an in-memory Agent table.
+ *
+ * The fake table invokes a staged write's `commit` while staging it; both
+ * Harper table versions inspected defer that commit until the transaction
+ * commits. The fake also ignores the read context it is handed. A case whose
+ * staged evidence is malformed aborts after the staged write is handed to the
+ * journal, before settlement. Each case
+ * substitutes the host transaction that `withOwnedTransaction` reaches through
+ * `globalThis.transaction`, so the real journal, the real lock and the real
+ * handler run. Most lock-acquiring cases assert the fence recorded inside
+ * `store.unlock()` against the released key's id; the recheck cases read
+ * `agentWriteOutcomeUnknown()` after `post()`, and the snapshot and pre-lock
+ * validation cases do not assert the fence. `recheck` runs under the lock but
+ * not in an owned transaction.
+ */
+import { afterEach, describe, expect, mock, test } from "bun:test";
+
+type Write = {
+  store: unknown;
+  key: unknown;
+  entry?: { value: any };
+  commit: (version: number, entry?: any) => void;
+  stagedEntry?: { value: any };
+  skipped?: boolean;
+  superseded?: boolean;
+  apply?: () => void;
+};
+
+const rows = new Map<string, any>();
+/** Per-case shape of the operation the fake table stages. */
+let staged: { key?: unknown; duplicate?: boolean; swapped?: boolean; skipped?: boolean; superseded?: boolean } = {};
+/** Per-case read faults: the 1-based call numbers, per id, that throw. */
+let getFaults = new Map<string, number[]>();
+const getCalls = new Map<string, number>();
+let updateThrows = false;
+let readThrows = false;
+let adminReadHook: (() => Promise<void>) | null = null;
+/** Per-case replacement for the row `recheck` reads. */
+let recheckRow: (() => any) | null = null;
+let fenceAtUnlock: boolean | null = null;
+/** Per-case release failure: the commit applied, then the lock helper threw. */
+let unlockThrows = false;
+let idReleaseFault = false;
+const events: string[] = [];
+let fenceProbe: (id: string) => boolean = () => false;
+let lockAttempts = 0;
+let gateFault: "acquire" | "reset" | "release" | null = null;
+
+const store = {
+  tryLock: (key: unknown) => {
+    if (gateFault === "acquire" && Array.isArray(key) && key.length === 1) throw new Error("gate");
+    if (Array.isArray(key)) events.push("lock " + key.join("/"));
+    lockAttempts += 1;
+    return true;
+  },
+  resetReadTxn() {
+    if (gateFault === "reset" && lockAttempts === 1) throw new Error("reset");
+  },
+  unlock: (key: unknown) => {
+    if (Array.isArray(key) && key.length === 1 && gateFault === "release") throw new CommittedRowChanged();
+    if (unlockThrows) throw new Error("the lock could not be released");
+    const id = Array.isArray(key) ? key[1] : undefined;
+    if (Array.isArray(key)) events.push("unlock " + key.join("/"));
+    if (id !== undefined) {
+      fenceAtUnlock = fenceProbe(String(id));
+      if (idReleaseFault) throw new CommittedRowChanged();
+    }
+  },
+};
+const replacementStore = { tryLock: () => true, unlock: () => {} };
+let tableStore: unknown = store;
+
+function resetRows(): void {
+  rows.clear();
+  rows.set("admin-user", { id: "admin-user", role: "admin", status: "active" });
+  rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", updatedAt: "2000-01-01T00:00:00.000Z" });
+  rows.set("7", { id: "7", kind: "agent", status: "active", updatedAt: "2000-01-01T00:00:00.000Z" });
+}
+
+mock.module("harper", () => {
+  class Resource {
+    getContext(): any {
+      return {};
+    }
+  }
+  const table: any = {
+    get primaryStore() {
+      return tableStore;
+    },
+    async get(id: string) {
+      const text = String(id);
+      if (readThrows) throw new Error("the Agent table could not be read");
+      const call = (getCalls.get(text) ?? 0) + 1;
+      getCalls.set(text, call);
+      if (text !== "admin-user") events.push("read " + text);
+      if (getFaults.get(text)?.includes(call)) throw new Error("the Agent row could not be read");
+      if (text === "agent-a" && recheckRow) return recheckRow();
+      if (text === "admin-user" && adminReadHook) {
+        const hook = adminReadHook;
+        adminReadHook = null;
+        await hook();
+      }
+      return rows.get(text);
+    },
+    async *search() {
+      for (const row of rows.values()) yield row;
+    },
+    async create(fields: Record<string, unknown>, ctx: any) {
+      const operation: Write = {
+        store,
+        key: fields.id,
+        commit() {
+          if (stageApplied) operation.stagedEntry = { value: { ...fields } };
+        },
+        apply() {
+          rows.set(String(fields.id), { ...fields });
+        },
+      };
+      if (typeof ctx?.transaction?.addWrite !== "function") throw new Error("no transaction on the context");
+      ctx.transaction.addWrite(operation);
+      // A create has no prior row: the journal records `before` as absent.
+      operation.commit(1, undefined);
+    },
+    async update(id: string, fields: Record<string, unknown>, ctx: any) {
+      if (updateThrows) throw new Error("the Agent table refused the update");
+      const operation: Write = {
+        store: staged.swapped ? replacementStore : store,
+        key: staged.key ?? id,
+        skipped: staged.skipped,
+        superseded: staged.superseded,
+        entry: { value: { ...rows.get(String(id)) } },
+        commit() {
+          if (stageApplied) operation.stagedEntry = { value: { ...rows.get(String(id)), ...fields } };
+        },
+        apply() {
+          rows.set(String(id), { ...rows.get(String(id)), ...fields });
+        },
+      };
+      if (staged.swapped) tableStore = replacementStore;
+      if (typeof ctx?.transaction?.addWrite !== "function") throw new Error("no transaction on the context");
+      ctx.transaction.addWrite(operation);
+      if (staged.duplicate) ctx.transaction.addWrite({ ...operation, key: staged.key ?? id });
+      operation.commit(1, operation.entry);
+    },
+  };
+  const databases: any = { flair: { Agent: table } };
+  return { Resource, databases, default: { Resource, databases } };
+});
+
+const { AgentAdminMutation } = await import("../../resources/AgentAdminMutation.ts");
+const { agentWriteOutcomeUnknown, markAgentWriteOutcomeUnknown, resetAgentWriteOutcomeUnknownForTest } = await import(
+  "../../resources/agent-write-lock.ts",
+);
+const { currentWriteJournal } = await import("../../resources/write-journal-context.js");
+const { CommittedRowChanged } = await import("../../resources/write-back.ts");
+const { isKnownNoWrite } = await import("../../src/lib/agent-admin-mutation.ts");
+fenceProbe = agentWriteOutcomeUnknown;
+
+type Settlement = "commit" | "reject-after-apply";
+let stageApplied = true;
+
+/**
+ * The host transaction. `afterCommit` runs once every staged write applied, so
+ * a case can reject settlement, throw a typed error, or alter the journal's
+ * evidence after the write landed.
+ */
+function installTransaction(
+  mode: Settlement,
+  afterCommit?: (writes: Write[]) => void,
+  applied = true,
+  rejection: () => unknown = () => new Error("settlement rejected after the commit applied"),
+): void {
+  stageApplied = applied;
+  (globalThis as any).transaction = async (ctx: any, cb: (txn: any) => Promise<any>) => {
+    const writes: Write[] = [];
+    const txn: any = {
+      open: 1,
+      saveCommits: false,
+      writes,
+      addWrite(write: Write) {
+        events.push("stage");
+        writes.push(write);
+        return true;
+      },
+      async commit() {
+        for (const write of writes) write.apply?.();
+        afterCommit?.(writes);
+        if (mode === "reject-after-apply") throw rejection();
+      },
+    };
+    const shared = ctx ?? {};
+    shared.transaction = txn;
+    try {
+      const out = await cb(txn);
+      await txn.commit();
+      return out;
+    } finally {
+      txn.open = 0;
+    }
+  };
+}
+
+/** The handler as Harper calls it, with an administrator credential on the context. */
+async function post(body: any): Promise<{ status: number; body: any }> {
+  const headers = new Map([["authorization", "Basic YWRtaW46c2VjcmV0"]]);
+  const resource: any = new AgentAdminMutation();
+  resource.getContext = () => ({
+    request: { headers: { get: (name: string) => headers.get(name.toLowerCase()) ?? "" } },
+    user: { username: "admin-user", role: { permission: { super_user: true } } },
+  });
+  const res: Response = await resource.post(body);
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null };
+}
+
+const REMEDY =
+  'inspect the principal\'s state, then send an authenticated POST /AgentAdminMutation {"op":"recheck","id":"<id>"} to the worker that answered';
+
+let savedTransaction: any = (globalThis as any).transaction;
+resetRows();
+
+afterEach(() => {
+  (globalThis as any).transaction = savedTransaction;
+  stageApplied = true;
+  staged = {};
+  getFaults = new Map();
+  getCalls.clear();
+  updateThrows = false;
+  readThrows = false;
+  adminReadHook = null;
+  recheckRow = null;
+  fenceAtUnlock = null;
+  unlockThrows = false;
+  idReleaseFault = false;
+  events.length = 0;
+  tableStore = store;
+  gateFault = null;
+  resetAgentWriteOutcomeUnknownForTest("agent-new");
+  lockAttempts = 0;
+  resetRows();
+  resetAgentWriteOutcomeUnknownForTest("agent-a");
+  resetAgentWriteOutcomeUnknownForTest("7");
+});
+
+async function expectFencedUnknown(response: { status: number; body: any }): Promise<void> {
+  expect(response.status).toBe(503);
+  expect(response.body.error).toBe("write_outcome_unknown");
+  expect(response.body.remedy).toBe(REMEDY);
+  expect(fenceAtUnlock, "the fence is set before the hold is released").toBe(true);
+}
+
+/** A fenced id refuses promotion until a recheck clears it, and then permits it. */
+async function expectRefusalThenRecheck(id: string): Promise<void> {
+  const refused = await post({ op: "promote", id, defaultTrustTier: "endorsed" });
+  expect(refused.status).toBe(503);
+  expect(refused.body.error).toBe("write_outcome_unknown");
+  expect(refused.body.remedy).toBe(REMEDY);
+  expect(rows.get(id)?.defaultTrustTier).toBeUndefined();
+  installTransaction("commit");
+  const cleared = await post({ op: "recheck", id });
+  expect(cleared.status).toBe(200);
+  expect(cleared.body.fence_cleared).toBe(true);
+  const promoted = await post({ op: "promote", id, defaultTrustTier: "endorsed" });
+  expect(promoted.status).toBe(200);
+  expect(promoted.body.stored.defaultTrustTier).toBe("endorsed");
+}
+
+describe("the handler's settlement path (B1)", () => {
+  test("a settlement rejection after the commit applied fences before unlock and recheck recovers", async () => {
+    installTransaction("reject-after-apply");
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status, "the write applied and was not undone").toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a release failure after the committed status write answers 503 agent_write_unavailable with the row written", async () => {
+    installTransaction("commit");
+    unlockThrows = true;
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("agent_write_unavailable");
+    expect(rows.get("agent-a")?.status, "the deactivation is committed").toBe("deactivated");
+    expect(fenceAtUnlock, "the release never observed the fence").toBeNull();
+    // The CLI's classifier must not call this a proven no-write: the row changed.
+    expect(isKnownNoWrite("status", 503, "agent_write_unavailable")).toBe(false);
+    expect(isKnownNoWrite("recheck", 503, "agent_write_unavailable")).toBe(false);
+  });
+
+  test("a settlement rejection with no observed application still fences", async () => {
+    installTransaction(
+      "reject-after-apply",
+      () => {
+        const journal = currentWriteJournal();
+        if (!journal) throw new Error("no journal under the handler");
+        journal.entries.length = 0;
+      },
+      false,
+    );
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a settlement rejection with an intact unapplied entry still fences", async () => {
+    installTransaction("reject-after-apply", undefined, false);
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status, "the write applied and was not undone").toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("fulfilled settlement with an intact unapplied entry fences", async () => {
+    installTransaction("commit", undefined, false);
+    const response = await post({
+      op: "status", id: "agent-a", status: "deactivated",
+    });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a fulfilled transaction whose lost entry fails the coverage check fences", async () => {
+    installTransaction("commit", () => {
+      const journal = currentWriteJournal();
+      if (!journal || journal.entries.length === 0) throw new Error("the journal did not hold this attempt's entry");
+      journal.entries.length = 0;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status, "the write applied and was not undone").toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a settlement rejection that lost the sole journal entry fences", async () => {
+    installTransaction("reject-after-apply", () => {
+      const journal = currentWriteJournal();
+      if (!journal) throw new Error("no journal under the handler");
+      journal.entries.length = 0;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a late typed change error after the commit applied fences instead of refusing 409", async () => {
+    installTransaction("reject-after-apply", undefined, true, () => new CommittedRowChanged());
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(response.body.error, "a typed error is not proof the write did not land").not.toBe("stored_row_changed");
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a verification exception after settlement keeps the fence", async () => {
+    installTransaction("commit", () => {
+      readThrows = true;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    readThrows = false;
+    await expectRefusalThenRecheck("agent-a");
+  });
+
+  test("a callback that throws before its staged write leaves the fence clear", async () => {
+    installTransaction("commit");
+    updateThrows = true;
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("agent_write_unavailable");
+    expect(fenceAtUnlock, "a proven abort fences nothing").toBe(false);
+    expect(rows.get("agent-a")?.status).toBe("active");
+    const cleared = await post({ op: "recheck", id: "agent-a" });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.fence_cleared).toBe(false);
+    updateThrows = false;
+    const promoted = await post({ op: "promote", id: "agent-a", defaultTrustTier: "endorsed" });
+    expect(promoted.status).toBe(200);
+  });
+});
+
+describe("the handler's journal evidence (B2)", () => {
+  test("a numeric journal key is not the string id, and the command aborts before settlement", async () => {
+    installTransaction("commit");
+    staged = { key: 7 };
+    const response = await post({ op: "status", id: "7", status: "deactivated" });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("agent_write_unavailable");
+    expect(fenceAtUnlock, "an abort leaves no fence").toBe(false);
+    expect(rows.get("7")?.status, "the aborted write did not apply").toBe("active");
+  });
+
+  test("a different key and a duplicate entry abort before settlement", async () => {
+    installTransaction("commit");
+    staged = { key: "agent-b" };
+    const differentKey = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(differentKey.status).toBe(503);
+    expect(differentKey.body.error).toBe("agent_write_unavailable");
+    expect(fenceAtUnlock).toBe(false);
+    staged = { duplicate: true };
+    const duplicate = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(duplicate.status).toBe(503);
+    expect(duplicate.body.error).toBe("agent_write_unavailable");
+    expect(fenceAtUnlock).toBe(false);
+    expect(rows.get("agent-a")?.status).toBe("active");
+  });
+
+  test("a store replaced while staging aborts before settlement", async () => {
+    installTransaction("commit");
+    staged = { swapped: true };
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("agent_write_unavailable");
+    expect(fenceAtUnlock).toBe(false);
+    expect(rows.get("agent-a")?.status).toBe("active");
+  });
+
+  test("a store replaced after the write applied fences at settlement", async () => {
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.store = replacementStore;
+      tableStore = replacementStore;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    tableStore = store;
+  });
+
+  test("the table's store replaced after settlement fences while the entry's store is unchanged", async () => {
+    installTransaction("commit", () => {
+      tableStore = replacementStore;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    tableStore = store;
+  });
+
+  test("an operation substituted after the journal's coverage check, retaining its entry, key and store, fences", async () => {
+    const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "flair-3489-substitute-"));
+    const point = "agent-admin-mutation-settled";
+    process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
+    process.env.FLAIR_TEST_PAUSE_DIR = dir;
+    let captured: any = null;
+    try {
+      installTransaction("commit", () => {
+        captured = currentWriteJournal();
+        if (!captured || captured.entries.length !== 1) throw new Error("the journal did not hold this attempt's entry");
+      });
+      writeFileSync(join(dir, `arm.${point}`), "");
+      const pending = post({ op: "status", id: "agent-a", status: "deactivated" });
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(join(dir, `paused.${point}`)) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(existsSync(join(dir, `paused.${point}`)), "the command never paused after settlement").toBe(true);
+      const entry = captured.entries[0];
+      entry.operation = { store, key: "agent-a", entry: entry.operation.entry };
+      writeFileSync(join(dir, `go.${point}`), "");
+      const response = await pending;
+      await expectFencedUnknown(response);
+      expect(rows.get("agent-a")?.status).toBe("deactivated");
+    } finally {
+      delete process.env.FLAIR_TEST_PAUSE_DIR;
+      delete process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a write superseded during settlement fences instead of confirming", async () => {
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.superseded = true;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+  });
+
+  test("evidence already skipped or superseded aborts before settlement", async () => {
+    installTransaction("commit");
+    staged = { skipped: true };
+    const skipped = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(skipped.status).toBe(503);
+    expect(skipped.body.error).toBe("agent_write_unavailable");
+    expect(fenceAtUnlock).toBe(false);
+    staged = { superseded: true };
+    const superseded = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(superseded.status).toBe(503);
+    expect(superseded.body.error).toBe("agent_write_unavailable");
+    expect(fenceAtUnlock).toBe(false);
+    expect(rows.get("agent-a")?.status).toBe("active");
+  });
+
+  test("a write skipped during settlement fences instead of confirming", async () => {
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.skipped = true;
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+  });
+
+  test("a substituted entry with the same operation reference fences instead of confirming", async () => {
+    installTransaction("commit", () => {
+      const journal = currentWriteJournal();
+      if (!journal || journal.entries.length !== 1) throw new Error("the journal did not hold this attempt's entry");
+      journal.entries[0] = { ...journal.entries[0] };
+    });
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+  });
+});
+
+describe("the stored row's classification (B17)", () => {
+  test("a row with no stored status accepts the status command", async () => {
+    installTransaction("commit");
+    delete rows.get("agent-a").status;
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    expect(fenceAtUnlock).toBe(false);
+  });
+
+  test("a row with an explicitly null status accepts the status command", async () => {
+    installTransaction("commit");
+    rows.get("agent-a").status = null;
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+    expect(fenceAtUnlock).toBe(false);
+  });
+
+  test("a row with an unrecognized status is refused 409 and left unchanged", async () => {
+    installTransaction("commit");
+    rows.get("agent-a").status = "pending";
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ error: "stored_row_changed" });
+    expect(rows.get("agent-a")?.status, "the row is unchanged").toBe("pending");
+    expect(fenceAtUnlock, "a refusal before staging fences nothing").toBe(false);
+  });
+
+  test("a promotion whose committed kind changes to surface fences", async () => {
+    installTransaction("commit", () => {
+      rows.get("agent-a").kind = "surface";
+    });
+    const response = await post({ op: "promote", id: "agent-a", defaultTrustTier: "endorsed" });
+    await expectFencedUnknown(response);
+    expect(rows.get("agent-a")?.kind).toBe("surface");
+  });
+
+  test("a hold signal fired before staging refuses agent_busy and writes nothing", async () => {
+    const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "flair-3489-signal-"));
+    const point = "agent-admin-mutation-after-read";
+    process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION = "1";
+    process.env.FLAIR_TEST_PAUSE_DIR = dir;
+    const controllers: AbortController[] = [];
+    const Real = globalThis.AbortController;
+    class Capturing extends Real {
+      constructor() {
+        super();
+        controllers.push(this);
+      }
+    }
+    (globalThis as any).AbortController = Capturing;
+    try {
+      installTransaction("commit");
+      writeFileSync(join(dir, `arm.${point}`), "");
+      const pending = post({ op: "status", id: "agent-a", status: "deactivated" });
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(join(dir, `paused.${point}`)) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(existsSync(join(dir, `paused.${point}`)), "the command never reached the pre-staging pause").toBe(true);
+      controllers[0]?.abort();
+      writeFileSync(join(dir, `go.${point}`), "");
+      const response = await pending;
+      expect(response.status).toBe(503);
+      expect(response.body).toEqual({ error: "agent_busy" });
+      expect(rows.get("agent-a")?.status, "nothing was staged").toBe("active");
+      expect(fenceAtUnlock, "an aborted hold fences nothing").toBe(false);
+    } finally {
+      (globalThis as any).AbortController = Real;
+      delete process.env.FLAIR_TEST_PAUSE_DIR;
+      delete process.env.FLAIR_ENABLE_TEST_FAULT_INJECTION;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the handler's lookups (B9)", () => {
+  for (const [label, call] of [
+    ["the initial read", 1],
+    ["the first confirmation", 2],
+    ["the second confirmation", 3],
+  ] as Array<[string, number]>) {
+    test(`a read fault at ${label} refuses agent_lookup_failed without a fence`, async () => {
+      installTransaction("commit");
+      getFaults.set("agent-a", [call]);
+      const response = await post({ op: "status", id: "agent-a", status: "deactivated" });
+      expect(response.status).toBe(503);
+      expect(response.body.error).toBe("agent_lookup_failed");
+      expect(fenceAtUnlock, "a failed read is not an unknown outcome").toBe(false);
+      expect(rows.get("agent-a")?.status).toBe("active");
+    });
+  }
+});
+
+describe("the command snapshot (B7)", () => {
+  test("a command changed while policy resolution is pending is parsed from its snapshot", async () => {
+    installTransaction("commit");
+    const command: any = { op: "status", id: "agent-a", status: "deactivated" };
+    adminReadHook = async () => {
+      command.status = "active";
+      command.extra = 1;
+    };
+    const response = await post(command);
+    expect(response.status).toBe(200);
+    expect(rows.get("agent-a")?.status).toBe("deactivated");
+  });
+});
+
+describe("the closed command at receipt (B16)", () => {
+  test("a command carrying an own __proto__ key is refused with its row unchanged and no lock taken", async () => {
+    installTransaction("commit");
+    const command = JSON.parse('{"op":"status","id":"agent-a","status":"deactivated","__proto__":{"extra":1}}');
+    expect(Object.prototype.hasOwnProperty.call(command, "__proto__"), "the parsed key is an own key").toBe(true);
+    const before = structuredClone(rows);
+    const response = await post(command);
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "invalid_agent_command" });
+    expect(rows, "every row is unchanged").toEqual(before);
+    expect(lockAttempts, "no lock was acquired").toBe(0);
+  });
+
+  test("a command with an ordinary extra key is refused with its row unchanged and no lock taken", async () => {
+    installTransaction("commit");
+    const before = structuredClone(rows);
+    const response = await post({ op: "status", id: "agent-a", status: "deactivated", extra: 1 });
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "invalid_agent_command" });
+    expect(rows, "every row is unchanged").toEqual(before);
+    expect(lockAttempts, "no lock was acquired").toBe(0);
+  });
+
+  test("an invalid string id is refused with its row unchanged and no lock taken", async () => {
+    installTransaction("commit");
+    const before = structuredClone(rows);
+    const response = await post({ op: "status", id: "a b", status: "deactivated" });
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "invalid_agent_id" });
+    expect(rows, "every row is unchanged").toEqual(before);
+    expect(lockAttempts, "no lock was acquired").toBe(0);
+  });
+});
+
+describe("recheck's contract (R4)", () => {
+  test("a stored numeric id does not match the requested string id and keeps the fence", async () => {
+    installTransaction("commit");
+    markAgentWriteOutcomeUnknown("7");
+    rows.get("7").id = 7;
+    const response = await post({ op: "recheck", id: "7" });
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ error: "agent_lookup_failed" });
+    expect(agentWriteOutcomeUnknown("7"), "a numeric stored id does not clear the fence").toBe(true);
+  });
+  test("a row whose id is another id keeps the fence", async () => {
+    installTransaction("commit");
+    markAgentWriteOutcomeUnknown("agent-a");
+    recheckRow = () => ({ id: "agent-b", status: "active" });
+    const response = await post({ op: "recheck", id: "agent-a" });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("agent_lookup_failed");
+    expect(agentWriteOutcomeUnknown("agent-a"), "a mismatched row does not clear the fence").toBe(true);
+  });
+
+
+  test("an unreadable row keeps the fence", async () => {
+    installTransaction("commit");
+    const { markAgentWriteOutcomeUnknown } = await import("../../resources/agent-write-lock.ts");
+    markAgentWriteOutcomeUnknown("agent-a");
+    recheckRow = () => ({
+      id: "agent-a",
+      status: "active",
+      get updatedAt(): string {
+        throw new Error("the stored timestamp is unreadable");
+      },
+    });
+    const response = await post({ op: "recheck", id: "agent-a" });
+    expect(response.status).toBe(503);
+    expect(agentWriteOutcomeUnknown("agent-a"), "an unreadable row does not clear the fence").toBe(true);
+  });
+});
+
+/**
+ * R3 — the creation path confirms its journal entry by the pre-stage basis it
+ * decided from. Journal faults in afterCommit run after application.
+ */
+describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
+  /** A canonical Ed25519 public key (32 zero bytes, base64url). */
+  const KEY = "A".repeat(43);
+
+  const insert = { op: "insertAgent", id: "agent-new", mode: "ordinary", publicKey: KEY };
+  const principal = {
+    op: "addPrincipal", id: "agent-new", kind: "human", name: "Agent A", admin: false,
+    defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
+  };
+  for (const command of [insert, { ...insert, mode: "bootstrap" }, principal, { ...principal, id: "agent-a" }]) {
+    test(`existing fence refuses ${command.op} ${"mode" in command ? command.mode : command.id}`, async () => {
+      if ("mode" in command && command.mode === "bootstrap") rows.clear();
+      installTransaction("commit");
+      const before = structuredClone(rows);
+      markAgentWriteOutcomeUnknown(command.id);
+      expect(await post(command)).toEqual({ status: 503, body: { error: "write_outcome_unknown", remedy: REMEDY } });
+      expect(rows).toEqual(before);
+      expect(agentWriteOutcomeUnknown(command.id)).toBe(true);
+      expect(fenceAtUnlock).toBeNull();
+    });
+  }
+
+  for (const command of [insert, principal, { ...principal, id: "agent-a" }]) {
+    test(`${command.op} ${command.id} holds the gate then the id through committed verification`, async () => {
+      installTransaction("commit");
+      expect((await post(command)).status).toBe(200);
+      const read = "read " + command.id;
+      const key = "flair-agent-key-register/" + command.id;
+      expect(events).toEqual([
+        "lock flair-agent-creation", "lock " + key, read, read, "stage", read, read,
+        "unlock " + key, "unlock flair-agent-creation",
+      ]);
+    });
+
+    for (const settlement of ["commit", "reject-after-apply"] as const) {
+      test(`${command.op} ${command.id} id release failure after ${settlement} is unconfirmed`, async () => {
+        idReleaseFault = true;
+        installTransaction(settlement);
+        const response = await post(command);
+        expect(response).toEqual({ status: 503, body: { error: "agent_write_unavailable" } });
+        expect(rows.get(command.id).name).toBe("name" in command ? command.name : command.id);
+        expect(fenceAtUnlock).toBe(settlement === "reject-after-apply");
+        expect(agentWriteOutcomeUnknown(command.id)).toBe(settlement === "reject-after-apply");
+      });
+    }
+  }
+
+  test("a changed principal basis refuses before staging", async () => {
+    installTransaction("commit");
+    recheckRow = () => ({ ...rows.get("agent-a"), name: getCalls.get("agent-a") === 1 ? "before" : "after" });
+    expect(await post({ ...principal, id: "agent-a" })).toEqual({ status: 409, body: { error: "stored_row_changed" } });
+    expect(events).not.toContain("stage");
+  });
+
+  test("a late creation rejection fences the applied row", async () => {
+    installTransaction("reject-after-apply", undefined, true, () => new CommittedRowChanged());
+    await expectCreationUnknown(await post(principal), principal.id);
+    expect(rows.get(principal.id).name).toBe(principal.name);
+  });
+
+  for (const purpose of ["agentAdd", "addPrincipal"]) {
+    test(`preparing ${purpose} leaves a fence in place`, async () => {
+      markAgentWriteOutcomeUnknown("agent-a");
+      expect((await post({ op: "prepare", for: purpose, id: "agent-a" })).status).toBe(200);
+      expect(agentWriteOutcomeUnknown("agent-a")).toBe(true);
+      expect(lockAttempts).toBe(0);
+    });
+  }
+
+  for (const fault of ["acquire", "reset", "release"] as const) {
+    test(`gate ${fault} exception gives a bounded unconfirmed response`, async () => {
+      gateFault = fault;
+      installTransaction("commit");
+      const response = await post(insert);
+      expect(response).toEqual({ status: 503, body: { error: "agent_write_unavailable" } });
+      expect(isKnownNoWrite("insertAgent", response.status, response.body.error)).toBe(false);
+      expect(rows.has(insert.id)).toBe(fault === "release");
+    });
+  }
+
+  for (const fault of ["missing", "changed", "unreadable", "preserved key", "updated name", "extra field"] as const) {
+    test(`committed read fault fences before id release: ${fault}`, async () => {
+      const command = fault === "preserved key" || fault === "updated name" ? { ...principal, id: "agent-a" } : insert;
+      installTransaction("commit", () => {
+        if (fault === "missing") rows.delete(command.id);
+        else if (fault === "unreadable") readThrows = true;
+        else if (fault === "updated name") rows.get(command.id).name = "changed";
+        else if (fault === "extra field") rows.get(command.id).unexpected = true;
+        else rows.get(command.id).publicKey = "changed";
+      });
+      await expectCreationUnknown(await post(command), command.id);
+    });
+  }
+
+  test("ordinary execution refuses an empty roster without retry", async () => {
+    rows.clear();
+    installTransaction("commit");
+    expect(await post(insert)).toEqual({ status: 409, body: { error: "stored_row_changed" } });
+    expect(rows.size).toBe(0);
+  });
+
+  test("missing, malformed and interrupted roster searches refuse preparation and insertion", async () => {
+    const table = (await import("harper")).databases.flair.Agent as any;
+    const search = table.search;
+    try {
+      for (const broken of [undefined, () => "", () => ({}), () => { throw new Error(); },
+        async function* () { yield rows.get("agent-a"); throw new Error(); }]) {
+        table.search = broken;
+        installTransaction("commit");
+        for (const command of [{ op: "prepare", for: "agentAdd", id: insert.id }, { ...insert, mode: "bootstrap" }]) {
+          expect(await post(command)).toEqual({ status: 503, body: { error: "principal_roster_unreadable" } });
+          expect(rows.has(insert.id)).toBe(false);
+        }
+      }
+    } finally {
+      table.search = search;
+    }
+  });
+
+  async function expectCreationUnknown(response: { status: number; body: any }, id: string): Promise<void> {
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect(response.body.remedy).toBe(REMEDY);
+    expect(fenceAtUnlock).toBe(true);
+    expect(agentWriteOutcomeUnknown(id), "the id is fenced").toBe(true);
+  }
+
+  test("a create whose entry reads skipped during settlement answers write_outcome_unknown", async () => {
+    resetAgentWriteOutcomeUnknownForTest("agent-new");
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.skipped = true;
+    });
+    const response = await post({ op: "insertAgent", id: "agent-new", mode: "ordinary", publicKey: KEY });
+    await expectCreationUnknown(response, "agent-new");
+    expect(rows.get("agent-new")?.id, "the write applied and was not undone").toBe("agent-new");
+  });
+
+  test("a write-back whose entry reads superseded during settlement answers write_outcome_unknown", async () => {
+    resetAgentWriteOutcomeUnknownForTest("agent-a");
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.superseded = true;
+    });
+    const response = await post({
+      op: "addPrincipal", id: "agent-a", kind: "human", name: "Agent A", admin: false,
+      defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
+    });
+    await expectCreationUnknown(response, "agent-a");
+    expect(rows.get("agent-a")?.name, "the write-back applied and was not undone").toBe("Agent A");
+  });
+
+  test("a write-back whose entry carries a different before than the basis answers write_outcome_unknown", async () => {
+    resetAgentWriteOutcomeUnknownForTest("agent-a");
+    installTransaction("commit", () => {
+      const journal = currentWriteJournal();
+      if (!journal || journal.entries.length !== 1) throw new Error("the journal did not hold this attempt's entry");
+      journal.entries[0].before = { ...journal.entries[0].before, status: "deactivated" };
+    });
+    const response = await post({
+      op: "addPrincipal", id: "agent-a", kind: "human", name: "Agent A", admin: false,
+      defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
+    });
+    await expectCreationUnknown(response, "agent-a");
+    expect(rows.get("agent-a")?.name).toBe("Agent A");
+  });
+});

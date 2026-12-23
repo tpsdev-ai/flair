@@ -355,9 +355,8 @@ describe("flair#2665 — which Agent fields an inbound federation record may cha
       expect(row.admin, `${id} admin mirror`).not.toBe(true);
     }
 
-    // The admin set is cached for 60 s per worker (resources/agent-auth.ts), so
-    // probe the gate after that window has passed.
-    await new Promise((r) => setTimeout(r, 61_000));
+    // Admin status is read from the Agent row on every request
+    // (resources/agent-auth.ts), so the gate is probed at once.
     expect(await adminReadAs(LOCAL_ADMIN, localAdminKp.secretKey), "control: a local admin passes the admin gate").toBe(200);
     expect(await adminReadAs(LOCAL_AGENT, ownerKp.secretKey)).toBeGreaterThanOrEqual(400);
     expect(await adminReadAs(HOMED_AGENT, homedKp2.secretKey)).toBeGreaterThanOrEqual(400);

@@ -3,7 +3,7 @@
  * rule (flair#2433).
  *
  * The creation paths that write an Agent row through the operations API
- * (`seedAgentViaOpsApi`, `flair principal add`, the IdP-mapping principal insert,
+ * (Fabric provisioning, MCP enable,
  * `flair mcp grant`) bypass the Agent resource, so they must stamp the home
  * themselves. Everything here is pure, fetch-mocked or served by a loopback
  * node:http server; the real-Harper seam is covered by
@@ -1000,13 +1000,16 @@ describe("agentHomeEndpoint", () => {
 });
 
 describe("seedAgentViaOpsApi stamps the home only when the caller resolved one", () => {
+  // Harper's answer to an insert that wrote "agent-a" (flair#2084: a
+  // duplicate or an unconfirmed success requires the stored-row read).
+  const confirmedInsert = () => Response.json({ message: "inserted 1 of 1 records", inserted_hashes: ["agent-a"], skipped_hashes: [] });
   test("the insert body carries the home instance id", async () => {
     const { seedAgentViaOpsApi } = await import("../../src/cli.js");
     const bodies: any[] = [];
     const orig = globalThis.fetch;
     globalThis.fetch = (async (_url: any, opts: any) => {
       bodies.push(JSON.parse(String(opts.body)));
-      return new Response("", { status: 200 });
+      return confirmedInsert();
     }) as any;
     try {
       await seedAgentViaOpsApi(19925, "agent-a", "pubkey", "admin", "pw", undefined, "inst-local");
@@ -1024,7 +1027,7 @@ describe("seedAgentViaOpsApi stamps the home only when the caller resolved one",
     const orig = globalThis.fetch;
     globalThis.fetch = (async (_url: any, opts: any) => {
       bodies.push(JSON.parse(String(opts.body)));
-      return new Response("", { status: 200 });
+      return confirmedInsert();
     }) as any;
     try {
       await seedAgentViaOpsApi(19925, "agent-a", "pubkey", "admin", "pw");

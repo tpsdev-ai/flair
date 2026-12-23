@@ -757,6 +757,7 @@ const READ_ONLY_OPERATION = new Set(["list_users", "list_roles"]);
  */
 function isStateChanging(call: { method: string; url: string; operation?: string }, opsURL: string): boolean {
   if (SAFE_METHOD.has(call.method)) return false;
+  if (call.method === "POST" && new URL(call.url).pathname === "/AgentAdminMutation" && call.operation === "prepare") return false;
   const normalize = (url: string) => new URL(url).href.replace(/\/$/, "");
   return !(call.method === "POST" && normalize(call.url) === normalize(opsURL) &&
     call.operation !== undefined && READ_ONLY_OPERATION.has(call.operation));
@@ -778,6 +779,8 @@ describe("isStateChanging", () => {
     expect(check("DELETE")).toBe(true);
     expect(check("POST")).toBe(true);
     expect(check("POST", "add_user")).toBe(true);
+    expect(check("POST", "prepare", "http://127.0.0.1:19926/AgentAdminMutation")).toBe(false);
+    expect(check("POST", "insertAgent", "http://127.0.0.1:19926/AgentAdminMutation")).toBe(true);
     expect(check("GET")).toBe(false);
     expect(check("HEAD", undefined, "http://127.0.0.1:19926/Memory/probe")).toBe(false);
     expect(check("OPTIONS", undefined, "http://127.0.0.1:19926/Memory/probe")).toBe(false);
@@ -1049,7 +1052,10 @@ function installRecorder(deployAuth: { user: string; pass: string }, forwardDepl
     const authz = headers.get("authorization") ?? "";
     const bodyText = typeof init?.body === "string" ? init.body : null;
     let operation: string | undefined;
-    try { operation = bodyText === null ? undefined : JSON.parse(bodyText)?.operation; } catch { operation = undefined; }
+    try {
+      const body = bodyText === null ? undefined : JSON.parse(bodyText);
+      operation = body?.op ?? body?.operation;
+    } catch { operation = undefined; }
     const method = String(init?.method ?? (typeof input === "object" ? input.method : undefined) ?? "GET").toUpperCase();
     all.push({ url, method, authz: authz === "" ? null : authz, operation });
     if (operation === "deploy_component") {
@@ -1159,6 +1165,7 @@ async function expectWritesLanded(h: HarperInstance, principal: RemoteInitPrinci
   expect(instance.status).toBe(200);
   const rows = Array.isArray(instance.body) ? instance.body : [instance.body];
   expect(rows.filter((r: any) => r?.role === "hub").length).toBe(1);
+  expect(agent.body?.originatorInstanceId).toBe(rows.find((r: any) => r?.role === "hub").id);
   return rows.find((r: any) => r?.role === "hub")?.id;
 }
 
@@ -1561,7 +1568,7 @@ describe("flair#3106 — already-running instance leg (real Harper)", () => {
         "--force",
         "--admin-user", "ops-distinct",
         "--admin-pass", "ops-distinct-pass",
-        "--agent-id", "agent-live",
+        "--remote", "--agent-id", "agent-live",
         "--keys-dir", join(tmpDir, "keys-live"),
       ], home);
       expect(out.exitCode).toBeUndefined();
@@ -1578,7 +1585,7 @@ describe("flair#3106 — already-running instance leg (real Harper)", () => {
       expect(Array.from(new Set(recorder.calls.map((c) => c.user))), "every authenticated later call must be the resolved administrator").toEqual(["ops-distinct"]);
       expect(recorder.calls.every((c) => c.pass === "ops-distinct-pass"), "every authenticated later call must carry its password").toBe(true);
       expect(recorder.calls.some((c) => c.path.startsWith("/Memory/")), "the skill seed").toBe(true);
-      expect(recorder.calls.some((c) => c.operation === "insert"), "the agent seed").toBe(true);
+      expect(recorder.calls.filter(c => c.path === "/AgentAdminMutation").map(c => c.operation)).toEqual(["prepare", "insertAgent"]);
 
       const health = recorder.all.filter((c) => new URL(c.url).pathname === "/Health");
       expect(health.length, "the leg must check /Health").toBeGreaterThan(0);
@@ -1590,6 +1597,10 @@ describe("flair#3106 — already-running instance leg (real Harper)", () => {
       const agent = await harperGet(harper, "/Agent/agent-live", "ops-distinct", "ops-distinct-pass");
       expect(agent.status, `Agent agent-live: body ${JSON.stringify(agent.body)?.slice(0, 200)}`).toBe(200);
       expect(agent.body?.id).toBe("agent-live");
+      const hubs = await harperOps(harper, "ops-distinct", "ops-distinct-pass", { operation: "sql", sql: "SELECT id, role FROM flair.Instance" });
+      expect(hubs.body).toHaveLength(1);
+      expect(hubs.body[0].role).toBe("hub");
+      expect(agent.body?.originatorInstanceId).toBe(hubs.body[0].id);
     } finally {
       recorder.restore();
     }

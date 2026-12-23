@@ -36,6 +36,7 @@ import { describeEmbedGpuDoctorFinding } from "../lib/embed-gpu-doctor.js";
 import { describeEmbeddingSpaceDoctorFinding } from "../lib/embedding-space-doctor.js";
 import { adminPassDesyncFinding, detectPersistedAdminUser } from "../lib/init-admin-pass.js";
 import { opsApiBindFinding } from "../lib/ops-api-bind.js";
+import { httpBindListenerProofFinding } from "../lib/http-bind-proof.js";
 import { parsePidFileValue } from "../lib/pidfile-value.js";
 import { agentKeyPath, formatKeyModeFinding, keyModesUnsupported, KEY_MODES_UNSUPPORTED_MESSAGE, scanAgentKeyModes, scanKeyDir, sameKeyDir } from "../lib/key-dir.js";
 import {
@@ -140,6 +141,7 @@ export type DoctorCli = {
   planLaunchdRepairFor: (...args: any[]) => any;
   probeFlairReachable: (...args: any[]) => any;
   readHarperConfig: (...args: any[]) => any;
+  readHttpBindFromConfig: (...args: any[]) => any;
   readPortFromConfig: (...args: any[]) => any;
   relativeTime: (...args: any[]) => any;
   repairLaunchdManagement: (...args: any[]) => any;
@@ -1012,6 +1014,23 @@ program
       issues += printHttpListenerOwnerRow(await readHttpListenerOwner());
     }
     let httpOwnerRowMustReRead = false;
+
+    // flair#3481: a configured HTTP bind the listener proof cannot accept for
+    // its default 127.0.0.1 endpoint. That bind alone cannot prove the
+    // endpoint; if Harper has no other qualifying listener on the port, a local
+    // backup at its default address is refused. Warning only — it does not
+    // increment issues, and there is no --fix for it. The host is the one a
+    // direct `flair start` resolves: the env, then the persisted httpBind; a
+    // service may define its own.
+    {
+      const envBind = process.env.FLAIR_HTTP_BIND?.trim();
+      const configuredBind = envBind && envBind !== "" ? envBind : cli.readHttpBindFromConfig();
+      const bindFinding = httpBindListenerProofFinding(configuredBind, process.platform);
+      if (bindFinding) {
+        console.log(`  ${render.icons.warn} HTTP bind: ${bindFinding.message}`);
+        console.log(`     ${render.wrap(render.c.dim, "Fix:")} ${bindFinding.remedy}`);
+      }
+    }
 
     // 1a. CLI ↔ running-server version handshake (flair#695 §B) — the
     // version TRIPLE: this CLI's own version (__pkgVersion, checked against

@@ -33,6 +33,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, wri
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { migrationCycleDone } from "../helpers/migration-cycle-done.ts";
 import { getModelId } from "../../resources/embeddings-provider.ts";
 
 const SYNTHETIC_ID = "synthetic-ci-schema-stamp";
@@ -119,6 +120,17 @@ async function healthDetail(): Promise<any> {
   return res.json();
 }
 
+/** Waits for terminal `done`, rejecting a cycle error. */
+async function waitForCycleDone(budgetMs: number): Promise<any> {
+  const deadline = Date.now() + budgetMs;
+  for (;;) {
+    const detail = await healthDetail();
+    if (migrationCycleDone(detail?.migrations)) return detail;
+    if (Date.now() >= deadline) throw new Error("migration cycle did not complete in time");
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 function migration(detail: any, id: string): any {
   return detail?.migrations?.migrations?.find((m: any) => m.id === id);
 }
@@ -142,6 +154,10 @@ describe("flair#2840 — a thrown batch keeps its unconfirmed ids (real Harper)"
     dataDir = first.installDir;
     authHeader = "Basic " + Buffer.from(`${first.admin.username}:${first.admin.password}`).toString("base64");
     harper = first;
+
+    // The first boot's cycle must be done before the rows exist: a cycle that runs
+    // after the insert migrates them before their faults are armed.
+    await waitForCycleDone(60_000);
 
     await opsCall({
       operation: "insert",

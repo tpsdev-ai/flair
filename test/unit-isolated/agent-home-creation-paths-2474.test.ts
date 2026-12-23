@@ -1,89 +1,110 @@
 /**
  * agent-home-creation-paths-2474.test.ts — flair#2474.
  *
- * Every CLI Agent creation path must stamp the local instance's home. This file
- * drives the paths that create the Agent row through the shared seed (`flair
- * agent add`, `flair import`) — the ones the writer-coverage test could not see,
- * because they call the seed rather than carrying the ops-API create literal
- * themselves — against an in-memory operations API and asserts the row they
- * create carries the local home.
+ * Agent add and import delegate the home stamp.
  *
- * NAMED GAP: `flair init`'s LOCAL path also reaches the seed (src/commands/init.ts,
- * seedAgentWithLocalHome), but is asserted at row level only for `--remote`
- * (init-remote-agent-home-2433.test.ts) — a row-level case for the local init
- * path needs a real Harper boot and is not in this file. The ops-literal creators
- * (principal/mcp/mcp-enable) are covered by their own tests.
- *
- * Isolated because it drives the process-global commander `program` and stands
- * up an HTTP server in place of the operations API.
+ * Isolated because it drives the process-global commander `program`.
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { chmodSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import { chmodSync, existsSync, fstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { program } from "../../src/cli.js";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
-import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.js";
+import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
+import { provableLoopbackIo, simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
-const LOCAL_ID = "inst-local-2474";
-
+let mutationUrl: string;
+const opsUrl = "http://127.0.0.1:29925";
 let tmpHome: string;
 let keysDir: string;
-let server: Server;
 let agentInserts: any[];
-let agents: Array<Record<string, unknown>>;
+let calls: string[];
+let mode: "bootstrap" | "ordinary";
+let failure: string | undefined;
+let storedKind: string | null | undefined;
+let storedPublicKey: string | undefined;
+let lookup: "ok" | "status503" | "mismatch" | "absent" | "no kind";
+let afterDuplicateRefusal: (() => void) | undefined;
+let restoreGuards: () => void;
+let restoreFetch: () => void;
 
-/** import sends its admin credential through the guard (flair#3232); the loopback pair is proven against a simulated Harper listener. */
-let restoreGuards: () => void = () => {};
-
-beforeEach(async () => {
+beforeEach(() => {
   restoreGuards = simulateProvableInstances();
+  mutationUrl = "http://127.0.0.1:29926";
   tmpHome = mkdtempSync(join(tmpdir(), "flair-2474-paths-"));
   keysDir = join(tmpHome, "keys");
   agentInserts = [];
-  agents = [];
-  server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => {
-      const raw = Buffer.concat(chunks).toString("utf8") || "{}";
-      let answer: unknown = {};
-      try {
-        const body = JSON.parse(raw);
-        if (body.operation === "sql") answer = [{ id: LOCAL_ID }];
-        else if (body.operation === "search_by_value") answer = agents;
-        else if (body.operation === "insert" && body.table === "Agent") {
-          agentInserts.push(body);
-          agents = [...agents, ...body.records];
-          answer = { inserted_hashes: body.records.map((r: any) => r.id), skipped_hashes: [] };
-        }
-      } catch {
-        /* a non-ops body (a Soul/Memory PUT) — answer {} below */
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(answer));
+  calls = [];
+  failure = undefined;
+  storedKind = undefined;
+  storedPublicKey = undefined;
+  lookup = "ok";
+  afterDuplicateRefusal = undefined;
+  mode = "bootstrap";
+  const send = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const url = String(input);
+    calls.push(`${init?.method} ${url} ${body.op ?? body.operation ?? ""}`);
+    if (url === opsUrl + "/" && body.operation === "search_by_value") return Response.json([]);
+    if (body.operation === "get_configuration") {
+      return Response.json({ http: { port: 29926 }, operationsApi: { network: { port: 29925 } } });
+    }
+    if (body.operation === "search_by_id" && storedKind !== undefined && new Headers(init?.headers).has("authorization")) {
+      if (lookup === "status503") return new Response("busy", { status: 503 });
+      if (lookup === "mismatch") return Response.json([{ id: "some-other-agent", kind: storedKind }]);
+      if (lookup === "absent") return Response.json([]);
+      if (lookup === "no kind") return Response.json([{ id: body.ids[0], publicKey: storedPublicKey }]);
+      return Response.json([{ id: body.ids[0], kind: storedKind, publicKey: storedPublicKey }]);
+    }
+    if (init?.method === "PUT" && (url === mutationUrl + "/Soul/s" || url === mutationUrl + "/Memory/m")) return Response.json({});
+    if (url !== mutationUrl + "/AgentAdminMutation" || init?.method !== "POST") return Response.json({}, { status: 400 });
+    if (body.op === "recheck") return Response.json({ op: body.op, stored: { id: body.id }, fence_cleared: false });
+    if (body.op === "prepare" && body.for === "agentAdd") {
+      if (failure === "prepare lost") throw new Error("connection lost");
+      if (failure === "old") return new Response("missing", { status: 404 });
+      return Response.json({ ...body, protocol: 1, mode, version: null });
+    }
+    if (body.op !== "insertAgent" || body.mode !== mode) return Response.json({}, { status: 400 });
+    agentInserts.push(body);
+    if (failure === "lost") {
+      storedKind = "agent";
+      storedPublicKey = body.publicKey;
+      throw new Error("connection lost");
+    }
+    if (failure === "malformed") return Response.json({ op: "insertAgent", effect: "inserted" });
+    if (failure) {
+      const refusal = Response.json({ error: failure }, { status: 409 });
+      afterDuplicateRefusal?.();
+      return refusal;
+    }
+    const now = new Date().toISOString();
+    return Response.json({
+      op: "insertAgent", effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
+      stored: {
+        id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent",
+        status: "active", admin: false, defaultTrustTier: "unverified", publicKey: body.publicKey,
+        createdAt: now, updatedAt: now, originatorInstanceId: null,
+      },
     });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  }) as typeof fetch);
+  restoreFetch = () => send.mockRestore();
 });
 
-afterEach(async () => {
+afterEach(() => {
+  setInstancePairOsReadsForTests(null);
+  restoreFetch();
   restoreGuards();
-  await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
   rmSync(tmpHome, { recursive: true, force: true });
 });
 
-function opsUrl(): string {
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("mock ops server has no port");
-  return `http://127.0.0.1:${address.port}`;
-}
-
+let output: string[];
 let lastErrors: string[] = [];
 
 async function run(args: string[]): Promise<number> {
-  const logSpy = spyOn(console, "log").mockImplementation(() => {});
+  output = [];
+  const logSpy = spyOn(console, "log").mockImplementation((...args) => { output.push(args.join(" ")); });
   lastErrors = [];
   const errSpy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
     lastErrors.push(args.map(String).join(" "));
@@ -92,6 +113,8 @@ async function run(args: string[]): Promise<number> {
   process.exit = ((code?: number) => {
     throw new Error(`process.exit(${code ?? 0})`);
   }) as typeof process.exit;
+  const saved = process.exitCode;
+  process.exitCode = 0;
   let code = 0;
   try {
     await program.parseAsync([...args], { from: "user" });
@@ -101,6 +124,8 @@ async function run(args: string[]): Promise<number> {
     if (!match) throw err;
     code = Number(match[1]);
   } finally {
+    code ||= Number(process.exitCode);
+    process.exitCode = saved;
     process.exit = origExit;
     logSpy.mockRestore();
     errSpy.mockRestore();
@@ -108,37 +133,253 @@ async function run(args: string[]): Promise<number> {
   return code;
 }
 
-describe("flair#2474 — each seed-based creation path stamps the local home", () => {
-  test("flair agent add creates a row whose home is the local instance", async () => {
+describe("flair#2474 — home assignment on creation", () => {
+  test("flair agent add delegates the home stamp", async () => {
     const code = await run([
       "agent", "add", "path-agent",
-      "--port", "1",
-      "--ops-target", opsUrl(),
+      "--target", mutationUrl,
+      "--ops-target", opsUrl,
       "--admin-pass", "throwaway-admin-pass-not-a-secret",
       "--keys-dir", keysDir,
     ]);
+    expect(lastErrors.join("\n")).not.toContain("Error");
     expect(code).toBe(0);
     expect(agentInserts).toHaveLength(1);
-    expect(agentInserts[0].records[0].id).toBe("path-agent");
-    expect(agentInserts[0].records[0].originatorInstanceId).toBe(LOCAL_ID);
+    expect(agentInserts[0].id).toBe("path-agent");
+    expect(agentInserts[0].mode).toBe("bootstrap");
+    expect(agentInserts[0]).not.toHaveProperty("originatorInstanceId");
   });
 
-  test("flair import creates a row whose home is the local instance", async () => {
+  for (const [url, message, ops] of [
+    ["https://remote.invalid:9926/space", "without a path prefix"],
+    ["http://[::1]:29926", "local recovery requires 127.0.0.1"],
+    ["http://127.0.0.2:29926", "local recovery requires 127.0.0.1", opsUrl],
+    ["http://127.0.0.1:29926", "local recovery requires 127.0.0.1", "http://[::1]:29925"],
+    ["http://[", "invalid import URL"],
+  ]) {
+    test(`import refuses ${url} before sending a request`, async () => {
+      restoreGuards();
+      restoreGuards = simulateProvableInstances("::1");
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
+      const code = await run(["import", path, "--url", url, ...(ops ? ["--ops-target", ops] : []), "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
+      expect(code).toBe(1);
+      expect(calls).toEqual([]);
+      expect(lastErrors.join("\n")).toContain(message);
+    });
+  }
+
+  for (const stage of ["prepare", "insertAgent"]) {
+    test(`import replays local recovery after a lost ${stage} answer`, async () => {
+      failure = stage === "prepare" ? "prepare lost" : "lost";
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
+      expect(await run(["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
+        "--admin-pass", "fixture-pass", "--keys-dir", keysDir])).toBe(1);
+      expect(calls.at(-1)).toBe(`POST ${mutationUrl}/AgentAdminMutation ${stage}`);
+      const hint = lastErrors.join("\n").match(/env -u FLAIR_URL flair (principal recheck [^\n]+)/)?.[1];
+      expect(hint).toContain("-- imported-agent");
+      setInstancePairOsReadsForTests({
+        listeners: () => ({ kind: "listeners", pids: [4242] }),
+        birth: () => ({ kind: "birth", id: "pid-4242" }),
+        commandLine: () => "/usr/bin/node node_modules/harper/dist/bin/harper.js",
+      });
+      calls = [];
+      expect(await run(hint!.replace("'<password>'", "fixture-pass").split(" "))).toBe(0);
+      expect(calls).toEqual([`POST ${opsUrl}/ get_configuration`, `POST ${mutationUrl}/AgentAdminMutation recheck`]);
+    });
+  }
+
+  for (const [kind, refusal] of [["surface", "surface_principal_dormant"], ["service", "principal_policy_invalid"], ["agent", null]] as const) {
+    test(`import refuses a duplicate stored ${kind} row with a different key`, async () => {
+      failure = "agent_already_exists";
+      mode = "ordinary";
+      storedKind = kind;
+      storedPublicKey = Buffer.alloc(32, 8).toString("base64url");
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({
+        type: "agent-export", agent: { id: "duplicate" },
+        souls: [{ id: "s", agentId: "duplicate", key: "name", value: "v", createdAt: new Date().toISOString() }],
+        memories: [{ id: "m", agentId: "duplicate", content: "content", createdAt: new Date().toISOString() }],
+      }));
+      expect(await run(["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
+        "--admin-pass", "fixture-pass", "--keys-dir", keysDir])).toBe(1);
+      const errors = lastErrors.join("\n");
+      expect(errors).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+      if (refusal) expect(errors).toContain(`A subsequent lookup returned ${refusal}.`);
+      else expect(errors).not.toContain("A subsequent lookup returned");
+      expect(errors).toContain("New private key retained at");
+      expect(existsSync(join(keysDir, "duplicate.key"))).toBe(true);
+      expect(calls).toEqual([`POST ${mutationUrl}/AgentAdminMutation prepare`, `POST ${mutationUrl}/AgentAdminMutation insertAgent`,
+        `POST ${opsUrl}/ search_by_id`]);
+    });
+  }
+
+  for (const [row, kind, answer, continues, kindRefusal] of [
+    ["kind agent", "agent", "ok", true, null],
+    ["kind human", "human", "ok", true, null],
+    ["no kind", "agent", "no kind", true, null],
+    ["kind surface", "surface", "ok", false, "surface_principal_dormant"],
+    ["kind service", "service", "ok", false, "principal_policy_invalid"],
+    ["kind null", null, "ok", false, "principal_policy_invalid"],
+    ["no stored row", "agent", "absent", false, null],
+    ["stored key in padded base64", "agent", "ok", false, null],
+    ["stored key in hex", "agent", "ok", false, null],
+    ["a different exported private key", "agent", "ok", true, null],
+  ] as const) {
+    test(`import re-run after a lost insert answer with the same key: ${row}`, async () => {
+      failure = "lost";
+      const path = join(tmpHome, "agent-export.json");
+      const exported = {
+        type: "agent-export", agent: { id: "duplicate" },
+        souls: [{ id: "s", agentId: "duplicate", key: "name", value: "v", createdAt: new Date().toISOString() }],
+        memories: [{ id: "m", agentId: "duplicate", content: "content", createdAt: new Date().toISOString() }],
+      };
+      writeFileSync(path, JSON.stringify(exported));
+      const args = ["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
+        "--admin-pass", "fixture-pass", "--keys-dir", keysDir];
+      expect(await run(args)).toBe(1);
+      expect(agentInserts).toHaveLength(1);
+      const key = readFileSync(join(keysDir, "duplicate.key"));
+      const publicKey: string = agentInserts[0].publicKey;
+      if (row === "stored key in padded base64") storedPublicKey = Buffer.from(publicKey, "base64url").toString("base64");
+      if (row === "stored key in hex") storedPublicKey = Buffer.from(publicKey, "base64url").toString("hex");
+      if (row === "a different exported private key") {
+        writeFileSync(path, JSON.stringify({ ...exported, privateKey: Buffer.alloc(32, 8).toString("base64") }));
+      }
+      failure = "agent_already_exists";
+      mode = "ordinary";
+      storedKind = kind;
+      lookup = answer;
+      calls = [];
+      agentInserts = [];
+      expect(await run(args), lastErrors.join("\n")).toBe(continues ? 0 : 1);
+      expect(readFileSync(join(keysDir, "duplicate.key"))).toEqual(key);
+      expect(agentInserts.map((insert) => insert.publicKey)).toEqual([publicKey]);
+      expect(calls).toEqual([
+        `POST ${mutationUrl}/AgentAdminMutation prepare`,
+        `POST ${mutationUrl}/AgentAdminMutation insertAgent`,
+        `POST ${opsUrl}/ search_by_id`,
+        ...(continues ? [`PUT ${mutationUrl}/Soul/s `, `PUT ${mutationUrl}/Memory/m `] : []),
+      ]);
+      expect(output.join("\n")).not.toContain("Agent registered");
+      if (continues) {
+        expect(output.join("\n")).toContain("already registered with this key; import continues.");
+      } else {
+        const errors = lastErrors.join("\n");
+        expect(errors).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+        if (kindRefusal) expect(errors).toContain(`A subsequent lookup returned ${kindRefusal}.`);
+        else expect(errors).not.toContain("A subsequent lookup returned");
+        expect(errors).toContain("Existing private key retained at");
+        expect(output.join("\n")).not.toContain("import continues");
+      }
+    });
+  }
+
+  test("import sends no duplicate lookup after the listener holder changes", async () => {
+    failure = "agent_already_exists";
+    mode = "ordinary";
+    storedKind = "agent";
+    const io = provableLoopbackIo();
+    const runTool = io.run!;
+    let pid = 4242;
+    io.run = (file, args) => {
+      const result = runTool(file, args);
+      return file.endsWith("/lsof") ? result.replace(/^p\d+/m, `p${pid}`) : result;
+    };
+    resetCommandInstanceGuards({ io, env: {} });
+    afterDuplicateRefusal = () => { pid++; };
+    const path = join(tmpHome, "agent-export.json");
+    writeFileSync(path, JSON.stringify({
+      type: "agent-export", agent: { id: "duplicate" },
+      souls: [{ id: "s", agentId: "duplicate", key: "name", value: "v", createdAt: new Date().toISOString() }],
+      memories: [{ id: "m", agentId: "duplicate", content: "content", createdAt: new Date().toISOString() }],
+    }));
+    const code = await run(["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
+      "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
+    const errors = lastErrors.join("\n");
+    expect(code, errors).toBe(1);
+    expect(calls).toEqual([`POST ${mutationUrl}/AgentAdminMutation prepare`, `POST ${mutationUrl}/AgentAdminMutation insertAgent`]);
+    expect(errors).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+    expect(errors).toContain("New private key retained at");
+    expect(existsSync(join(keysDir, "duplicate.key"))).toBe(true);
+    expect(output.join("\n")).not.toContain("Agent registered");
+    expect(calls.some((call) => call.includes("/Soul") || call.includes("/Memory"))).toBe(false);
+  });
+
+  for (const [name, mode509] of [["a failed lookup (HTTP 503)", "status503"], ["a mismatched lookup row", "mismatch"]] as const) {
+    test(`import reports only the existence refusal for ${name}`, async () => {
+      failure = "agent_already_exists";
+      mode = "ordinary";
+      storedKind = mode509 === "mismatch" ? "surface" : "agent";
+      lookup = mode509;
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({
+        type: "agent-export", agent: { id: "duplicate" },
+        souls: [{ id: "s", agentId: "duplicate", key: "name", value: "v", createdAt: new Date().toISOString() }],
+        memories: [{ id: "m", agentId: "duplicate", content: "content", createdAt: new Date().toISOString() }],
+      }));
+      const code = await run(["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
+        "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
+      const errors = lastErrors.join("\n");
+      expect(code, errors).toBe(1);
+      expect(errors).toContain("Creation was refused because the agent ID already exists (HTTP 409 agent_already_exists).");
+      expect(errors).not.toContain("A subsequent lookup returned");
+      expect(errors).toContain("New private key retained at");
+      expect(existsSync(join(keysDir, "duplicate.key"))).toBe(true);
+      expect(calls).toEqual([`POST ${mutationUrl}/AgentAdminMutation prepare`, `POST ${mutationUrl}/AgentAdminMutation insertAgent`,
+        `POST ${opsUrl}/ search_by_id`]);
+      expect(output.join("\n")).not.toContain("Agent registered");
+    });
+  }
+
+  test("flair import delegates the home stamp at the supplied URL", async () => {
+    mutationUrl = "https://remote.invalid:9926";
     const exportPath = join(tmpHome, "agent-export.json");
     writeFileSync(exportPath, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" }, souls: [], memories: [] }));
     const code = await run([
       "import", exportPath,
-      "--port", "1",
-      "--ops-target", opsUrl(),
+      "--url", mutationUrl,
       "--admin-pass", "throwaway-admin-pass-not-a-secret",
       "--keys-dir", keysDir,
     ]);
     expect(code).toBe(0);
     expect(agentInserts).toHaveLength(1);
-    expect(agentInserts[0].records[0].id).toBe("imported-agent");
-    expect(agentInserts[0].records[0].originatorInstanceId).toBe(LOCAL_ID);
+    expect(calls).toEqual(["POST https://remote.invalid:9926/AgentAdminMutation prepare", "POST https://remote.invalid:9926/AgentAdminMutation insertAgent"]);
+    expect(agentInserts[0].id).toBe("imported-agent");
+    expect(agentInserts[0].mode).toBe("bootstrap");
+    expect(agentInserts[0]).not.toHaveProperty("originatorInstanceId");
   });
 });
+
+for (const problem of ["old", "lost", "malformed", "bootstrap_roster_not_empty", "stored_row_changed"]) {
+  test(`import stops before restoring Soul and Memory on ${problem}`, async () => {
+    failure = problem;
+    mode = problem === "bootstrap_roster_not_empty" ? "bootstrap" : "ordinary";
+    const path = join(tmpHome, "export.json");
+    writeFileSync(path, JSON.stringify({
+      type: "agent-export", agent: { id: "uncertain" },
+      souls: [{ id: "s", agentId: "uncertain", key: "name", value: "v", createdAt: new Date().toISOString() }],
+      memories: [{ id: "m", agentId: "uncertain", content: "content", createdAt: new Date().toISOString() }],
+    }));
+    const code = await run(["import", path, "--url", mutationUrl, "--ops-target", opsUrl,
+      "--admin-pass", "throwaway-admin-pass-not-a-secret", "--keys-dir", keysDir]);
+    const errors = lastErrors.join("\n");
+    expect(code, errors).toBe(1);
+    const prefix = `POST ${mutationUrl}/AgentAdminMutation `;
+    expect(calls).toEqual(problem === "old" ? [prefix + "prepare"] : [prefix + "prepare", prefix + "insertAgent"]);
+    expect(existsSync(join(keysDir, "uncertain.key"))).toBe(problem !== "old");
+    expect(output.join("\n")).not.toContain("Agent registered");
+    if (problem === "old") expect(errors).toContain("Upgrade the instance");
+    else if (problem === "lost" || problem === "malformed") {
+      expect(errors).toContain("could not confirm");
+      expect(errors).toContain("flair principal recheck");
+    } else {
+      expect(errors).toContain(problem);
+      expect(errors).not.toContain("could not confirm");
+    }
+  });
+}
 
 describe("flair#3077 — import checks the existing key file before reuse", () => {
   function exportPath(id: string, privateKey?: boolean): string {
@@ -165,14 +406,14 @@ describe("flair#3077 — import checks the existing key file before reuse", () =
 
       const code = await run([
         "import", path,
-        "--port", "1",
-        "--ops-target", opsUrl(),
+        "--url", mutationUrl,
+        "--ops-target", opsUrl,
         "--admin-pass", "throwaway-admin-pass-not-a-secret",
         "--keys-dir", keysDir,
       ]);
 
       expect(code).toBe(1);
-      expect(lastErrors.join("\n")).toContain(`chmod 600 ${keyPath}`);
+      expect(lastErrors.join("\n")).toContain(`chmod 600 ${realpathSync(keyPath)}`);
       expect(readFileSync(keyPath).equals(prior)).toBe(true);
       expect(agentInserts).toHaveLength(0);
       expect(statSync(keyPath).mode & 0o777).toBe(0o644);
@@ -193,8 +434,8 @@ describe("flair#3077 — import checks the existing key file before reuse", () =
       try {
         code = await run([
           "import", path,
-          "--port", "1",
-          "--ops-target", opsUrl(),
+          "--url", mutationUrl,
+          "--ops-target", opsUrl,
           "--admin-pass", "throwaway-admin-pass-not-a-secret",
           "--keys-dir", keysDir,
         ]);

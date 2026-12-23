@@ -41,12 +41,38 @@ const READ_FAILS_MARKER = "read-fails";
 const DELETE_FAILS_MARKER = "delete-fails";
 const DELETE_DROPPED_MARKER = "delete-dropped";
 let afterEventSelection: (() => void) | undefined;
+let afterEventScan: (() => void) | undefined;
 let beforeEventWrite: ((ctx: any) => void) | undefined;
 let afterEventCommit: (() => void) | undefined;
 
 // In-memory OrgEvent store, keyed by id — backs OrgEvent.post()'s ownership read
 // (`databases.flair.OrgEvent.get`) and static put().
 let orgEventStore: Map<string, any>;
+// The sweep compares a row's stored version with the start time its read was
+// given. Versions come from a low counter and read starts from a high one, so
+// a stored row is not ahead of the sweep's clock unless a test sets it so.
+let eventVersion = 1_000;
+let eventReadStart = 1_000_000;
+const orgEventVersions = new Map<string, number>();
+function touchVersion(id: any): void {
+  orgEventVersions.set(String(id), ++eventVersion);
+}
+
+// The start time the sweep's owned transactions are given: scripted values are
+// consumed one per transaction; an empty script follows the default high
+// counter. An unusable value (0) makes keepStartTime refuse that transaction.
+let eventReadStartScript: number[] = [];
+// The handle each owned transaction hands out. One object per transaction, so a
+// test can assert the stored-version read was given the transaction's own handle.
+let eventReadTxn: any = null;
+// Per-id faults for the stored-version read the `ahead` check makes.
+type EntryFault = "throw" | "missing" | "invalid";
+const eventEntryFaults = new Map<string, EntryFault>();
+// Every stored-version read the sweep made, with the options it passed.
+const eventEntryReads: Array<{ id: string; options: any }> = [];
+// Every OrgEvent delete call the sweep made: the row id and the transaction's
+// timestamp at the moment of the call.
+const eventDeletes: Array<{ id: string; timestamp: any }> = [];
 
 // In-memory WorkspaceState store, keyed by id — backs get()/search() for the
 // allowRead/get() ownership-scoping tests below. post()/put() still also set
@@ -133,6 +159,7 @@ class BaseOrgEvent {
     return ctx?.transaction?.writes?.get(id) ?? orgEventStore.get(id) ?? null;
   }
   static delete(id: any, ctx?: any) {
+    eventDeletes.push({ id: String(id), timestamp: ctx?.transaction?.timestamp });
     if (typeof id === "string" && id.includes(DELETE_FAILS_MARKER)) return Promise.reject(new Error("injected delete failure"));
     if (id !== DELETE_DROPPED_MARKER) {
       if (ctx?.transaction?.deletes) ctx.transaction.deletes.push(id);
@@ -152,6 +179,7 @@ const databasesMock = {
         orgEventPut = content;
         beforeEventWrite?.(ctx);
         for (const row of Array.isArray(content) ? content : [content]) {
+          touchVersion(row.id);
           (ctx?.transaction?.writes ?? orgEventStore).set(row.id, { ...row });
         }
         return { ok: true, ...content };
@@ -161,7 +189,19 @@ const databasesMock = {
         beforeEventWrite?.(ctx);
         (ctx?.transaction?.writes ?? orgEventStore).set(id, { ...(orgEventStore.get(id) ?? { id }), ...content });
       },
-      search: async function* () { yield* orgEventStore.values(); afterEventSelection?.(); },
+      search: async function* () { yield* orgEventStore.values(); afterEventScan?.(); afterEventSelection?.(); },
+      primaryStore: {
+        async getEntry(id: any, options?: any) {
+          const key = String(id);
+          eventEntryReads.push({ id: key, options });
+          const fault = eventEntryFaults.get(key);
+          if (fault === "throw") throw new Error("injected stored-version read failure");
+          if (fault === "missing") return {};
+          if (fault === "invalid") return { version: -1 };
+          if (!orgEventVersions.has(key)) touchVersion(key);
+          return { version: orgEventVersions.get(key) };
+        },
+      },
     }),
     Agent: { get: async () => null, search: async () => [] },
   },
@@ -176,7 +216,16 @@ mock.module("harper", () => ({ server: { http: () => {}, getUser: async () => nu
   const previous = ctx.transaction;
   const deletes: string[] = [];
   const writes = new Map();
-  ctx.transaction = { open: 1, deletes, writes };
+  const scripted = eventReadStartScript.shift();
+  // One start time per transaction, chosen once when the transaction is made:
+  // every getTimestamp() on this handle answers the same value.
+  const start = scripted ?? ++eventReadStart;
+  const readTxn = { getTimestamp: () => start };
+  eventReadTxn = readTxn;
+  ctx.transaction = {
+    open: 1, deletes, writes,
+    getReadTxn: () => readTxn,
+  };
   try {
     const result = await cb();
     for (const [id, row] of writes) orgEventStore.set(id, row);
@@ -213,10 +262,16 @@ beforeEach(() => {
   orgEventPut = null;
   orgEventPatch = null;
   afterEventSelection = undefined;
+  afterEventScan = undefined;
   beforeEventWrite = undefined;
   afterEventCommit = undefined;
   workspaceStore = new Map();
   orgEventStore = new Map();
+  eventReadStartScript = [];
+  eventReadTxn = null;
+  eventEntryFaults.clear();
+  eventEntryReads.length = 0;
+  eventDeletes.length = 0;
 });
 
 describe("WorkspaceState.post() — agent-self attribution (no forging)", () => {
@@ -830,6 +885,19 @@ describe("OrgEventMaintenance.post() authorizes from getContext()", () => {
   });
 });
 
+describe("OrgEventMaintenance scan failures", () => {
+  it("rejects a scan that fails after one selected row, and sweeps nothing", async () => {
+    orgEventStore.set("expiry-scan", { id: "expiry-scan", authorId: "agent-a", kind: "status", summary: "expired",
+      createdAt: "2000-01-01T00:00:00.000Z", expiresAt: "2001-01-01T00:00:00.000Z" });
+    afterEventScan = () => { throw new Error("injected scan failure"); };
+    const r: any = new (OrgEventMaintenance as any)();
+    r.getContext = () => ({ request: agentCtx("agent-admin", true) });
+    await expect(r.post({})).rejects.toThrow("injected scan failure");
+    expect(eventDeletes.length, "the partial selection was not swept").toBe(0);
+    expect(orgEventStore.has("expiry-scan"), "the selected row is left in place").toBe(true);
+  });
+});
+
 describe("OrgEventMaintenance deletion counts", () => {
   it("counts committed absence and reports an injected failure separately", async () => {
     for (const id of [DELETE_FAILS_MARKER, "deleted-after-failure"]) {
@@ -840,7 +908,7 @@ describe("OrgEventMaintenance deletion counts", () => {
     }
     const r: any = new (OrgEventMaintenance as any)();
     r.getContext = () => ({ request: agentCtx("agent-admin", true) });
-    expect(await r.post({})).toEqual({ deleted: 1, skipped: 0, failed: 1 });
+    expect(await r.post({})).toEqual({ deleted: 1, skipped: 0, failed: 1, ahead: 0 });
     expect(orgEventStore.has(DELETE_FAILS_MARKER)).toBe(true);
     expect(orgEventStore.has("deleted-after-failure")).toBe(false);
   });
@@ -866,20 +934,85 @@ describe("OrgEventMaintenance skipped selections", () => {
       orgEventStore.set(id, expired());
       const newer = { ...expired(), ...change };
       afterEventSelection = () => { orgEventStore.set(id, newer); };
-      expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+      expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
       expect(orgEventStore.get(id)).toEqual(newer);
     });
   }
 
+  it("skips a selection that became a reserved kind before its re-read even when it is stored above the start time, and reads no stored version", async () => {
+    orgEventStore.set(id, expired());
+    const newer = { ...expired(), kind: "soul.changed" };
+    afterEventSelection = () => { orgEventStore.set(id, newer); };
+    eventReadStartScript = [100];
+    orgEventVersions.set(id, 150);
+    expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
+    expect(orgEventStore.get(id)).toEqual(newer);
+    expect(eventEntryReads.length, "a skipped selection reads no stored version").toBe(0);
+  });
+
   it("skips a selection removed before its transactional read", async () => {
     orgEventStore.set(id, expired());
     afterEventSelection = () => { orgEventStore.delete(id); };
-    expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+    expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
   });
 
   it("skips a resolved delete whose committed row remains", async () => {
     orgEventStore.set(DELETE_DROPPED_MARKER, { ...expired(), id: DELETE_DROPPED_MARKER });
-    expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0 });
+    expect(await sweep()).toEqual({ deleted: 0, skipped: 1, failed: 0, ahead: 0 });
     expect(orgEventStore.has(DELETE_DROPPED_MARKER)).toBe(true);
   });
+});
+
+describe("OrgEventMaintenance stored-version reads", () => {
+  const expiredRow = (id: string) => ({ id, authorId: "agent-a", kind: "status", summary: "expired",
+    createdAt: "2000-01-01T00:00:00.000Z", expiresAt: "2001-01-01T00:00:00.000Z" });
+  const sweep = () => {
+    const r: any = new (OrgEventMaintenance as any)();
+    r.getContext = () => ({ request: agentCtx("agent-admin", true) });
+    return r.post({});
+  };
+
+  it("gives the stored-version read the transaction's own handle, uncached", async () => {
+    orgEventStore.set("expiry-handle", expiredRow("expiry-handle"));
+    expect(await sweep()).toEqual({ deleted: 1, skipped: 0, failed: 0, ahead: 0 });
+    expect(eventEntryReads.length, "one stored-version read for one selected row").toBe(1);
+    expect(eventEntryReads[0].options.uncachedRead, "the read bypasses the cache").toBe(true);
+    expect(eventEntryReads[0].options.transaction, "the read is given the transaction's own handle").toBe(eventReadTxn);
+  });
+
+  it("stages one delete, for the row stored below its start time, and leaves the row stored above it", async () => {
+    // Both rows are stored at 150. The first read is given start time 100, so
+    // that row is stored above it; the second is given 200, below it.
+    const aboveId = "expiry-above";
+    const belowId = "expiry-below";
+    for (const rowId of [aboveId, belowId]) {
+      orgEventStore.set(rowId, { ...expiredRow(rowId), id: rowId });
+      orgEventVersions.set(rowId, 150);
+    }
+    eventReadStartScript = [100, 200];
+    expect(await sweep()).toEqual({ deleted: 1, skipped: 0, failed: 0, ahead: 1 });
+    expect(eventDeletes, "one delete, for the second row, at that attempt's start time").toEqual([{ id: belowId, timestamp: 200 }]);
+    expect(orgEventStore.has(aboveId), "the row stored above its start time is left").toBe(true);
+    expect(orgEventStore.has(belowId), "the row stored below its start time is deleted").toBe(false);
+  });
+
+  for (const [name, fault] of [
+    ["an unusable start time", "start"],
+    ["a stored-version read that throws", "throw"],
+    ["a missing stored version", "missing"],
+    ["an invalid stored version", "invalid"],
+  ] as const) {
+    it(`counts ${name} as failed, skips nothing, leaves that row, and deletes a valid neighbour`, async () => {
+      const bad = `expiry-bad-${fault}`;
+      const good = `expiry-good-${fault}`;
+      if (fault === "start") eventReadStartScript = [0];
+      else eventEntryFaults.set(bad, fault);
+      orgEventStore.set(bad, expiredRow(bad));
+      orgEventStore.set(good, expiredRow(good));
+      expect(await sweep()).toEqual({ deleted: 1, skipped: 0, failed: 1, ahead: 0 });
+      expect(orgEventStore.has(bad), "the refused row is not deleted").toBe(true);
+      expect(eventDeletes.filter((call) => call.id === bad), "no delete was staged for the refused row").toEqual([]);
+      expect(orgEventStore.has(good), "a valid expired neighbour is deleted").toBe(false);
+    });
+  }
 });

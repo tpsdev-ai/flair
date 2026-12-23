@@ -114,8 +114,6 @@ beforeEach(() => {
     pubKeyPath: () => "",
     shouldShowInlineSecretWarning: () => false,
     resolveEffectiveOpsUrl: () => undefined,
-    seedAgentViaOpsApi: async () => {},
-    seedAgentWithLocalHome: async () => {},
     agentRecordIsAdmin: () => false,
   } satisfies AgentCli);
 });

@@ -23,6 +23,8 @@ const CLI_PATH = join(import.meta.dirname ?? __dirname, "..", "..", "dist", "cli
 const sfx = Date.now().toString(36);
 const OMITTED = `p3452-omit-${sfx}`;
 const NULL_KIND = `p3452-null-${sfx}`;
+const SURFACE = `p3452-surface-${sfx}`;
+const UNKNOWN = `p3452-unknown-${sfx}`;
 
 let harper: HarperInstance;
 let scratch: string;
@@ -99,7 +101,7 @@ describe("flair#3452 — promote classifies the stored Agent kind before the upd
 
     const now = new Date().toISOString();
     const base = { name: "agent-a", role: "agent", status: "active", defaultTrustTier: "unverified", createdAt: now, updatedAt: now };
-    for (const [id, extra] of [[OMITTED, {}], [NULL_KIND, { kind: null }]] as const) {
+    for (const [id, extra] of [[OMITTED, {}], [NULL_KIND, { kind: null }], [SURFACE, { kind: "surface" }], [UNKNOWN, { kind: "not-a-kind" }]] as const) {
       const res = await adminOp({
         operation: "insert", table: "Agent",
         records: [{ id, ...base, publicKey: `pk-${id}`, ...extra }],
@@ -141,5 +143,21 @@ describe("flair#3452 — promote classifies the stored Agent kind before the upd
     expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(1);
     expect(r.stderr).toContain("principal_policy_invalid");
     expect(await rawRow(NULL_KIND)).toEqual(before);
+  }, 60_000);
+
+  test("promote on a surface row exits 1 surface_principal_dormant and leaves the row unchanged", async () => {
+    const before = await rawRow(SURFACE);
+    const r = await runCli(["principal", "promote", SURFACE, "endorsed", "--ops-port", String(opsPort()), "--admin-pass", adminPass(), "--admin-user", harper.admin.username]);
+    expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(1);
+    expect(r.stderr).toContain("surface_principal_dormant");
+    expect(await rawRow(SURFACE)).toEqual(before);
+  }, 60_000);
+
+  test("promote on an unknown-kind row exits 1 principal_policy_invalid and leaves the row unchanged", async () => {
+    const before = await rawRow(UNKNOWN);
+    const r = await runCli(["principal", "promote", UNKNOWN, "endorsed", "--ops-port", String(opsPort()), "--admin-pass", adminPass(), "--admin-user", harper.admin.username]);
+    expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(1);
+    expect(r.stderr).toContain("principal_policy_invalid");
+    expect(await rawRow(UNKNOWN)).toEqual(before);
   }, 60_000);
 });

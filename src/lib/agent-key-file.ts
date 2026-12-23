@@ -557,9 +557,14 @@ function removePublishedKey(privateKeyPath: string, identity: KeyFileIdentity): 
  * unchecked.
  */
 export function ensureAgentKeysDir(keysDir: string): void {
+  prepareAgentKeysDir(keysDir, "create");
+}
+
+function prepareAgentKeysDir(keysDir: string, mode: "create" | "existing"): boolean {
   if (WIN32) {
+    if (mode === "existing") return !!lstatSync(keysDir, { throwIfNoEntry: false });
     mkdirSync(keysDir, { recursive: true });
-    return;
+    return true;
   }
 
   const uid = currentUid();
@@ -575,6 +580,7 @@ export function ensureAgentKeysDir(keysDir: string): void {
   }
 
   if (missing) {
+    if (mode === "existing") return false;
     // The directory is owner-only from creation: the umask can only narrow the
     // mode, never widen it past 0700. No later chmod is involved.
     testHooks?.beforeKeysDirCreate?.(keysDir);
@@ -602,7 +608,7 @@ export function ensureAgentKeysDir(keysDir: string): void {
       // mkdir; its entry in its parent still needs the same sync.
       syncKeysParent(resolved, `keys directory ${keysDir}`);
     }
-    return;
+    return true;
   }
 
   const resolved = realpathSync.native(keysDir);
@@ -612,6 +618,7 @@ export function ensureAgentKeysDir(keysDir: string): void {
   // A retry repeats the sync of the keys directory's own entry in its parent.
   // Upper levels a recursive first run created are synced only by that first run.
   syncKeysParent(resolved, `keys directory ${keysDir}`);
+  return true;
 }
 
 /**
@@ -1013,6 +1020,20 @@ export function replaceAgentKeyFile(privateKeyPath: string, stagedPath: string):
   }
 }
 
+function checkedAgentKey(privateKeyPath: string) {
+  const keyPath = WIN32
+    ? privateKeyPath
+    : join(resolveAgentKeysDir(dirname(privateKeyPath)).path, basename(privateKeyPath));
+  const existing = readExistingAgentKey(keyPath);
+  if (existing) syncReusedAgentKeyDir(keyPath);
+  return { keyPath, existing };
+}
+
+export function readAgentKeyForReuse(keysDir: string, privateKeyPath: string): Uint8Array | null {
+  if (!prepareAgentKeysDir(keysDir, "existing")) return null;
+  return checkedAgentKey(privateKeyPath).existing;
+}
+
 /**
  * Reuse the key at `privateKeyPath` when it exists, otherwise write the bytes
  * `create` returns. An occupied path wins over `create` (an export that
@@ -1026,14 +1047,8 @@ export function readOrCreateAgentKey(
   privateKeyPath: string,
   create: () => string | Uint8Array,
 ): AgentKeyFileContents {
-  const keyPath = WIN32
-    ? privateKeyPath
-    : join(resolveAgentKeysDir(dirname(privateKeyPath)).path, basename(privateKeyPath));
-  const existing = readExistingAgentKey(keyPath);
-  if (existing) {
-    syncReusedAgentKeyDir(keyPath);
-    return { bytes: existing, created: false };
-  }
+  const { keyPath, existing } = checkedAgentKey(privateKeyPath);
+  if (existing) return { bytes: existing, created: false };
 
   const data = create();
   try {

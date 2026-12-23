@@ -7,8 +7,7 @@
  * manual DER prefix, no hand-written PKCS8.
  *
  * Isolated because it drives the real commander `program` (process-global) and
- * starts an HTTP server that stands in for both the ops-API insert and the
- * authenticated read.
+ * starts HTTP listeners for registration and the authenticated read.
  *
  * SECURITY: every key here is generated in-test (or by `agent add` into a
  * throwaway tmp HOME). No real key from ~/.flair/keys is read, and no key bytes
@@ -34,6 +33,7 @@ import {
   generateKeyPairSync,
   randomBytes,
 } from "node:crypto";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { program } from "../../src/cli.js";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
@@ -59,8 +59,8 @@ let baseUrl: string;
 let registeredPubKey: Buffer | null;
 let readAuthHeader: string | null;
 let readPath: string | null;
-/** Rows `agent add` has inserted. Lookups and the post-insert read-back read this. */
-let agents: Map<string, { id: string; name?: string; publicKey?: string }>;
+let ops: Server;
+let restoreGuard: () => void;
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -73,39 +73,28 @@ beforeEach(async () => {
   registeredPubKey = null;
   readAuthHeader = null;
   readPath = null;
-  agents = new Map();
+  restoreGuard = simulateProvableInstances();
+  ops = createServer((req, res) => {
+    req.resume();
+    json(res, 200, []);
+  });
+  await new Promise<void>((resolve) => ops.listen(0, "127.0.0.1", () => resolve()));
 
   server = createServer((req: IncomingMessage, res: ServerResponse) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       if (req.method === "POST") {
-        // `flair agent add` looks the id up, inserts, then reads the row back.
-        // Answer those the way Harper's operations API does: an array of rows,
-        // and an insert that is visible to the following search.
-        let payload: { operation?: string; table?: string; search_value?: string; records?: Array<{ id?: string; name?: string; publicKey?: string }> } = {};
-        try {
-          payload = JSON.parse(body || "{}");
-        } catch {
-          /* not the ops body we care about */
-        }
-        if (payload.operation === "search_by_value" && payload.table === "Agent") {
-          const row = agents.get(String(payload.search_value ?? ""));
-          return json(res, 200, row ? [row] : []);
-        }
-        const rec = payload.records?.[0];
-        const pub = rec?.publicKey;
-        if (typeof pub === "string") registeredPubKey = Buffer.from(pub, "base64url");
-        if (
-          payload.operation === "insert" &&
-          payload.table === "Agent" &&
-          rec &&
-          typeof rec.id === "string" &&
-          !agents.has(rec.id)
-        ) {
-          agents.set(rec.id, { id: rec.id, name: rec.name, publicKey: pub });
-        }
-        return json(res, 200, { ok: true });
+        const command = JSON.parse(body);
+        if (req.url !== "/AgentAdminMutation") return json(res, 404, {});
+        if (command.op === "prepare") return json(res, 200, { ...command, mode: "bootstrap", protocol: 1, version: null });
+        if (command.op !== "insertAgent") return json(res, 400, {});
+        const { id, publicKey } = command;
+        registeredPubKey = Buffer.from(publicKey, "base64url");
+        const now = new Date().toISOString();
+        return json(res, 200, { op: command.op, effect: "inserted", inserted_hashes: [id], skipped_hashes: [],
+          stored: { id, publicKey, name: id, displayName: id, kind: "agent", type: "agent", admin: false,
+            defaultTrustTier: "unverified", status: "active", createdAt: now, updatedAt: now, originatorInstanceId: null } });
       }
       // The authenticated read from the client.
       readPath = req.url ?? null;
@@ -118,6 +107,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  restoreGuard();
+  await new Promise<void>((resolve) => ops.close(() => resolve()));
   await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
   rmSync(tmpHome, { recursive: true, force: true });
 });
@@ -126,6 +117,8 @@ afterEach(async () => {
  *  stdout is silenced so the printed PUBLIC key never lands in CI logs (the task's
  *  no-key-values rule); errors still surface on stderr. */
 async function agentAdd(id: string): Promise<void> {
+  const saved = process.exitCode;
+  process.exitCode = 0;
   const logSpy = spyOn(console, "log").mockImplementation(() => {});
   try {
     await program.parseAsync([
@@ -134,14 +127,16 @@ async function agentAdd(id: string): Promise<void> {
       "agent",
       "add",
       id,
-      "--ops-target",
-      baseUrl,
+      "--target", baseUrl,
+      "--ops-target", `http://127.0.0.1:${(ops.address() as { port: number }).port}`,
       "--admin-pass",
       "throwaway-admin-pass-not-a-secret",
       "--keys-dir",
       keysDir,
     ]);
+    expect(process.exitCode).toBe(0);
   } finally {
+    process.exitCode = saved;
     logSpy.mockRestore();
   }
 }

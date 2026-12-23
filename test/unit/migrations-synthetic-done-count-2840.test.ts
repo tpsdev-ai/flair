@@ -109,7 +109,8 @@ function makeTable(seed: Row[]) {
   const originalTransaction = (globalThis as any).transaction;
   (globalThis as any).transaction = async (ctx: any, fn: (txn: any) => Promise<unknown>) => {
     const staged: { id: string; patch: Row }[] = [];
-    ctx.transaction = { staged };
+    // A read handle with a start time, as Harper's transaction exposes one.
+    ctx.transaction = { staged, timestamp: 0, getReadTxn: () => ({ getTimestamp: () => 1_700_000_000_000 }) };
     const result = await fn(ctx);
     let prior: Row | null = null;
     for (const entry of staged) {

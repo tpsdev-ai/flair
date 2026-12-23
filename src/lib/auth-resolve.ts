@@ -101,6 +101,7 @@ import {
   isLoopbackHostname,
   isOperatorSupplied,
   type AdminCredentialSource,
+  type ProvisionedAdminSource,
 } from "./guarded-instance-fetch.js";
 
 export { isConnectPhaseFailure, REFUSED_CODES } from "./connect-phase.js";
@@ -2100,16 +2101,38 @@ export async function authedRequest(
   }
 }
 
+// flair#2084 — each administrator password `flair init` provisioning selected
+// in this process, and how the init recovery names it (recordProvisionedAdminPass).
+const provisionedAdminPasses = new Map<string, ProvisionedAdminSource>();
+
+/**
+ * Name the administrator password provisioning selected as the init recovery
+ * selects it (flair#2084): a created or updated administrator with
+ * ~/.tps/secrets/flair-fabric-hdb, a reused cluster administrator with a file
+ * holding its own password. The name is a label only, used when neither
+ * --admin-pass nor --admin-pass-file supplied the password (adminPassSource
+ * checks those first).
+ */
+export function recordProvisionedAdminPass(pass: string, principal: { username: string; created: boolean }): void {
+  provisionedAdminPasses.set(pass, principal.created
+    ? `administrator '${principal.username}' (~/.tps/secrets/flair-fabric-hdb)`
+    : `cluster administrator '${principal.username}' (a file holding its own password)`);
+}
+
 /**
  * Where an admin password a direct send resolved came from, as the guard's
  * intent rule names it (flair#3232): the flag, when this command's own
- * --admin-pass or --admin-pass-file gave it; else FLAIR_ADMIN_PASS or
- * HDB_ADMIN_PASSWORD, when it equals that variable; else ~/.flair/admin-pass.
- * Each answer other than a flag is an ambient source.
+ * --admin-pass or --admin-pass-file gave it; else the provisioned
+ * administrator, when `flair init` provisioning selected it
+ * (recordProvisionedAdminPass); else FLAIR_ADMIN_PASS or HDB_ADMIN_PASSWORD,
+ * when it equals that variable; else ~/.flair/admin-pass. Each answer other
+ * than a flag is an ambient source.
  */
 export function adminPassSource(pass: string): AdminCredentialSource {
   const flag = operatorAdminPasses.get(pass);
   if (flag !== undefined) return flag;
+  const provisioned = provisionedAdminPasses.get(pass);
+  if (provisioned !== undefined) return provisioned;
   if (process.env.FLAIR_ADMIN_PASS && pass === process.env.FLAIR_ADMIN_PASS) return "FLAIR_ADMIN_PASS";
   if (process.env.HDB_ADMIN_PASSWORD && pass === process.env.HDB_ADMIN_PASSWORD) return "HDB_ADMIN_PASSWORD";
   return "~/.flair/admin-pass";

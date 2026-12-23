@@ -21,10 +21,12 @@ describe("mutation manifest CI wiring", () => {
     expect(body).toContain("run: bun test test/mutations-selftest/");
   });
 
-  test("the required aggregate names the job and its explicit result", () => {
+  test("the aggregate names all four dependencies and checks the three test-job results", () => {
     const gate = jobBody("test-integration-gate");
-    expect(gate).toContain("needs: [test-integration, test-mutations]");
-    expect(gate).toContain('if [ "${{ needs.test-mutations.result }}" != "success" ]; then');
+    expect(gate).toContain("needs: [test-integration, test-mutations, agent-write-serialization, queue-verdict]");
+    for (const job of ["test-integration", "test-mutations", "agent-write-serialization"]) {
+      expect(gate).toContain(`if [ "\${{ needs.${job}.result }}" != "success" ]; then`);
+    }
   });
 
   test("the old pilot step is gone", () => {

@@ -12,8 +12,8 @@
  * never shows the caller's input. With no count (the server reported no
  * replacement), the text is the result's content, else the input.
  *
- * Most cases use a FlairClient stand-in; the last block runs the real SDK over
- * a stand-in fetch. The real-SDK/real-Harper counterpart is
+ * Most cases use a FlairClient stand-in; the last block drives the stdio
+ * handler directly with a write stub. The real-SDK/real-Harper counterpart is
  * test/integration/memory-write-redaction-2407.test.ts.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -287,5 +287,44 @@ describe("flair#2541 — skill_store previews the STORED text and trigger and re
     expect(text).not.toContain(TOKEN);
     expect(res.structuredContent?.redactedValues).toBe(2);
     expect(res.structuredContent?.contentWithheld).toBeUndefined();
+  });
+});
+
+describe("flair#3475 — memory_store's answer says what happened", () => {
+  const store = (result: Record<string, unknown>) =>
+    STDIO_TOOL_HANDLERS.memory_store({ content: "a note", tags: [] }, ctxWith({ write: async () => result }) as any);
+
+  const rows: Array<{ name: string; answer: Record<string, unknown>; similarTo?: string }> = [
+    { name: "an ordinary fresh write", answer: { id: "mem-2", written: true, deduplicated: false } },
+    { name: "deduplicated:false with an id", answer: { id: "mem-2", written: true, deduplicated: false, matchedId: "old" } },
+    { name: 'deduplicated as the string "true"', answer: { id: "mem-2", written: true, deduplicated: "true", matchedId: "old" } },
+    { name: "matchedId as a number", answer: { id: "mem-2", written: true, deduplicated: true, matchedId: 7 } },
+    { name: "matchedId as an empty string", answer: { id: "mem-2", written: true, deduplicated: true, matchedId: "" } },
+    { name: "deduplicated:true with no matchedId", answer: { id: "mem-2", written: true, deduplicated: true } },
+    { name: "the good match", answer: { id: "mem-2", written: true, deduplicated: true, matchedId: "old" }, similarTo: "old" },
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const res: any = await store(row.answer);
+      if (row.similarTo === undefined) expect(res.structuredContent).not.toHaveProperty("similarTo");
+      else expect(res.structuredContent.similarTo).toBe(row.similarTo);
+      expect(res.structuredContent).not.toHaveProperty("deduplicated");
+      expect(res.structuredContent).not.toHaveProperty("matchedId");
+      expect(res.structuredContent.written).toBe(true);
+      expect(res.structuredContent.id).toBe(row.answer.id);
+      if (row.similarTo === undefined) expect(res.content[0].text).not.toContain("similar to existing memory");
+      else expect(res.content[0].text).toContain(`similar to existing memory id=${row.similarTo} — both are kept`);
+    });
+  }
+
+  test("a redacted match names the record; a redacted match without an id does not", async () => {
+    const redacted = { id: "mem-2", written: true, deduplicated: true, redactedValues: 1, content: STORED };
+    const matched: any = await store({ ...redacted, matchedId: "old" });
+    expect(matched.structuredContent).toStrictEqual({ id: "mem-2", written: true, redactedValues: 1, similarTo: "old" });
+    expect(matched.content[0].text).toContain("similar to existing memory id=old — both are kept");
+    const unnamed: any = await store(redacted);
+    expect(unnamed.structuredContent).toStrictEqual({ id: "mem-2", written: true, redactedValues: 1 });
+    expect(unnamed.content[0].text).not.toContain("similar to existing memory");
   });
 });
