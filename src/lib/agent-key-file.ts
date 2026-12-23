@@ -11,14 +11,13 @@
  *     prefix below `/` of the caller's path before the keys directory is
  *     checked as written, one lstat per prefix, stopping at the first missing
  *     one; after the missing directories are created the whole written path is
- *     checked again, never normalizing `..`, so
- *     the kernel follows earlier links when it resolves a longer prefix. The
- *     same path is then walked component by component, following links, so
- *     every directory and link the system passes on the way is checked,
- *     including the hops inside a link's target; a component missing inside a
- *     link's target is refused. A
- *     symlink component must be owned by the current user or
- *     root; a directory component must be owned by the current user or root
+ *     checked again, never normalizing `..`, so the kernel follows earlier links
+ *     when it resolves a longer prefix. Each time the path is then walked
+ *     component by component, following links, so `/` and every directory and
+ *     link the system passes on the way are checked, those in a link's target
+ *     included; a component missing in a link's target and a path with more
+ *     than 32 links are refused. A symlink component must be owned by the
+ *     current user or root; a directory component must be owned by the current user or root
  *     and must not be group- or world-writable unless it carries the sticky
  *     bit. An owned group- or world-writable ancestor inside a real
  *     (non-symlink) flair home is allowed here and tightened by the
@@ -258,6 +257,14 @@ function unsafeAncestorRefusal(keysDir: string, ancestor: string, st: Stats, own
   );
 }
 
+/** Refuse a link another user owns. */
+function foreignLinkRefusal(keysDir: string, link: string, owner: number): AgentKeyFileRefusal {
+  return new AgentKeyFileRefusal(
+    `keys directory ${keysDir} has symbolic-link component ${link} owned by uid ${owner}, ` +
+      `which is neither root nor the current user. Replace that link with a directory owned by root or the current user, then retry`,
+  );
+}
+
 /** The flair home path as written; the written-path check defers tightening of an owned directory at or below it to the resolved-path check. */
 function writtenFlairHome(): string {
   return dirname(defaultKeysDir());
@@ -361,7 +368,8 @@ function assertKeysDirNotSymlink(keysDir: string): void {
   try {
     st = lstatSync(final);
   } catch (error) {
-    if (errnoCode(error) === "ENOENT") return;
+    // Too many links on the way (ELOOP): the walk or the caller's next lookup reports it.
+    if (["ENOENT", "ELOOP"].includes(errnoCode(error) ?? "")) return;
     throw error;
   }
   if (st.isSymbolicLink()) {
@@ -372,60 +380,37 @@ function assertKeysDirNotSymlink(keysDir: string): void {
 }
 
 /**
- * Walk the whole path to the keys directory, following links, and check every
- * link and directory the system passes on the way, including the hops inside a
- * link's target. The keys directory component itself is left to
- * checkAgentKeysDir (it must be a real directory, and an owned one with group
- * or world bits is tightened there). A missing component outside a link's
- * target passes: the caller creates it and checks the path again. A missing
- * component inside a link's target is refused, as for the manifest directory.
+ * Walk the path to the keys directory, following links, and check every link
+ * and directory the system passes on the way, `/` and the ones in a link's
+ * target included. The keys directory itself is left to checkAgentKeysDir. A
+ * component missing on the path as written passes: the caller creates it and
+ * checks the path again. One missing in a link's target is refused.
  */
 function checkKeysPathWalk(keysDir: string, uid: number): void {
   const home = flairHomeDir();
   for (const step of walkPathComponents(keysDir)) {
     if (step.kind === "directory") {
-      if (step.path === sep) checkAncestorOrTighten(keysDir, step.path, lstatSync(step.path), uid, home);
-      continue;
-    }
-    if (step.kind === "missing") {
-      if (!step.inLinkTarget) return;
+      const st = lstatSync(step.path);
+      const owner = componentOwner(step.path, st);
+      const othersCanWrite = (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0;
+      // An owned one at or below the real flair home passes here: the
+      // resolved-path check tightens it when it is on the resolved path.
+      const inFlairHome = owner === uid && home !== undefined && isInside(step.path, home);
+      if ((owner !== 0 && owner !== uid) || (othersCanWrite && !inFlairHome)) {
+        throw unsafeAncestorRefusal(keysDir, step.path, st, owner);
+      }
+    } else if (step.kind === "link") {
+      const owner = componentOwner(step.path, step.st);
+      if (owner !== 0 && owner !== uid) throw foreignLinkRefusal(keysDir, step.path, owner);
+    } else if (step.kind === "missing" && step.inLinkTarget) {
       throw new AgentKeyFileRefusal(
         `keys directory ${keysDir}: symlink ${step.link} leads to ${step.path}, which does not exist; ` +
           "create that directory or correct the link, then retry",
       );
-    }
-    if (step.kind === "too-many-links") {
+    } else if (step.kind === "too-many-links") {
       throw new AgentKeyFileRefusal(
         `keys directory ${keysDir} passes more than ${step.limit} symlinks; correct the link ${step.path}, then retry`,
       );
-    }
-    if (step.kind === "link") {
-      const owner = componentOwner(step.path, step.st);
-      if (owner !== 0 && owner !== uid) {
-        throw new AgentKeyFileRefusal(
-          `keys directory ${keysDir} has symbolic-link component ${step.path} owned by uid ${owner}, ` +
-            `which is neither root nor the current user. Replace that link with a directory owned by root or the current user, then retry`,
-        );
-      }
-      continue;
-    }
-    if (step.kind === "entry") {
-      if (step.final || !step.st.isDirectory()) continue;
-      const owner = componentOwner(step.path, step.st);
-      if (owner !== 0 && owner !== uid) {
-        throw unsafeAncestorRefusal(keysDir, step.path, step.st, owner);
-      }
-      const otherWritable = (step.st.mode & 0o022) !== 0;
-      const sticky = (step.st.mode & 0o1000) !== 0;
-      // As written, an owned ancestor at or below flair's home is tightened by
-      // the resolved-path check; a hop inside a link's target is allowed only
-      // when it is at or below the real flair home, and is tightened there too.
-      const allowed =
-        owner === uid &&
-        (step.inLinkTarget ? home !== undefined && isInside(step.path, home) : insideWrittenFlairHome(step.path));
-      if (otherWritable && !sticky && !allowed) {
-        throw unsafeAncestorRefusal(keysDir, step.path, step.st, owner);
-      }
     }
   }
 }
@@ -443,16 +428,14 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
     try {
       st = lstatSync(prefix);
     } catch (error) {
-      if (errnoCode(error) === "ENOENT") break;
+      // The walk below reports a missing component and a path with too many links.
+      if (["ENOENT", "ELOOP"].includes(errnoCode(error) ?? "")) break;
       throw error;
     }
     if (st.isSymbolicLink()) {
       const owner = componentOwner(prefix, st);
       if (owner !== 0 && owner !== uid) {
-        throw new AgentKeyFileRefusal(
-          `keys directory ${keysDir} has symbolic-link component ${prefix} owned by uid ${owner}, ` +
-            `which is neither root nor the current user. Replace that link with a directory owned by root or the current user, then retry`,
-        );
+        throw foreignLinkRefusal(keysDir, prefix, owner);
       }
       continue;
     }

@@ -1921,3 +1921,150 @@ test.skipIf(process.platform === "win32")("a link that leads to a missing direct
   expect(existsSync(join(home, "missing-dir"))).toBe(false);
   expect(existsSync(dir)).toBe(false);
 });
+
+const posixOnly = test.skipIf(process.platform === "win32" || typeof process.getuid !== "function");
+
+/** The three ways a command meets the keys directory: write a new key, reuse one, rotate one. */
+const KEYS_DIR_USES: Array<[string, (dir: string) => unknown]> = [
+  ["create", (dir) => {
+    ensureAgentKeysDir(dir);
+    return createAgentKeyFile(join(dir, "agent-b.key"), Buffer.alloc(32, 2));
+  }],
+  ["reuse", (dir) => readAgentKeyForReuse(dir, join(dir, "agent-a.key"))],
+  ["rotate", (dir) => {
+    ensureAgentKeysDir(dir);
+    return readAgentKeyForRotation(join(dir, "agent-a.key"));
+  }],
+];
+
+/** Run `use`, require an error and an unchanged tree below `root`, and return the error. */
+function refusalWithoutChange(root: string, use: () => unknown): Error {
+  const before = snapshotTree(root);
+  let caught: unknown;
+  try {
+    use();
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(Error);
+  expect(snapshotTree(root)).toEqual(before);
+  return caught as Error;
+}
+
+posixOnly("a group-writable flair home is tightened when the home directory is reached through a link", () => {
+  for (const [name, use] of KEYS_DIR_USES) {
+    const root = tempDir("flair-keyfile-3077-");
+    const sub = join(root, "data", "user", ".flair", "sub");
+    mkdirSync(join(sub, "keys"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(sub, "keys", "agent-a.key"), Buffer.alloc(32, 9), { mode: 0o600 });
+    chmodSync(dirname(sub), 0o775);
+    chmodSync(sub, 0o775);
+    symlinkSync("data", join(root, "home"));
+    const home = join(root, "home", "user");
+    withHome(home, () => use(join(home, ".flair", "sub", "keys")));
+    expect(statSync(dirname(sub)).mode & 0o7777, name).toBe(0o755);
+    expect(statSync(sub).mode & 0o7777, name).toBe(0o755);
+  }
+});
+
+posixOnly("a group-writable flair home is tightened when a link outside it leads to it", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  mkdirSync(join(home, ".flair"));
+  chmodSync(join(home, ".flair"), 0o775);
+  symlinkSync(join(home, ".flair"), join(home, "short"));
+  withHome(home, () => ensureAgentKeysDir(join(home, "short", "keys")));
+  expect(statSync(join(home, ".flair")).mode & 0o7777).toBe(0o755);
+  expect(statSync(join(home, ".flair", "keys")).mode & 0o7777).toBe(0o700);
+});
+
+posixOnly("a keys directory that others can write to is tightened, written with or without a trailing slash", () => {
+  for (const end of ["", "/"]) {
+    const dir = join(tempDir("flair-keyfile-3077-"), "keys");
+    mkdirSync(dir);
+    chmodSync(dir, 0o777);
+    ensureAgentKeysDir(dir + end);
+    expect(statSync(dir).mode & 0o7777).toBe(0o700);
+  }
+});
+
+posixOnly("with an existing keys directory, a directory that is only passed on the way through a link is checked for create, reuse and rotate", () => {
+  const uid = process.getuid!();
+  for (const [name, use] of KEYS_DIR_USES) {
+    const root = tempDir("flair-keyfile-3077-");
+    const dir = join(root, "above", "keys");
+    const holder = join(root, "holder");
+    mkdirSync(join(root, "safe", "keys"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(root, "safe", "keys", "agent-a.key"), Buffer.alloc(32, 9), { mode: 0o600 });
+    mkdirSync(holder);
+    mkdirSync(join(root, ".flair"), { mode: 0o700 }); // a real flair home, which none of these paths enters
+    const useIt = () => withHome(root, () => use(dir));
+    // The resolved path is <root>/safe/keys: only the walk meets `holder` and `inner`.
+    symlinkSync(join(root, "safe"), join(holder, "inner"));
+    symlinkSync(join(holder, "inner"), join(root, "above"));
+
+    chmodSync(holder, 0o777);
+    const writable = refusalWithoutChange(root, useIt);
+    expect(writable, name).toBeInstanceOf(AgentKeyFileRefusal);
+    expect(writable.message, name).toContain(`has ancestor ${holder} owned by uid ${uid} with mode 0777`);
+    chmodSync(holder, 0o755);
+
+    for (const [foreign, text] of [
+      [holder, `has ancestor ${holder} owned by uid ${uid + 1} with mode 0755`],
+      [join(holder, "inner"), `has symbolic-link component ${join(holder, "inner")} owned by uid ${uid + 1}`],
+      ["/", `has ancestor / owned by uid ${uid + 1}`],
+    ] as const) {
+      setAgentKeyFileTestHooks({ componentOwner: (path) => (path === foreign ? uid + 1 : undefined) });
+      const refusal = refusalWithoutChange(root, useIt);
+      expect(refusal, name).toBeInstanceOf(AgentKeyFileRefusal);
+      expect(refusal.message, name).toContain(text);
+    }
+
+    // Root may own both, and the sticky bit makes a shared directory acceptable.
+    chmodSync(holder, 0o1777);
+    setAgentKeyFileTestHooks({ componentOwner: (path) => (path.startsWith(holder) ? 0 : undefined) });
+    useIt();
+    setAgentKeyFileTestHooks(undefined);
+  }
+});
+
+test.skipIf(process.platform === "win32" || !process.getuid?.())("a root-owned directory below the flair home that others can write to is refused for a user who is not root", () => {
+  const home = tempDir("flair-keyfile-3077-");
+  const sub = join(home, ".flair", "sub");
+  mkdirSync(join(sub, "keys"), { recursive: true, mode: 0o700 });
+  chmodSync(sub, 0o777);
+  symlinkSync(sub, join(home, "short"));
+  setAgentKeyFileTestHooks({ componentOwner: (path) => (path === sub ? 0 : undefined) });
+  const refusal = refusalWithoutChange(home, () => withHome(home, () => ensureAgentKeysDir(join(home, "short", "keys"))));
+  expect(refusal).toBeInstanceOf(AgentKeyFileRefusal);
+  expect(refusal.message).toContain(`has ancestor ${sub} owned by uid 0 with mode 0777`);
+});
+
+posixOnly("a keys path through 32 links is accepted, through 33 or a circle refused", () => {
+  const root = tempDir("flair-keyfile-3077-");
+  mkdirSync(join(root, "link0"), { mode: 0o700 });
+  for (let i = 1; i <= 33; i += 1) symlinkSync(`link${i - 1}`, join(root, `link${i}`));
+  symlinkSync("circle", join(root, "circle"));
+  for (const [dir, link] of [
+    [join(root, "link33", "keys"), "link1"],
+    [join(root, "circle", "keys"), "circle"],
+    [join(root, "circle", "sub", "keys"), "circle"],
+  ] as const) {
+    const refusal = refusalWithoutChange(root, () => ensureAgentKeysDir(dir));
+    expect(refusal).toBeInstanceOf(AgentKeyFileRefusal);
+    expect(refusal.message).toContain(`passes more than 32 symlinks; correct the link ${join(root, link)}, then retry`);
+  }
+  ensureAgentKeysDir(join(root, "link32", "keys"));
+  expect(statSync(join(root, "link0", "keys")).mode & 0o777).toBe(0o700);
+});
+
+posixOnly("a regular file in the middle of the keys path stops the command and changes nothing", () => {
+  const root = tempDir("flair-keyfile-3077-");
+  writeFileSync(join(root, "file"), "x");
+  symlinkSync(join(root, "file", "sub"), join(root, "above"));
+  for (const dir of [join(root, "file", "keys"), join(root, "file", "sub", "keys"), join(root, "above", "keys")]) {
+    for (const [, use] of KEYS_DIR_USES) {
+      const error = refusalWithoutChange(root, () => use(dir));
+      expect((error as NodeJS.ErrnoException).code).toBe("ENOTDIR");
+    }
+  }
+});

@@ -1,17 +1,17 @@
 /**
  * path-walk.ts — walk a path one component at a time, following links.
  *
- * Every component is lstat'ed once. The walk yields the directory it is about
- * to enter, then the entry it met; a link reports its target and the walk
- * continues at the target, so the caller sees every directory and link the
- * system passes on the way as well. `inLinkTarget` tells the caller whether an
- * entry belongs to the path of a link this walk followed; `final` marks the
- * last component of the caller's path as written. `link` is the last link the
- * caller met on the written path, for a message about its target.
+ * The walk yields each directory before it looks up the next component in it,
+ * and each link before it follows that link, so the caller sees every directory
+ * and link the system passes on the way, those of a link's target included.
+ * Yielded paths contain no link above their last component. The walk does not
+ * check that a path it enters, or the `end` it arrives at, is a directory.
  *
- * Links are followed up to `limit` times on one path; a longer chain is
- * reported instead of followed, so a circle ends. The caller decides what an
- * entry means: the walk only reads the file system and reports what it sees.
+ * For a missing component, `inLinkTarget` says whether it belongs to the target
+ * of a link this walk followed, and `link` is the last link met on the path as
+ * written. Links are followed up to `limit` times on one path; the next one is
+ * reported instead of followed, so a circle ends. The walk only reads the file
+ * system: the caller decides what each step means.
  */
 import { lstatSync, readlinkSync } from "node:fs";
 import type { Stats } from "node:fs";
@@ -21,11 +21,10 @@ import { join, sep } from "node:path";
 export const MAX_PATH_WALK_LINKS = 32;
 
 export type PathWalkStep =
-  | { kind: "directory"; path: string; final: boolean }
-  | { kind: "entry"; path: string; st: Stats; inLinkTarget: boolean; final: boolean; link: string }
-  | { kind: "link"; path: string; st: Stats; inLinkTarget: boolean; final: boolean; link: string }
-  | { kind: "missing"; path: string; inLinkTarget: boolean; final: boolean; link: string }
-  | { kind: "too-many-links"; path: string; link: string; limit: number }
+  | { kind: "directory"; path: string }
+  | { kind: "link"; path: string; st: Stats }
+  | { kind: "missing"; path: string; inLinkTarget: boolean; link: string }
+  | { kind: "too-many-links"; path: string; limit: number }
   | { kind: "end"; path: string };
 
 function partsOf(path: string): string[] {
@@ -41,29 +40,27 @@ export function* walkPathComponents(path: string, limit = MAX_PATH_WALK_LINKS): 
   // A path without links; every directory above it was yielded.
   let current: string = sep;
   while (pending.length > 0) {
-    yield { kind: "directory", path: current, final: false };
+    yield { kind: "directory", path: current };
     // `current` holds no link, so join resolves a `..` as the system does.
     const next = join(current, pending.shift() as string);
     const inLinkTarget = pending.length >= writtenLeft;
     if (!inLinkTarget) writtenLeft = pending.length;
-    const final = pending.length === 0;
     let st: Stats;
     try {
       st = lstatSync(next);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
-      yield { kind: "missing", path: next, inLinkTarget, final, link };
+      yield { kind: "missing", path: next, inLinkTarget, link };
       return;
     }
     if (!st.isSymbolicLink()) {
-      yield { kind: "entry", path: next, st, inLinkTarget, final, link };
       current = next;
       continue;
     }
-    yield { kind: "link", path: next, st, inLinkTarget, final, link };
+    yield { kind: "link", path: next, st };
     links += 1;
     if (links > limit) {
-      yield { kind: "too-many-links", path: next, link, limit };
+      yield { kind: "too-many-links", path: next, limit };
       return;
     }
     if (!inLinkTarget) link = next;
