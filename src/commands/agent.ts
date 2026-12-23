@@ -1442,10 +1442,10 @@ export function register(program: Command): void {
         // `rem light` has no option for the operations endpoint or the administrator, and it
         // sends an administrator password from the environment only when it can prove the
         // instance's two ports. Otherwise a FLAIR_AGENT_ID signs before its --agent.
-        const light = `FLAIR_URL=${instance.baseUrl}/ FLAIR_OPS_TARGET=${instance.opsUrl} flair rem light`;
+        const target = `FLAIR_URL=${instance.baseUrl}/ FLAIR_OPS_TARGET=${instance.opsUrl}`;
         const cleanup = isValidAgentId(id)
-          ? `\`${light} --agent ${id}\``
-          : `a fleet-wide \`${light}\`, with FLAIR_AGENT_ID unset (the id is outside the agent-ID rule; ` +
+          ? `\`${target} flair rem light --agent ${id}\``
+          : `a fleet-wide \`${target} flair rem light\`, with FLAIR_AGENT_ID unset (the id is outside the agent-ID rule; ` +
             "that run also expires and archives other agents' eligible rows)";
         console.error(
           `Error: ${leftoverPointers.length} memory pointer row(s) for '${id}' point to a Memory that is no longer stored: ${leftoverPointers.join(", ")}. ` +

@@ -124,16 +124,6 @@ const OTHER_COMMAND_REFERENCES: Array<Exemption & { command: string; why: string
     command: "principal add",
     why: "the invocation is `flair principal add <id> --admin`, built from a constant",
   },
-  {
-    // `${light} --agent ${id}`: `light` holds "FLAIR_URL=… flair rem light",
-    // and the scan does not substitute identifiers into template literals.
-    file: "src/commands/agent.ts",
-    flag: "--agent",
-    context: "agent remove",
-    literal: "`${…} --agent ${…}`",
-    command: "rem light",
-    why: "the invocation is `flair rem light --agent <id>`, built from a constant",
-  },
 ];
 
 /**
