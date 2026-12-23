@@ -1,5 +1,5 @@
 import { adminPassSource, boundServerText } from "./auth-resolve.js";
-import { decideCredentialDestination, InstanceGuardRefusal } from "./guarded-instance-fetch.js";
+import { decideCredentialDestination, InstanceGuardRefusal, type AdminCredentialSource } from "./guarded-instance-fetch.js";
 import {
   isServerRefusalCode,
   postAgentAdminMutation,
@@ -23,21 +23,41 @@ export interface AgentCreationTarget {
   readonly adminPass: string;
 }
 
-export function checkCreationDestination(target: AgentCreationTarget): void {
-  const decision = decideCredentialDestination(adminPassSource(target.adminPass), target);
+/** Why this target cannot receive a creation command: its own text, and whether the guard's rule refused it. */
+export interface CreationDestinationProblem {
+  readonly text: string;
+  readonly guardRefusal: boolean;
+}
+
+/**
+ * The reason `target` cannot receive a creation command, or null. `source` is
+ * the credential source the guard's intent rule names; it defaults to the
+ * source of `target.adminPass`. Pure: no I/O.
+ */
+export function creationDestinationProblem(
+  target: AgentCreationTarget,
+  source: AdminCredentialSource = adminPassSource(target.adminPass),
+): CreationDestinationProblem | null {
+  const decision = decideCredentialDestination(source, target);
   if (decision.kind === "refused") {
     const { destination, actor, state, remedy } = decision;
-    printCreationNotSent("preparation", new InstanceGuardRefusal("credential_destination_refused", destination, actor, state, remedy).message);
-    process.exit(1);
+    return { text: new InstanceGuardRefusal("credential_destination_refused", destination, actor, state, remedy).message, guardRefusal: true };
   }
   if (new URL(target.httpUrl).pathname !== "/") {
-    console.error("Error: agent creation requires a served origin without a path prefix.");
-    process.exit(1);
+    return { text: "agent creation requires a served origin without a path prefix.", guardRefusal: false };
   }
   if (decision.kind === "prove-local" && (decision.http.address !== "127.0.0.1" || decision.ops.address !== "127.0.0.1")) {
-    console.error("Error: local recovery requires 127.0.0.1 for both HTTP and operations.");
-    process.exit(1);
+    return { text: "local recovery requires 127.0.0.1 for both HTTP and operations.", guardRefusal: false };
   }
+  return null;
+}
+
+export function checkCreationDestination(target: AgentCreationTarget): void {
+  const problem = creationDestinationProblem(target);
+  if (problem === null) return;
+  if (problem.guardRefusal) printCreationNotSent("preparation", problem.text);
+  else console.error(`Error: ${problem.text}`);
+  process.exit(1);
 }
 
 export function observedAnswer(result: AgentAdminMutationPostResult): string {
@@ -71,7 +91,7 @@ export type AgentPrepareOutcome =
   | { readonly kind: "upgrade_required" }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
-  | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string };
+  | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string; readonly reason?: string };
 
 /**
  * Send one `prepare` command and validate its answer. The request is checked
@@ -103,18 +123,55 @@ export async function prepareAgentCreation(
   return { kind: "unconfirmed", observed: observedAnswer(result), status: "status" in result ? result.status : undefined };
 }
 
+/** How long the post-deployment prepare retries, and how long it waits between sends. */
+export const PREPARE_AFTER_DEPLOYMENT_BUDGET_MS = 30_000;
+export const PREPARE_AFTER_DEPLOYMENT_INTERVAL_MS = 1_000;
+
+/** The clock and wait the post-deployment prepare uses; a test injects its own. */
+export interface PrepareAfterDeploymentClock {
+  readonly now: () => number;
+  readonly sleep: (ms: number) => Promise<void>;
+}
+
+const realPrepareAfterDeploymentClock: PrepareAfterDeploymentClock = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/**
+ * Send `prepare` for `agentAdd` after a deployment, and send it again while an
+ * old worker may still answer: on `upgrade_required` and on `unconfirmed` it
+ * waits one second and sends again, for as long as less than 30 s have passed
+ * since the first request. It returns the last outcome. `prepared`, `refused`
+ * and `not_sent` return at once. A preparation writes nothing.
+ */
+export async function prepareAgentCreationAfterDeployment(
+  target: AgentCreationTarget,
+  id: string,
+  clock: PrepareAfterDeploymentClock = realPrepareAfterDeploymentClock,
+): Promise<AgentPrepareOutcome> {
+  const startedAt = clock.now();
+  let outcome = await prepareAgentCreation(target, id, "agentAdd");
+  while (outcome.kind === "upgrade_required" || outcome.kind === "unconfirmed") {
+    if (clock.now() - startedAt >= PREPARE_AFTER_DEPLOYMENT_BUDGET_MS) return outcome;
+    await clock.sleep(PREPARE_AFTER_DEPLOYMENT_INTERVAL_MS);
+    outcome = await prepareAgentCreation(target, id, "agentAdd");
+  }
+  return outcome;
+}
+
 export type AgentCreationOutcome =
   | { readonly kind: "inserted"; readonly stored: Record<string, unknown> }
   | { readonly kind: "updated"; readonly stored: Record<string, unknown> }
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
-  | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string };
+  | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string; readonly reason?: string };
 
 /** Three failure variants shared by creation and rotation execution. */
 type AgentMutationFailure =
   | { readonly kind: "refused"; readonly status: number; readonly code: string }
   | { readonly kind: "unconfirmed"; readonly observed: string; readonly status?: number }
-  | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string };
+  | { readonly kind: "not_sent"; readonly remedy?: string; readonly refusal?: string; readonly reason?: string };
 
 /** Classify one creation answer that is not a validated success. */
 function creationFailure(result: AgentAdminMutationPostResult, op: AgentAdminMutationCommand["op"]): AgentMutationFailure {
