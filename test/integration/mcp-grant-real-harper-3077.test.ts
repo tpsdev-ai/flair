@@ -199,9 +199,6 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
 
   test("(i) a manifest write failure after the create rolls the row back through the command", async () => {
     const client = "client-b";
-    const occupied = join(rootDir, "manifest-parent");
-    writeFileSync(occupied, "occupied");
-    const failingManifest = join(occupied, "mcp-clients.json");
 
     // The command sends through its guard, which reads globalThis.fetch at send
     // time: record every /AgentAdminMutation answer and delegate everything else.
@@ -217,16 +214,19 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     globalThis.fetch = recordingFetch;
     let thrown: Error | undefined;
     try {
-      await grantMcpClient({
-        name: client,
-        keysDir,
-        manifestPath: failingManifest,
-        issuer: ISSUER,
-        opsPortOrUrl: harper.opsURL,
-        httpUrl: harper.httpURL,
-        adminUser: harper.admin.username,
-        adminPass: harper.admin.password,
-      });
+      await grantMcpClient(
+        {
+          name: client,
+          keysDir,
+          manifestPath,
+          issuer: ISSUER,
+          opsPortOrUrl: harper.opsURL,
+          httpUrl: harper.httpURL,
+          adminUser: harper.admin.username,
+          adminPass: harper.admin.password,
+        },
+        { manifestFileOps: { renameSync: () => { throw new Error("simulated manifest rename failure"); } } },
+      );
     } catch (error) {
       thrown = error as Error;
     } finally {
@@ -248,8 +248,6 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
 
   test.each(["promoted", "re-created"] as const)("(o) a row %s between the create and its rollback survives, and both key files are kept", async (change) => {
     const client = `client-${change}`;
-    const occupied = join(rootDir, `manifest-parent-${change}`);
-    writeFileSync(occupied, "occupied");
     const removals: Array<{ status: number; body: unknown }> = [];
     const realFetch = globalThis.fetch;
     // The other administrator acts after the create is answered and before the rollback reaches the server.
@@ -268,10 +266,10 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     let thrown: Error | undefined;
     try {
       await grantMcpClient({
-        name: client, keysDir, manifestPath: join(occupied, "mcp-clients.json"), issuer: ISSUER,
+        name: client, keysDir, manifestPath, issuer: ISSUER,
         opsPortOrUrl: harper.opsURL, httpUrl: harper.httpURL,
         adminUser: harper.admin.username, adminPass: harper.admin.password,
-      });
+      }, { manifestFileOps: { renameSync: () => { throw new Error("simulated manifest rename failure"); } } });
     } catch (error) {
       thrown = error as Error;
     } finally {
