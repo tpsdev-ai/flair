@@ -273,7 +273,7 @@ const SHAPES: Shape[] = [
   // ── Addressed to one record owned by another principal ────────────────────
   { label: "PATCH by id", refusal: "record",
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${e(f.otherId)}`, body: { [f.s.mut]: "changed" } }) },
-  // PATCH does not create a row.
+  // An agent's PATCH does not create a row.
   { label: "PATCH by id with a format suffix", refusal: "record", wholeId: { status: 404 },
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${e(f.otherId)}.json`, body: { [f.s.mut]: "changed" } }) },
   { label: "PATCH by id with an attribute suffix", refusal: "record", wholeId: { status: 404 },
@@ -319,6 +319,7 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
     for (const a of [owner, caller]) {
       await seed("Agent", { id: a.id, name: a.id, role: "agent", admin: false, publicKey: a.publicKey, createdAt: NOW });
     }
+    await seed("Agent", { id: `${caller.id}-2`, name: "second", role: "agent", publicKey: mkAgent("second").publicKey, createdAt: NOW });
     await seed("Agent", { id: adminAgent.id, name: adminAgent.id, role: "admin", publicKey: adminAgent.publicKey, createdAt: NOW });
   }, 240_000);
 
@@ -744,6 +745,77 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
           expect(await stored(dotted)).toBeNull();
         }, 30_000);
       }
+    }
+  });
+
+  describe("WorkspaceState: an agent's row id with a colon starts with its own agent id", () => {
+    const WS = "WorkspaceState";
+    const row = (id: unknown, agentId: string) => ({ id, agentId, ref: "r", provider: "cli", summary: "s", timestamp: NOW, createdAt: NOW });
+    const name = () => `r-${randomUUID().slice(0, 8)}`;
+    const REFUSAL = { error: "forbidden: a workspace row id with a colon must start with the caller's own agent id, as in <agent>:<ref>" };
+    const rowsWithRef = async (ref: string): Promise<any[]> => {
+      const res = await adminOp({ operation: "search_by_value", database: "flair", table: WS, search_attribute: "ref", search_value: ref, get_attributes: ["*"] });
+      return (await res.json()) as any[];
+    };
+
+    const refused: Array<[string, (id: string, ref: string) => { method: string; path: string; body: unknown }]> = [
+      ["POST with the id in the body", (id, ref) => ({ method: "POST", path: `/${WS}/`, body: { ...row(id, caller.id), ref } })],
+      ["POST with the id as a list of strings", (id, ref) => ({ method: "POST", path: `/${WS}/`, body: { ...row([id], caller.id), ref } })],
+      ["POST with the id in the body, to the collection under the caller's own id", (id, ref) => ({ method: "POST", path: `/${WS}/${e(`${caller.id}:own`)}/`, body: { ...row(id, caller.id), ref } })],
+      ["POST to the collection under the id", (id, ref) => ({ method: "POST", path: `/${WS}/${e(id)}/`, body: { ...row(undefined, caller.id), ref } })],
+      ["PUT with the id in the path and the body", (id, ref) => ({ method: "PUT", path: `/${WS}/${e(id)}`, body: { ...row(id, caller.id), ref } })],
+      ["PUT with the id in the path only", (id, ref) => ({ method: "PUT", path: `/${WS}/${e(id)}`, body: { ...row(undefined, caller.id), ref } })],
+    ];
+    // Stored agents, then text that is no stored agent's id; "feature/x" could not be one.
+    for (const prefix of [owner.id, `${caller.id}-2`, `${caller.id}-2:x`, "no-such-agent", `${caller.id}x`, "feature/x"]) {
+      for (const [label, build] of refused) {
+        test(`${label} under ${prefix} is refused with 403 and stores no row`, async () => {
+          const ref = name();
+          const r = build(`${prefix}:${ref}`, ref);
+          const res = await send(caller, r.method, r.path, r.body);
+          const text = await res.text();
+          expect(res.status, text.slice(0, 200)).toBe(403);
+          expect(JSON.parse(text)).toEqual(REFUSAL);
+          expect(await rowsWithRef(ref)).toEqual([]);
+        }, 30_000);
+      }
+    }
+
+    const at = "2026-12-23T21:08:05.123Z";
+    const allowed: Array<[string, (ref: string) => string]> = [
+      ["its own agent id", (ref) => `${caller.id}:${ref}`],
+      ["its own agent id and a ref with a colon", (ref) => `${caller.id}:${owner.id}:${ref}`],
+      ["an id without a colon", (ref) => `${owner.id}-${ref}`],
+      ["its own agent id, a dash and a timestamp", (ref) => `${caller.id}-pre-${owner.id}-${at}-${ref}`],
+    ];
+    for (const [label, idFor] of allowed) {
+      for (const method of ["POST", "PUT"]) {
+        test(`${method} with ${label} is stored`, async () => {
+          const want = row(idFor(name()), caller.id);
+          const res = await send(caller, method, method === "POST" ? `/${WS}/` : `/${WS}/${e(String(want.id))}`, want);
+          expect(res.status, await res.text()).toBeLessThan(300);
+          const { createdAt, ...stored } = (await storedRow(WS, "id", String(want.id)))!;
+          const { createdAt: _sent, ...sent } = want;
+          expect(stored).toEqual(sent);
+          expect(typeof createdAt).toBe("string");
+        }, 30_000);
+      }
+    }
+
+    test("POST without an id is stored under a generated one", async () => {
+      const ref = name();
+      const res = await send(caller, "POST", `/${WS}/`, { ref, provider: "cli" });
+      expect(res.status, await res.text()).toBeLessThan(300);
+      expect((await rowsWithRef(ref)).map((r) => r.agentId)).toEqual([caller.id]);
+    }, 30_000);
+
+    for (const method of ["POST", "PUT"]) {
+      test(`an administrator's ${method} under another agent's id is stored`, async () => {
+        const want = row(`${owner.id}:${name()}`, owner.id);
+        const res = await send(adminAgent, method, method === "POST" ? `/${WS}/` : `/${WS}/${e(String(want.id))}`, want);
+        expect(res.status, await res.text()).toBeLessThan(300);
+        expect(await storedRow(WS, "id", String(want.id))).toMatchObject({ id: want.id, agentId: owner.id, summary: "s" });
+      }, 30_000);
     }
   });
 

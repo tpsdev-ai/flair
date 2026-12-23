@@ -301,6 +301,24 @@ describe("WorkspaceState.post() — agent-self attribution (no forging)", () => 
     await ws.post({ agentId: "agent-beta", ref: "main", provider: "cli" });
     expect(workspacePut.agentId).toBe("agent-beta");
   });
+
+  it("an agent's put() is checked on the id in its body when the instance addresses none", async () => {
+    const ws = makeWorkspace(agentCtx("agent-alpha"));
+    const res = await ws.put({ id: "agent-beta:main", agentId: "agent-alpha", ref: "main", provider: "cli" });
+    expect((res as Response).status).toBe(403);
+    expect(workspacePut).toBeNull();
+    await ws.put({ id: "agent-alpha:main", agentId: "agent-alpha", ref: "main", provider: "cli" });
+    expect(workspacePut.id).toBe("agent-alpha:main");
+  });
+
+  it("the row-id rule is for agents: an in-process call without one writes any id with post() and put()", async () => {
+    for (const method of ["post", "put"]) {
+      const id = `agent-beta:${method}`;
+      const res = await makeWorkspace({})[method]({ id, agentId: "agent-beta", ref: "main", provider: "cli" });
+      expect(res.ok, method).toBe(true);
+      expect(workspacePut.id).toBe(id);
+    }
+  });
 });
 
 describe("OrgEvent.post() — agent-self attribution (no forging)", () => {

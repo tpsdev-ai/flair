@@ -9,7 +9,7 @@
  */
 
 import { databases } from "harper";
-import { resolveAgentAuth } from "./agent-auth.js";
+import { resolveAgentAuth, type AgentAuthVerdict } from "./agent-auth.js";
 import { guardOwnerFieldImmutable } from "./owner-field-guard.js";
 import { deleteOwnedRow } from "./owner-delete-recheck.js";
 import { txnPausePoint } from "./txn-pause-point.js";
@@ -123,6 +123,10 @@ export class WorkspaceState extends (databases as any).flair.WorkspaceState {
     // the forbiddenMessage arg is dead for this mode, passed for signature
     // completeness only.
     stampAttribution(auth, content, RECORD_TYPES.WorkspaceState.ownerField, RECORD_TYPES.WorkspaceState.attribution.post, "forbidden: unreachable for stamp-default");
+    // The body's id is the new row's key; without one Harper makes a key, under
+    // the id in the path when the path names a collection (`/<id>/`).
+    const idDenial = await otherAgentsRowId(auth, content.id ?? (this as any).getId?.());
+    if (idDenial) return idDenial;
 
     content.createdAt = new Date().toISOString();
     content.timestamp ||= content.createdAt;
@@ -155,6 +159,8 @@ export class WorkspaceState extends (databases as any).flair.WorkspaceState {
     // compare, no truthy guard).
     const attr = stampAttribution(auth, content, RECORD_TYPES.WorkspaceState.ownerField, RECORD_TYPES.WorkspaceState.attribution.put, "forbidden: cannot write workspace state for another agent");
     if (attr.denied) return attr.denied;
+    const idDenial = await otherAgentsRowId(auth, (this as any).getId?.() ?? content.id);
+    if (idDenial) return idDenial;
 
     // attention-plane vocabulary gate (flair#675) — same as post() above.
     const entitiesError = invalidEntitiesResponse(content.entities);
@@ -206,4 +212,25 @@ export class WorkspaceState extends (databases as any).flair.WorkspaceState {
    * (`<agent>:config.json`).
    */
   static parsePath(path: string) { return path; }
+}
+
+/**
+ * The row id rule for an agent that is not an administrator (flair#3557): null
+ * when `id` may be written, else a 403. An id with a colon must start with
+ * `<own id>:`; any other text before the first colon is refused, whether or not
+ * it could be an agent's id. An agent id has no colon
+ * (src/lib/agent-id-rule.ts), so the first colon ends it.
+ *
+ * One other form with a colon may be written: `<own id>-…`, as with a timestamp
+ * further on, unless the text before the first colon is a stored agent's id. An
+ * id without a colon may be written. An id given as a list of strings is read
+ * as its joined text; no id at all has no colon.
+ */
+async function otherAgentsRowId(auth: AgentAuthVerdict, id: unknown): Promise<Response | null> {
+  if (auth.kind !== "agent" || auth.isAdmin) return null;
+  const key = String(id);
+  const colon = key.indexOf(":");
+  if (colon < 0 || key.startsWith(`${auth.agentId}:`)) return null;
+  if (key.startsWith(`${auth.agentId}-`) && !(await (databases as any).flair.Agent.get(key.slice(0, colon)))) return null;
+  return FORBIDDEN("forbidden: a workspace row id with a colon must start with the caller's own agent id, as in <agent>:<ref>");
 }
