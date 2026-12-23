@@ -348,16 +348,69 @@ describe("MCP manifest atomic replacement", () => {
   test.skipIf(process.platform === "win32")("POSIX: grant and revoke work through a manifest directory that is a symlink, and keep the link (#3329)", async () => {
     const ops = operations();
     const realParent = join(root, "real-manifest-dir");
-    const linkParent = join(root, "link-manifest-dir");
+    const stickyDir = join(root, "sticky-with-links");
     mkdirSync(realParent, { mode: 0o700 });
-    symlinkSync(realParent, linkParent);
-    const linkedManifest = join(linkParent, "mcp-clients.json");
-    await grantMcpClient({ ...params("symlink-client"), manifestPath: linkedManifest }, { fetchImpl: ops.fetchImpl });
-    expect(readMcpClientManifest(join(realParent, "mcp-clients.json")).map((e) => e.name)).toEqual(["symlink-client"]);
-    await revokeMcpClient({ ...params("symlink-client"), manifestPath: linkedManifest }, { fetchImpl: ops.fetchImpl });
-    expect(readMcpClientManifest(join(realParent, "mcp-clients.json"))).toEqual([]);
-    expect(readdirSync(realParent)).toEqual(["mcp-clients.json"]);
-    expect(lstatSync(linkParent).isSymbolicLink()).toBe(true);
+    mkdirSync(stickyDir);
+    chmodSync(stickyDir, 0o1777);
+    // An absolute target, a relative one with `..` in a sticky directory, and a link to that link.
+    const links: Array<[string, string]> = [
+      [join(root, "link-absolute"), realParent],
+      [join(stickyDir, "link-relative"), "../real-manifest-dir/."],
+      [join(root, "link-to-link"), "sticky-with-links/link-relative"],
+    ];
+    for (const [link, target] of links) {
+      symlinkSync(target, link);
+      const linkedManifest = join(link, "mcp-clients.json");
+      await grantMcpClient({ ...params("symlink-client"), manifestPath: linkedManifest }, { fetchImpl: ops.fetchImpl });
+      expect(readMcpClientManifest(join(realParent, "mcp-clients.json")).map((e) => e.name)).toEqual(["symlink-client"]);
+      await revokeMcpClient({ ...params("symlink-client"), manifestPath: linkedManifest }, { fetchImpl: ops.fetchImpl });
+      expect(readMcpClientManifest(join(realParent, "mcp-clients.json"))).toEqual([]);
+      expect(readdirSync(realParent)).toEqual(["mcp-clients.json"]);
+      expect(readlinkSync(link)).toBe(target);
+    }
+  });
+
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a path another user can redirect at a link, before any ops call or key change (#3329)", async () => {
+    const ops = await seed();
+    const real = realpathSync.native(root);
+    const foreign = process.getuid!() + 1;
+    const at = (...parts: string[]) => join(root, ...parts);
+    mkdirSync(at("real"), { mode: 0o700 });
+    writeFileSync(at("real", "mcp-clients.json"), ops.bytes, { mode: 0o600 });
+    for (const dir of ["open", "mine"]) mkdirSync(at(dir), { mode: 0o700 });
+    chmodSync(at("open"), 0o777);
+    writeFileSync(at("file"), "");
+    const links: Array<[string, string]> = [
+      ["to-open", at("open")], ["open/last", at("real")], ["via-open", at("open", "last")],
+      ["mine/hop", at("real")], ["via-hop", at("mine", "hop")],
+      ["to-nothing", at("gone")], ["via-nothing", at("to-nothing")], ["via-file", at("file", "x")],
+    ];
+    for (const [link, target] of links) symlinkSync(target, at(link));
+    const open = `has group- or world-writable ancestor ${join(real, "open")} without sticky bit; remove group and world write from it (chmod go-w), then retry`;
+    const cases: Array<[string, string]> = [
+      ["to-open/last", open], // the last link lies in a directory that others can write to
+      ["to-open/new", open], // a missing directory would be created in such a directory
+      ["via-open", open], // the link's target passes through such a directory
+      ["via-hop", `has symbolic-link component ${join(real, "mine", "hop")} owned by uid ${foreign}`],
+      ["to-nothing/sub", `: symlink ${join(real, "to-nothing")} leads to ${join(real, "gone")}, which does not exist; create that directory or correct the link, then retry`],
+      ["via-nothing", `: symlink ${join(real, "via-nothing")} leads to ${join(real, "gone")}, which does not exist; create that directory or correct the link, then retry`],
+      ["via-file", `is not a directory (${join(real, "file")})`],
+      ["n".repeat(300), "ENAMETOOLONG"], // a component that cannot be read is not a missing one
+    ];
+    setManifestComponentOwnerForTests((p) => (p === join(real, "mine", "hop") ? foreign : undefined));
+    const keysBefore = readdirSync(keysDir).sort();
+    let calls = 0;
+    const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
+    for (const [dir, reason] of cases) {
+      const message = reason === "ENAMETOOLONG" ? reason : `manifest directory ${at(dir)}${reason.startsWith(":") ? "" : " "}${reason}`;
+      const manifestPath = at(dir, "mcp-clients.json");
+      await expect(grantMcpClient({ ...params("redirect-refused"), manifestPath }, { fetchImpl: noFetch })).rejects.toThrow(message);
+      await expect(revokeMcpClient({ ...params(earlier[0]), manifestPath }, { fetchImpl: noFetch })).rejects.toThrow(message);
+    }
+    expect(calls).toBe(0);
+    expect(readdirSync(keysDir).sort()).toEqual(keysBefore);
+    expect(readFileSync(at("real", "mcp-clients.json"))).toEqual(ops.bytes);
+    expect(readdirSync(at("open"))).toEqual(["last"]);
   });
 
   test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a symlinked manifest directory whose link or target fails the check, before any ops call or key change (#3329)", async () => {
@@ -370,19 +423,20 @@ describe("MCP manifest atomic replacement", () => {
     const keysBefore = readdirSync(keysDir).sort();
     const foreign = process.getuid!() + 1;
     const resolvedParent = realpathSync.native(realParent);
+    const resolvedLink = join(realpathSync.native(root), "link-refused-dir");
     let calls = 0;
     const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
     const cases: Array<[() => void, string]> = [
-      [() => setManifestComponentOwnerForTests((p) => (p === linkParent ? foreign : undefined)), `has symbolic-link component ${linkParent} owned by uid ${foreign}`],
-      [() => setManifestComponentOwnerForTests((p) => (p === resolvedParent ? foreign : undefined)), "is not owned by the current user"],
-      [() => chmodSync(realParent, 0o770), "is group- or world-writable; remove group and world write from it (chmod go-w), then retry"],
-      [() => renameSync(realParent, `${realParent}-moved`), "is a symlink to a directory that does not exist; create that directory or correct the link, then retry"],
-      [() => symlinkSync(linkParent, realParent), "ELOOP"],
+      [() => setManifestComponentOwnerForTests((p) => (p === resolvedLink ? foreign : undefined)), ` has symbolic-link component ${resolvedLink} owned by uid ${foreign}`],
+      [() => setManifestComponentOwnerForTests((p) => (p === resolvedParent ? foreign : undefined)), " is not owned by the current user"],
+      [() => chmodSync(realParent, 0o770), " is group- or world-writable; remove group and world write from it (chmod go-w), then retry"],
+      [() => renameSync(realParent, `${realParent}-moved`), `: symlink ${resolvedLink} leads to ${resolvedParent}, which does not exist; create that directory or correct the link, then retry`],
+      [() => symlinkSync(linkParent, realParent), " passes more than 32 symlinks; correct the link "],
     ];
     for (const [arrange, reason] of cases) {
       setManifestComponentOwnerForTests(undefined);
       arrange();
-      const message = reason === "ELOOP" ? reason : `manifest directory ${linkParent} ${reason}`;
+      const message = `manifest directory ${linkParent}${reason}`;
       const manifestPath = join(linkParent, "mcp-clients.json");
       await expect(grantMcpClient({ ...params("symlink-refused"), manifestPath }, { fetchImpl: noFetch })).rejects.toThrow(message);
       await expect(revokeMcpClient({ ...params(earlier[0]), manifestPath }, { fetchImpl: noFetch })).rejects.toThrow(message);
@@ -576,7 +630,8 @@ describe("MCP manifest atomic replacement", () => {
     expect(readMcpClientManifest(customManifest).map((e) => e.name)).toEqual(["sym-ancestor-ok"]);
 
     const currentUid = process.getuid!();
-    setManifestComponentOwnerForTests((p) => (p === linkAncestor ? currentUid + 1 : undefined));
+    const resolvedLink = join(realpathSync.native(root), "link-ancestor");
+    setManifestComponentOwnerForTests((p) => (p === resolvedLink ? currentUid + 1 : undefined));
     let calls = 0;
     const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
     await expect(
