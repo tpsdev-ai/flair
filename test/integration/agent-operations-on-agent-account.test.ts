@@ -268,6 +268,43 @@ describe("the stdio MCP tools' operations run under the agent account (17 succee
     expect((await row("WorkspaceState", `${AGENT}:census-${sfx}`))?.agentId).toBe(AGENT);
   }, 60_000);
 
+  test("flair_workspace_set: a second call for a ref replaces the whole stored state (flair#3555)", async () => {
+    for (const ref of [`feat/again-${sfx}`, `feat/a b#c?d%e*f-${sfx}`]) {
+      await tool("flair_workspace_set", { ref, label: "first label", task: "first-task", phase: "design", summary: "first" });
+      expect(await row("WorkspaceState", `${AGENT}:${ref}`), ref).toMatchObject({ label: "first label", taskId: "first-task", phase: "design", summary: "first" });
+      await tool("flair_workspace_set", { ref, summary: "second" });
+      const stored = (await rowsWhere("WorkspaceState", "agentId", AGENT)).filter((r) => r.ref === ref);
+      expect(stored.map((r) => [r.id, r.agentId, r.provider, r.summary]), ref).toEqual([[`${AGENT}:${ref}`, AGENT, "mcp", "second"]]);
+      for (const field of ["label", "taskId", "phase"]) expect(stored[0][field] ?? null, `${ref}: ${field}`).toBeNull();
+    }
+  }, 60_000);
+
+  test("flair_workspace_set cannot write another agent's state (flair#3555)", async () => {
+    const other = `agent-b-${sfx}`;
+    const ref = `owned-${sfx}`;
+    const now = new Date().toISOString();
+    const seed = (id: string) => ({ id, agentId: other, ref, provider: "seed", summary: "other's", timestamp: now, createdAt: now });
+    // The other agent's own row, and a row it owns under an id this agent's tool addresses.
+    const ids = [`${other}:${ref}`, `${AGENT}:held-${sfx}`];
+    await ops({ operation: "insert", database: "flair", table: "WorkspaceState", records: ids.map(seed) });
+    const before = await Promise.all(ids.map((id) => row("WorkspaceState", id)));
+    expect(before.map((r) => r?.agentId)).toEqual([other, other]);
+
+    // Arguments naming the other agent are ignored: the call writes this agent's row.
+    await tool("flair_workspace_set", { ref, summary: "mine", agentId: other, id: ids[0] });
+    expect(await row("WorkspaceState", `${AGENT}:${ref}`)).toMatchObject({ agentId: AGENT, summary: "mine" });
+
+    // The server refuses the other agent's row, and an agent id that is not the signer's.
+    const handler = STDIO_TOOL_HANDLERS.flair_workspace_set;
+    for (const [args, asAgent] of [[{ ref: `held-${sfx}`, summary: "taken" }, AGENT], [{ ref, summary: "taken" }, other], [{ ref: `new-${sfx}`, summary: "taken" }, other]] as const) {
+      const res: any = await handler(args, { ...ctx(), agentId: asAgent });
+      expect(res?.isError, `${asAgent} ${args.ref}`).toBe(true);
+      expect(res.content[0].text, `${asAgent} ${args.ref}`).toMatch(/forbidden/);
+    }
+    expect(await Promise.all(ids.map((id) => row("WorkspaceState", id)))).toEqual(before);
+    expect(await row("WorkspaceState", `${other}:new-${sfx}`)).toBeNull();
+  }, 60_000);
+
   test("flair_orgevent publishes an event", async () => {
     await tool("flair_orgevent", { kind: "status", summary: `census event ${sfx}` });
     const rows = await rowsWhere("OrgEvent", "authorId", AGENT);

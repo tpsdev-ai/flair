@@ -1,0 +1,2 @@
+- **A second `flair_workspace_set` call for the same ref replaces the stored state instead of answering 409.** ([#3555](https://github.com/tpsdev-ai/flair/issues/3555))
+  This holds for the hosted `/mcp` tool and for the tool in `@tpsdev-ai/flair-mcp`. As with `flair workspace set`, each call writes the whole row: a field the later call leaves out is no longer stored. A caller can still write only its own state.

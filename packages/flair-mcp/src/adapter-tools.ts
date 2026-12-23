@@ -343,17 +343,24 @@ const flair_workspace_set: StdioHandler = async (
 ) => {
   heartbeat();
   try {
+    // flair#3555: one row per agent and ref, replaced whole on every call, as
+    // `flair workspace set` does. PUT stamps neither owner nor createdAt, so both
+    // are sent; the server refuses a non-admin signer an agentId not its own.
+    const id = `${agentId}:${ref}`;
+    const now = new Date().toISOString();
     const body: Record<string, unknown> = {
-      id: `${agentId}:${ref}`,
+      id,
+      agentId,
       ref,
       provider: provider ?? "mcp",
-      timestamp: new Date().toISOString(),
+      timestamp: now,
+      createdAt: now,
     };
     if (label) body.label = label;
     if (task) body.taskId = task;
     if (phase) body.phase = phase;
     if (summary) body.summary = summary;
-    await flair.request("POST", "/WorkspaceState", body);
+    await flair.request("PUT", `/WorkspaceState/${encodeRecordId(id)}`, body);
     return { content: [{ type: "text", text: `Workspace state set: ref=${ref}${phase ? `, phase=${phase}` : ""} (attributed to ${agentId}).` }] };
   } catch (err) {
     return errorResult(err, flair.url);
