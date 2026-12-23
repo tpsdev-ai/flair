@@ -1031,7 +1031,7 @@ describe("flair#3106 — external-instance refusal (hermetic)", () => {
 
 const basic = (user: string, pass: string) => "Basic " + btoa(`${user}:${pass}`);
 
-interface RecordedCall { user: string; pass: string; path: string; operation?: string }
+interface RecordedCall { user: string; pass: string; path: string; operation?: string; table?: string; mode?: string; for?: string }
 
 /**
  * Record forwarded Basic-auth requests; optionally stub deployment after checking auth.
@@ -1052,9 +1052,15 @@ function installRecorder(deployAuth: { user: string; pass: string }, forwardDepl
     const authz = headers.get("authorization") ?? "";
     const bodyText = typeof init?.body === "string" ? init.body : null;
     let operation: string | undefined;
+    let table: string | undefined;
+    let mode: string | undefined;
+    let forPurpose: string | undefined;
     try {
       const body = bodyText === null ? undefined : JSON.parse(bodyText);
       operation = body?.op ?? body?.operation;
+      table = typeof body?.table === "string" ? body.table : undefined;
+      mode = typeof body?.mode === "string" ? body.mode : undefined;
+      forPurpose = typeof body?.for === "string" ? body.for : undefined;
     } catch { operation = undefined; }
     const method = String(init?.method ?? (typeof input === "object" ? input.method : undefined) ?? "GET").toUpperCase();
     all.push({ url, method, authz: authz === "" ? null : authz, operation });
@@ -1066,7 +1072,7 @@ function installRecorder(deployAuth: { user: string; pass: string }, forwardDepl
     if (authz.startsWith("Basic ")) {
       const decoded = Buffer.from(authz.slice("Basic ".length), "base64").toString("utf8");
       const sep = decoded.indexOf(":");
-      calls.push({ user: decoded.slice(0, sep), pass: decoded.slice(sep + 1), path: new URL(url).pathname, operation });
+      calls.push({ user: decoded.slice(0, sep), pass: decoded.slice(sep + 1), path: new URL(url).pathname, operation, table, mode, for: forPurpose });
     }
     return REAL_FETCH(input, init);
   }) as typeof fetch;
@@ -1200,9 +1206,19 @@ describe("flair#3106 — existing super_user branch (real Harper)", () => {
       const out = await finishRemoteInit(principal, laterOptions(harper, "agent-north", keysDir));
 
       expectAllCallsAs(recorder.calls, "cluster-north", "cluster-north-pass", "existing super_user branch");
+      // An empty roster bootstraps; the row's home is the hub's Instance id.
+      expect(recorder.calls.filter((c) => c.path === "/AgentAdminMutation").map((c) => [c.operation, c.for, c.mode]))
+        .toEqual([["prepare", "agentAdd", undefined], ["insertAgent", undefined, "bootstrap"]]);
+      expect(recorder.calls.filter((c) => c.operation === "insert" && c.table === "Agent")).toEqual([]);
       const hubId = await expectWritesLanded(harper, principal, "agent-north");
       expect(out.instanceId).toBe(hubId);
       expect(out.privPath).toBe(join(keysDir, "agent-north.key"));
+      const stored = await harperGet(harper, "/Agent/agent-north", "cluster-north", "cluster-north-pass");
+      expect(stored.body).toEqual({
+        id: "agent-north", name: "agent-north", displayName: "agent-north", type: "agent", kind: "agent",
+        status: "active", admin: false, defaultTrustTier: "unverified", publicKey: expect.any(String),
+        createdAt: expect.any(String), updatedAt: expect.any(String), originatorInstanceId: hubId,
+      });
 
       // The summary hint must name the password this principal actually used.
       const hint = adminPasswordHintLine(principal, join(tmpDir, "admin-pass"));
@@ -1212,6 +1228,38 @@ describe("flair#3106 — existing super_user branch (real Harper)", () => {
       recorder.restore();
     }
   }, 120_000);
+
+  test("a second run with the same key sends no create, and another key is refused with the row unchanged", async () => {
+    const recorder = installRecorder({ user: "cluster-north", pass: "cluster-north-pass" });
+    const home = mkdtempSync(join(tmpDir, "home-"));
+    try {
+      const keysDir = join(tmpDir, "keys-north-rerun");
+      const args = (dir: string, flairPass: string) => initArgs(harper, {
+        clusterUser: "cluster-north", clusterPass: "cluster-north-pass", flairPass, agentId: "agent-rerun", keysDir: dir,
+      });
+      const first = await runInitAction(args(keysDir, "supplied-rerun-one"), home);
+      expect(first.exitCode, first.stdout + first.stderr).toBeUndefined();
+      const rowBefore = await harperGet(harper, "/Agent/agent-rerun", "cluster-north", "cluster-north-pass");
+      expect(rowBefore.status).toBe(200);
+
+      recorder.calls.length = 0;
+      const same = await runInitAction(args(keysDir, "supplied-rerun-two"), home);
+      expect(same.exitCode, same.stdout + same.stderr).toBeUndefined();
+      expect(same.stdout).toContain("already registered with this key");
+      expect(recorder.calls.filter((c) => c.path === "/AgentAdminMutation")).toEqual([]);
+      expect(same.stdout).not.toContain("Agent 'agent-rerun' registered on remote instance");
+
+      recorder.calls.length = 0;
+      const other = await runInitAction(args(join(tmpDir, "keys-north-other"), "supplied-rerun-three"), home);
+      expect(other.exitCode).toBe(1);
+      expect(other.stderr).toContain("already exists on");
+      expect(other.stderr).toContain("Its row was not changed.");
+      const rowAfter = await harperGet(harper, "/Agent/agent-rerun", "cluster-north", "cluster-north-pass");
+      expect(rowAfter.body).toEqual(rowBefore.body);
+    } finally {
+      recorder.restore();
+    }
+  }, 300_000);
 
   test("reused super_user: the action authenticates every later call as it and prints the cluster-administrator hint", async () => {
     const recorder = installRecorder({ user: "cluster-north", pass: "cluster-north-pass" });
@@ -1234,6 +1282,9 @@ describe("flair#3106 — existing super_user branch (real Harper)", () => {
 
       const principal: RemoteInitPrincipal = { username: "cluster-north", password: "cluster-north-pass", created: false };
       await expectWritesLanded(harper, principal, "agent-north-action");
+      // The roster already holds an agent, so this run takes ordinary mode.
+      expect(recorder.calls.filter((c) => c.path === "/AgentAdminMutation").map((c) => [c.operation, c.for, c.mode]))
+        .toEqual([["prepare", "agentAdd", undefined], ["insertAgent", undefined, "ordinary"]]);
 
       // The reused super_user keeps its own password, so this run writes no
       // admin-pass file: the chosen Flair admin password was never set on it.
