@@ -584,10 +584,10 @@ async function executeHeld(
  * basis as `before`; otherwise the id is fenced and the outcome is unknown.
  *
  * R6: removal keeps the transaction's first read time (keepStartTime) before
- * anything is staged, so a write committed in the gap makes Harper drop the
- * delete; such an entry can be a tombstone and skipped, and the independent
- * read after settlement decides. A `deleted` answer needs both the entry and an
- * absent read-back, never the entry alone.
+ * anything is staged, and its delete applies to the prepared version only: when
+ * a write committed in the gap makes Harper run the delete again on another
+ * version, the transaction aborts and the outcome is unknown. A `deleted`
+ * answer needs both the entry and an absent read-back, never the entry alone.
  */
 async function executeVersionedHeld(
   table: any,
@@ -678,6 +678,17 @@ async function executeVersionedHeld(
         if (stagedEntry.operation.store !== store) throw new Error("write journal: the staged write named another store");
         if (stagedEntry.operation.skipped === true || stagedEntry.operation.superseded === true) {
           throw new Error("write journal: the staged Agent write was skipped or superseded");
+        }
+        if (removing) {
+          // When another write to this row committed first, Harper runs the
+          // staged delete again on the row it finds then. The delete applies to
+          // the prepared version only, also when that write started earlier.
+          const operation = stagedEntry.operation;
+          const commit = operation.commit;
+          operation.commit = (...args: any[]) => {
+            if (String(args[1]?.version) !== command.expectedVersion) throw new CommittedRowChanged();
+            return commit.apply(operation, args);
+          };
         }
         assertHeld(signal);
         const prepared = { kind: "staged" as const, basis: freshBasis, delta: stagedFields, entry: stagedEntry, operation: stagedEntry.operation };
