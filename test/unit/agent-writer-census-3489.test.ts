@@ -217,14 +217,14 @@ const CONVERTED_SLICE_2B_II = [
   "resources/AgentAdminMutation.ts\u0000agent-table-delete",
 ];
 
+/** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
+const PENDING_2A_CLI: string[] = [];
+
 /** The (file, kind) keys slice 2c-ii converts. */
 const CONVERTED_SLICE_2C_II = [
   "src/lib/mcp-enable.ts\u0000ops-insert",
   "src/lib/mcp-enable.ts\u0000creation-client",
 ];
-
-/** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
-const PENDING_2A_CLI: string[] = [];
 
 /** The classification problems of a census table (empty when it matches). */
 function censusClassificationProblems(table: Row[]): string[] {
@@ -239,11 +239,11 @@ function censusClassificationProblems(table: Row[]): string[] {
   if (JSON.stringify(keyed("converted-slice-2b-i")) !== JSON.stringify([...CONVERTED_SLICE_2B_I].sort())) {
     problems.push(`converted 2b-i set is ${JSON.stringify(keyed("converted-slice-2b-i"))}`);
   }
-  if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
-    problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
-  }
   if (JSON.stringify(keyed("converted-slice-2c-ii")) !== JSON.stringify([...CONVERTED_SLICE_2C_II].sort())) {
     problems.push(`converted 2c-ii set is ${JSON.stringify(keyed("converted-slice-2c-ii"))}`);
+  }
+  if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
+    problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
   }
   return problems;
 }
@@ -264,7 +264,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii|converted-slice-2c-ii)$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-(2a|2b-i|2b-ii|2c-i|2c-ii|2c-iii|3))$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);
