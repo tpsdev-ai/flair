@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ROOT } from "../../scripts/ci/lane-shards.mjs";
 import { decide } from "../../scripts/ci/mac-tests-scope.mjs";
@@ -11,8 +11,8 @@ import { tempDir } from "../helpers/temp-dir.ts";
 
 const SCRIPT = join(ROOT, "scripts", "ci", "mac-tests-scope.mjs");
 
-type ChangedFile = { path: string; oldPath?: string; texts?: string[] };
-const file = (path: string, texts: string[] = ["plain\n"], oldPath?: string): ChangedFile => ({ path, texts, oldPath });
+type ChangedFile = { path: string; texts?: string[] };
+const file = (path: string, texts: string[] = ["plain\n"]): ChangedFile => ({ path, texts });
 const answer = (files: ChangedFile[]): string => decide({ headBranch: "feature/x", diff: { ok: true, files } });
 
 describe("mac-tests-scope decide()", () => {
@@ -47,10 +47,11 @@ describe("mac-tests-scope decide()", () => {
 
   test("here for a macOS word in a changed file's text", () => {
     expect(answer([file("src/plain.ts", ["plain\n", "uses launchctl\n"])])).toBe("here");
+    expect(answer([file("src/plain.ts", ["plain\n", "runs on macOS\n"])])).toBe("here");
   });
 
-  test("here for a rename whose old name is a macOS path", () => {
-    expect(answer([file("src/other.ts", ["plain\n"], "src/launchd-thing.ts")])).toBe("here");
+  test("here for a text with a NUL byte", () => {
+    expect(answer([file("src/plain.txt", [Buffer.from("launchctl", "utf16le").toString("utf8")])])).toBe("here");
   });
 
   test("here for a deleted macOS file", () => {
@@ -105,6 +106,7 @@ function fixture() {
   commit("base");
   const base = git("rev-parse", "HEAD");
   return {
+    root,
     repo,
     base,
     git,
@@ -117,9 +119,10 @@ function fixture() {
         cwd: repo,
         encoding: "utf8",
         timeout: 60_000,
-        env: { ...process.env, GITHUB_OUTPUT: output, MAC_TESTS_BASE: base, ...extra },
+        // GITHUB_HEAD_REF is `release/v*` when CI runs this file for a release.
+        env: { ...env, GITHUB_HEAD_REF: "", GITHUB_OUTPUT: output, MAC_TESTS_BASE: base, ...extra },
       });
-      return { status: result.status, output: readFileSync(output, "utf8"), stderr: result.stderr ?? "" };
+      return { status: result.status, output: readFileSync(output, "utf8"), stderr: result.stderr ?? "", log: result.stdout ?? "" };
     },
   };
 }
@@ -129,7 +132,7 @@ describe("mac-tests-scope.mjs in a real repository", () => {
     const f = fixture();
     f.write("src/plain.ts", "line one changed\n");
     f.commit("plain");
-    expect(f.run()).toEqual({ status: 0, output: "mac_tests=queue\n", stderr: "" });
+    expect(f.run()).toEqual({ status: 0, output: "mac_tests=queue\n", stderr: "", log: "mac-tests-scope: queue\n" });
   });
 
   test("here when a macOS word sits only in an unchanged line of a changed file", () => {
@@ -144,6 +147,82 @@ describe("mac-tests-scope.mjs in a real repository", () => {
     f.write("src/notes.txt", "line one\nno word now\n");
     f.commit("removed the word");
     expect(f.run().output).toBe("mac_tests=here\n");
+  });
+
+  test("here when a macOS word sits only in the head version of a changed file", () => {
+    const f = fixture();
+    f.write("src/plain.ts", "line one\nlaunchctl now\n");
+    f.commit("added the word");
+    expect(f.run().output).toBe("mac_tests=here\n");
+  });
+
+  test("here when main removed the macOS word that the pull request removes too", () => {
+    const f = fixture();
+    f.git("checkout", "-qb", "feature");
+    f.write("src/notes.txt", "line one\nno word now\n");
+    f.commit("removed the word");
+    f.git("checkout", "-q", "main");
+    f.write("src/notes.txt", "line one\nother words\n");
+    f.commit("removed it on main");
+    f.git("checkout", "-q", "feature");
+    expect(f.run({ MAC_TESTS_BASE: "main" }).output).toBe("mac_tests=here\n");
+  });
+
+  test("queue when only main changed a macOS file since the branch", () => {
+    const f = fixture();
+    f.git("checkout", "-qb", "feature");
+    f.write("src/plain.ts", "line one changed\n");
+    f.commit("plain");
+    f.git("checkout", "-q", "main");
+    f.write("src/launchd-thing.ts", "export const a = 2;\n");
+    f.commit("a macOS file on main");
+    f.git("checkout", "-q", "feature");
+    expect(f.run({ MAC_TESTS_BASE: "main" }).output).toBe("mac_tests=queue\n");
+  });
+
+  test("here for a file with a macOS word that is renamed to .md", () => {
+    const f = fixture();
+    f.git("mv", "src/notes.txt", "src/notes.md");
+    f.commit("rename to .md");
+    expect(f.run().output).toBe("mac_tests=here\n");
+  });
+
+  test("queue for a renamed file without a macOS word", () => {
+    const f = fixture();
+    f.git("mv", "src/plain.ts", "src/other.ts");
+    f.commit("rename");
+    expect(f.run().output).toBe("mac_tests=queue\n");
+  });
+
+  test("here when one changed path cannot be read", () => {
+    const f = fixture();
+    f.write("src/plain.ts", "line one changed\n");
+    f.git("add", "-A");
+    // A submodule entry: git lists it as changed, and `git show` has no text for it.
+    f.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},vendor`);
+    f.git("commit", "-qm", "submodule entry");
+    const { log, ...rest } = f.run();
+    expect(rest).toEqual({ status: 0, output: "mac_tests=here\n", stderr: "" });
+    // One line with the reason: git's own message has more than one.
+    expect(log).toStartWith("mac-tests-scope: here, the diff was not read: ");
+    expect(log).toContain("vendor");
+    expect(log.split("\n")).toEqual([log.slice(0, -1), ""]);
+  });
+
+  test("here when git's list of changed files is cut short", () => {
+    const f = fixture();
+    f.write("src/plain.ts", "line one changed\n");
+    f.commit("plain");
+    const bin = join(f.root, "bin");
+    mkdirSync(bin);
+    // A `git` whose `diff` prints `list` and exits 0; every other command is the real git.
+    const runWith = (list: string): string => {
+      writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ "$1" = diff ]; then printf '${list}'; exit 0; fi\nPATH="$REAL_PATH" exec git "$@"\n`);
+      chmodSync(join(bin, "git"), 0o755);
+      return f.run({ REAL_PATH: process.env.PATH ?? "", PATH: `${bin}:${process.env.PATH ?? ""}` }).output;
+    };
+    expect(runWith("M\\000src/plain.ts\\000")).toBe("mac_tests=queue\n");
+    expect(runWith("M\\000src/plain.ts\\000M")).toBe("mac_tests=here\n");
   });
 
   test("here for a renamed and for a deleted macOS file", () => {
@@ -170,8 +249,9 @@ describe("mac-tests-scope.mjs in a real repository", () => {
     const broken = fixture();
     broken.write("src/plain.ts", "line one changed\n");
     broken.commit("plain");
-    const failed = broken.run({ MAC_TESTS_BASE: "origin/no-such-base" });
+    const { log, ...failed } = broken.run({ MAC_TESTS_BASE: "origin/no-such-base" });
     expect(failed).toEqual({ status: 0, output: "mac_tests=here\n", stderr: "" });
+    expect(log).toContain("no-such-base");
     const release = fixture();
     release.write("src/plain.ts", "line one changed\n");
     release.commit("plain");

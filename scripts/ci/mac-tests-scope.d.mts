@@ -2,10 +2,8 @@
 export type MacTestsAnswer = "queue" | "here";
 
 export interface ChangedFile {
-  /** The path at the head, or the new name of a rename. */
+  /** The path; a rename is two changed files, the old name and the new one. */
   path: string;
-  /** The old name of a rename; absent otherwise. */
-  oldPath?: string;
   /** The whole texts that exist: base first, head last. */
   texts?: string[];
 }

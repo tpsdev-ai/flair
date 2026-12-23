@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { load as loadYaml } from "js-yaml";
 import { ROOT } from "../../scripts/ci/lane-shards.mjs";
+import { evaluateValue, toText } from "../helpers/gha-expression.ts";
 import { checkCoverageGate, type Gate, type WorkflowDoc } from "../helpers/workflow-gate";
 
 const FIXTURES = join(ROOT, "test", "fixtures", "workflow-gate");
@@ -198,10 +199,18 @@ const DARWIN_RESULTS = ["success", "skipped", "failure", "cancelled", ""];
 const FILTER_RESULTS = ["success", "skipped", "failure", "cancelled", ""];
 const MAC_TESTS = ["queue", "", "queue ", "QUEUE", undefined];
 
+const ADAPTER_ENV = (loadYaml(readFileSync(ADAPTER_WORKFLOW, "utf8")) as WorkflowDoc).jobs?.[ADAPTER_JOB_ID]?.steps?.[0]?.env;
+
+/** The adapter step's own `env:` in test.yml, evaluated for one event and one set of job results. */
 function adapterEnv(event: string, darwin: string, filterResult: string, macTests: string | undefined): Record<string, string> {
-  const env: Record<string, string> = { DARWIN_RESULT: darwin, FILTER_RESULT: filterResult, EVENT_NAME: event };
-  if (macTests !== undefined) env.FILTER_MAC_TESTS = macTests;
-  return env;
+  const ctx = {
+    github: { event_name: event },
+    needs: {
+      "test-darwin-gated": { result: darwin },
+      "launchd-lane-changes": { result: filterResult, outputs: macTests === undefined ? {} : { mac_tests: macTests } },
+    },
+  };
+  return Object.fromEntries(Object.entries(ADAPTER_ENV ?? {}).map(([name, value]) => [name, toText(evaluateValue(value, ctx))]));
 }
 
 describe("workflow coverage-gate checker — the one allowed skip", () => {
@@ -227,7 +236,7 @@ describe("workflow coverage-gate checker — the one allowed skip", () => {
       }
     }
     expect(wrong).toEqual([]);
-  });
+  }, 30_000); // one bash per combination, 500 in all
 
   test.skipIf(!HAS_BASH)(`a skipped Mac job with queue runs the adapter to its end and prints the notice${BASH_SKIP}`, () => {
     const script = adapterScript(ADAPTER_WORKFLOW);

@@ -390,8 +390,8 @@ jobs:
   # settings change; folding into "Unit Tests" does not.
   #
   # flair#1585: the check name "Darwin-gated unit tests" is not itself in
-  # the branch-protection required-status-checks list. Current PRs still
-  # require it green via this adapter, but if that ruleset is revisited,
+  # the branch-protection required-status-checks list. The merge queue
+  # requires it green via this adapter, but if that ruleset is revisited,
   # add "Darwin-gated unit tests" so a future workflow rename cannot
   # bypass the real-launchd acceptance.
   #
@@ -399,8 +399,8 @@ jobs:
   # `test-darwin-gated`, so this adapter accepts that one `skipped` result:
   # only when the event is a pull request, `launchd-lane-changes` succeeded and
   # its `mac_tests` output is exactly `queue`, and it then prints a notice.
-  # Every other result but `success` fails, as before. The values reach bash
-  # through `env:`, never interpolated into the script.
+  # Every other result but `success` fails, as before. That comparison reads its
+  # values from `env:`.
   test-unit-gate:
     name: Unit Tests
     needs: [test-unit, test-darwin-gated, custody-denial-root, queue-verdict, launchd-lane-changes]
@@ -523,13 +523,14 @@ jobs:
   # + the CLI's process.execPath in the regenerated plist) and dist/cli.js.
   # Timeout is headroom for two real Harper boots per repair shape.
   #
-  # A pull request with no macOS-touching change leaves this job to the merge
-  # queue: `launchd-lane-changes` reads the diff and reports `queue`, and the
-  # condition below then skips this job there. The queue builds the real merge
-  # commit and admits it to main. A skipped or failed helper job leaves the
-  # output empty, so the job runs; `!cancelled()` keeps that true when a needed
-  # job was skipped. On merge_group, push and workflow_dispatch the helper is
-  # skipped and the Mac tests run.
+  # A pull request whose changed files do not name macOS leaves this job to the
+  # merge queue: `launchd-lane-changes` reads the diff and reports `queue`, and
+  # the condition below then skips this job there. The queue builds the real
+  # merge commit and admits it to main. A helper job that was skipped, or that
+  # stopped before it had an answer, leaves the output empty, so this job runs;
+  # `!cancelled()` keeps that true when a needed job was skipped. On
+  # merge_group, push and workflow_dispatch the helper is skipped, and this job
+  # runs unless `queue-verdict` passed the commit.
   test-darwin-gated:
     name: Darwin-gated unit tests
     runs-on: macos-latest
@@ -666,10 +667,9 @@ jobs:
   #
   # Its second output `mac_tests` answers whether this pull request builds the
   # required Darwin-gated job at all: `scripts/ci/mac-tests-scope.mjs` answers
-  # `queue` when every changed file was read and none can reach macOS, and
-  # `here` otherwise (a release branch, a macOS path, a macOS word in a changed
-  # file, an empty diff, a failed read). On any other event this job is skipped
-  # and the output is empty, which keeps the Mac tests on that event.
+  # `queue` when every changed file was read and none of its rules matched, and
+  # `here` otherwise. The rules are in that script. On any other event this job
+  # is skipped and the output is empty, which keeps the Mac tests on that event.
   launchd-lane-changes:
     name: "launchd adopt-then-upgrade: changed-files gate"
     if: github.event_name == 'pull_request'
