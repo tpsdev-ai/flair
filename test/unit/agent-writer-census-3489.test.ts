@@ -149,7 +149,7 @@ function scan(): Map<string, number> {
 const TABLE: Row[] = [
   { file: "resources/Agent.ts", kind: "super-post", sites: 1, label: "POST", status: "pending-slice-3" },
   { file: "resources/Agent.ts", kind: "super-put", sites: 2, label: "PUT (both forms)", status: "pending-slice-3" },
-  { file: "resources/Agent.ts", kind: "super-patch", sites: 1, label: "ordinary PATCH", status: "pending-slice-3" },
+  { file: "resources/Agent.ts", kind: "super-patch", sites: 2, label: "ordinary PATCH through the verb helper, and the non-object body's unanswered passthrough", status: "converted-slice-3" },
   { file: "resources/Agent.ts", kind: "agent-table-update", sites: 2, label: "home-stamp and principal write-back PATCH", status: "pending-slice-3" },
   { file: "resources/AgentSeed.ts", kind: "raw", sites: 1, label: "seed write", status: "pending-slice-4" },
   { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration", status: "pending-slice-3" },
@@ -199,6 +199,9 @@ const CONVERTED_SLICE_2B_I = [
   "src/commands/import.ts\u0000creation-client",
 ];
 
+/** The (file, kind) keys slice 3 part 1 converts: the ordinary PATCH alone. */
+const CONVERTED_SLICE_3 = ["resources/Agent.ts\u0000super-patch"];
+
 /** The (file, kind) keys slice 2b-ii converts. */
 const CONVERTED_SLICE_2B_II = ["src/commands/agent.ts\u0000ops-update", "src/commands/agent.ts\u0000rotation-client"];
 
@@ -221,6 +224,9 @@ function censusClassificationProblems(table: Row[]): string[] {
   if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
     problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
   }
+  if (JSON.stringify(keyed("converted-slice-3")) !== JSON.stringify([...CONVERTED_SLICE_3].sort())) {
+    problems.push(`converted slice-3 set is ${JSON.stringify(keyed("converted-slice-3"))}`);
+  }
   return problems;
 }
 
@@ -240,7 +246,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii)$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii|converted-slice-3)$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);
@@ -303,4 +309,20 @@ test("a line comment containing a glob leaves the following raw writer visible",
   const src = `// dist/resources/*.js
 await databases.flair.Agent.put({ id: "writer" }); /* trailing comment */`;
   expect([...scanSource("resources/X.ts", src)]).toEqual([["raw", 1]]);
+});
+
+/** A call into the Agent RESOURCE's own write verbs (not the raw table). */
+const AGENT_RESOURCE_VERB_RE = /(?:super\.(?:post|put|patch|delete)\s*\(|\.flair\.Agent\.(?:post|put|patch|delete)\s*\()/;
+
+test("a file that takes the Agent write lock calls no Agent resource verb, except Agent.ts through the helper", () => {
+  const offenders: string[] = [];
+  for (const file of [...walk("resources"), ...walk("src")].sort()) {
+    const src = stripComments(readFileSync(file, "utf8"));
+    if (!/withAgentWriteLock\s*\(/.test(src)) continue;
+    // Agent.ts is the one verb the helper runs, inside the decision callback.
+    if (file === "resources/Agent.ts") continue;
+    const hit = src.match(AGENT_RESOURCE_VERB_RE);
+    if (hit) offenders.push(`${file}: ${hit[0]}`);
+  }
+  expect(offenders, "a lock holder calling an Agent resource verb would wait on its own key").toEqual([]);
 });

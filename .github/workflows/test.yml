@@ -1210,11 +1210,17 @@ jobs:
           node scripts/ci/check-agent-write-lane.mjs env "${{ matrix.harper }}" "$RUNNER_TEMP/harper-${{ matrix.harper }}"
           lock_report="$RUNNER_TEMP/agent-write-lock-${{ matrix.harper }}.xml"
           creation_report="$RUNNER_TEMP/agent-admin-creation-${{ matrix.harper }}.xml"
+          verb_report="$RUNNER_TEMP/agent-verb-lock-${{ matrix.harper }}.xml"
+          race_report="$RUNNER_TEMP/agent-patch-race-${{ matrix.harper }}.xml"
           set +e
           bun test --reporter=junit --reporter-outfile="$lock_report" test/integration/agent-write-lock-3489.test.ts
           lock_status=$?
           bun test --reporter=junit --reporter-outfile="$creation_report" test/integration/agent-admin-creation-3489.test.ts
           creation_status=$?
+          bun test --reporter=junit --reporter-outfile="$verb_report" test/integration/agent-verb-lock-3489.test.ts
+          verb_status=$?
+          bun test --reporter=junit --reporter-outfile="$race_report" test/integration/agent-patch-race-2696.test.ts
+          race_status=$?
           set -e
           node scripts/ci/check-agent-write-lane.mjs report "$lock_report" \
             "two calls on the same id exclude each other" \
@@ -1245,8 +1251,26 @@ jobs:
             "import creates an agent on a populated instance" \
             "remote init refuses a populated roster before creating the key or Agent" \
             "remote init and import report unsupported prepare before creating a key"
+          node scripts/ci/check-agent-write-lane.mjs report "$verb_report" \
+            "order 1: the PATCH holds after its read and the command waits unadmitted, then both writes stand" \
+            "order 2: the command holds after its read and the PATCH waits unadmitted, then decides on the committed row" \
+            "a write started later and committed before the staged commit answers 409 stored_row_changed and stands" \
+            "a write started earlier and committed before the staged commit answers 409 and stands" \
+            "a removed administrator's own PATCH is refused 403 and its role stays removed" \
+            "a removed administrator whose row is gone is refused 404 and creates no row" \
+            "a grant that commits while a non-administrator waits adds no rights: role plus admin:false is refused 403" \
+            "a fenced id refuses an agent's PATCH 503 write_outcome_unknown and admits an administrator's status PATCH" \
+            "a hold that expires under the key answers 503 agent_busy and leaves the row unchanged" \
+            "PATCH /Agent/ by an administrator is refused 400 agent_patch_requires_id and changes no row" \
+            "an empty PATCH body answers 204 and leaves every stored field in place" \
+            "If-Match: a stale precondition stores nothing where the write checks it, and the PATCH applies where the header is ignored"
+          node scripts/ci/check-agent-write-lane.mjs report "$race_report" \
+            "(a) an administrator's role \"admin\" committed while the agent's PATCH naming role \"agent\" is paused stays committed" \
+            "(b) an administrator's deactivation committed while the agent's PATCH is paused leaves the agent deactivated"
           if [ "$lock_status" -ne 0 ]; then exit "$lock_status"; fi
-          exit "$creation_status"
+          if [ "$creation_status" -ne 0 ]; then exit "$creation_status"; fi
+          if [ "$verb_status" -ne 0 ]; then exit "$verb_status"; fi
+          exit "$race_status"
 
   test-integration-heavy:
     name: Integration Tests (heavy)

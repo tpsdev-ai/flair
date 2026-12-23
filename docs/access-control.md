@@ -459,6 +459,17 @@ fallback is described under the outcomes below.
     disappear when that worker terminates, and is cleared when a recheck on
     that worker reads the matching row, whether or not its answer then reaches
     the CLI. Failing to confirm an answer does not by itself create one.
+- An ordinary `PATCH /Agent/<id>` decides under the same per-id lock the
+  administrator commands take: the caller's verdict is resolved once before
+  the lock, the row and its version are read again inside a transaction the
+  handler owns, and the staged write applies only to that version. A caller
+  admitted as an administrator from its own stored row must still be one on
+  that fresh row, so a role removed while its own PATCH waited is not restored,
+  and a grant that commits while a non-administrator waits adds no rights.
+  `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`
+  and `409 stored_row_changed` are the answers these checks add; the key is
+  held until the write has settled. PUT, the home stamp, the write-back,
+  DELETE, POST and key registration still write outside the lock.
 - In the `AgentAdminMutation` handler, a request needs credential evidence in
   `Authorization`: a `Basic` value or a `TPS-Ed25519` signed request. A request
   carrying neither answers `401 authentication required` before any row is

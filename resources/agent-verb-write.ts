@@ -37,7 +37,6 @@
  * message.
  */
 import { WriteJournal } from "./write-journal.js";
-import { soleAgentEntry } from "./write-journal-confirmation.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { agentLockRefusal, markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
 import { txnPausePoint } from "./txn-pause-point.js";
@@ -183,11 +182,14 @@ async function runVerb<T>(
       const decision = await decide(basis);
       if (decision.kind === "refused") return decision;
       if (signal.aborted) throw new ExpiredHold();
-      const stagedEntry = soleAgentEntry(journal.entries, store, String(id));
-      if (stagedEntry === null) {
-        throw new Error(`agent verb write: no single staged Agent operation for id ${String(id)}; refusing to answer success`);
+      // Exactly one staged Agent operation for this id, before the commit the
+      // journal has not applied yet: a verb that staged nothing, or something
+      // else, must not answer success.
+      const staged = journal.entries.filter((entry) => entry?.operation?.store === store && entry.operation.key === String(id));
+      if (staged.length !== 1) {
+        throw new Error(`agent verb write: expected one staged Agent operation for id ${String(id)}, found ${staged.length}`);
       }
-      guardCommit(stagedEntry.operation, basis);
+      guardCommit(staged[0].operation, basis);
       // Test-only: the staged write is guarded; a competing write commits now.
       const guardPause = txnPausePoint("agent-verb-before-commit");
       if (guardPause) await guardPause;
