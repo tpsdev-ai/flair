@@ -26,7 +26,7 @@
  */
 
 import { databases } from "harper";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { TOOLS, listToolDefs, type ResolvedAgent } from "./mcp-tools.js";
 import { checkToolArguments, withoutNullArguments } from "./mcp-tool-arguments.js";
 import { challengeScope, grantedScopes, requiredToolScope, type McpToolScope } from "./mcp-tool-scopes.js";
@@ -38,7 +38,9 @@ import { credentialMapsPrincipal, credentialPrincipalId, credentialRefusal } fro
 import { resolveVersion } from "./version.js";
 import { PRM_PATH } from "./oauth-discovery.js";
 import { mcpIssuer } from "./mcp-oauth-flag.js";
-import { TEST_FAULT_INJECTION_ENV } from "./txn-pause-point.js";
+import { TEST_FAULT_INJECTION_ENV, txnPausePoint } from "./txn-pause-point.js";
+import { withKeyLock } from "./key-lock.js";
+import { createAgentWithRow } from "./agent-create.js";
 import { PRINCIPAL_POLICY_RETRY_AFTER_SECONDS, principalPolicyLogLine, requirePrincipalPolicy, type PrincipalPolicyRefusal } from "./principal-policy.js";
 
 // The MCP protocol revision we implement (initialize handshake).
@@ -157,12 +159,22 @@ function rpcResult(id: any, result: any) {
   return { status: 200, headers: JSON_HEADERS, body: JSON.stringify({ jsonrpc: "2.0", id, result }) };
 }
 
-function rpcError(id: any, code: number, message: string, httpStatus = 200) {
+function rpcError(id: any, code: number, message: string, httpStatus = 200, data?: unknown) {
+  const error: Record<string, unknown> = { code, message };
+  if (data !== undefined) error.data = data;
   return {
     status: httpStatus,
     headers: JSON_HEADERS,
-    body: JSON.stringify({ jsonrpc: "2.0", id: id ?? null, error: { code, message } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: id ?? null, error }),
   };
+}
+
+/** The `data` every -32000 answer of the resolution family carries. */
+const RETRYABLE = { retryable: true };
+
+/** A -32000 resolution answer the caller may retry. */
+function resolutionUnavailable(id: any, message: string, httpStatus = 200) {
+  return rpcError(id, -32000, message, httpStatus, RETRYABLE);
 }
 
 // ─── sub → Agent resolution ─────────────────────────────────────────────────
@@ -300,7 +312,10 @@ function quarantineRefusal(): any {
  *
  * `allowJitProvision` (default true) is false for a read-only caller such as
  * `tools/list`: a subject with no matching credential resolves to null instead
- * of creating a principal.
+ * of creating a principal. A first call that does provision and cannot confirm
+ * the new pair is refused with a -32000 `unavailable` answer the caller may
+ * retry, as is one whose subject lock another request held or one whose store
+ * has no lock. Failures now throw these refusals instead of resolving to null.
  *
  * When a Credential maps the sub, the mapped principal must exist and be
  * active — the rule the Ed25519 path applies (resources/agent-auth.ts,
@@ -319,15 +334,17 @@ function quarantineRefusal(): any {
  *
  * Returns:
  *   - `{ agentId, isAdmin, clientId? }` when a Credential maps the sub to an
- *     existing, active Agent.
+ *     existing, active Agent — or to the one just provisioned.
  *   - null when NO matching `Credential(kind:"idp", idpSubject:sub)` row
- *     exists AND JIT-provisioning is disabled or failed → the handler denies
- *     the tool call (sub is unresolvable).
+ *     exists AND JIT-provisioning is disabled or this caller may not provision
+ *     → the handler denies the tool call (sub is unresolvable).
  *
  * Throws `PrincipalRefusedError` (the handler returns its JSON-RPC error) when
  * Credential rows match the sub but none is active and names a principal, when
- * the mapped principal is deactivated or missing, or when the credential or
- * principal could not be read.
+ * the mapped principal is deactivated or missing, when the credential or
+ * principal could not be read, when a first-use create could not be confirmed
+ * or its subject lock stayed held, and when a stored row under the new
+ * credential's derived id is not this subject's IdP credential.
  */
 export async function resolveAgentFromSub(sub: string, clientId?: string, allowJitProvision = true): Promise<ResolvedAgent | null> {
   return (await resolveMapping(sub, clientId, allowJitProvision))?.agent ?? null;
@@ -377,6 +394,14 @@ async function scanSubjectCredentials(sub: string): Promise<{ mapped: any; refus
   return { mapped, refused };
 }
 
+/** The -32001 refusal for a subject Credential row that does not map it. */
+function subjectRefusal(refused: any): PrincipalRefusedError {
+  return new PrincipalRefusedError(
+    -32001,
+    credentialRefusal(`the IdP credential for this token's subject (id '${refused.id}')`, refused),
+  );
+}
+
 async function resolveMapping(sub: string, clientId?: string, allowJitProvision = true): Promise<SubMapping | null> {
   if (!sub) return null;
 
@@ -391,36 +416,23 @@ async function resolveMapping(sub: string, clientId?: string, allowJitProvision 
   // when no `Credential(kind:"idp", idpSubject:sub)` row matches.
   const { mapped, refused } = await scanSubjectCredentials(sub);
 
-  if (mapped) {
-    const principalId = credentialPrincipalId(mapped)!;
-    const principal = await requireActivePrincipal(principalId, sub);
-    const resolved: ResolvedAgent = { agentId: principalId, isAdmin: agentRecordIsAdmin(principal) };
-    if (clientId) resolved.clientId = clientId;
-    return { agent: resolved, credential: mapped };
-  }
-
-  if (refused) {
-    throw new PrincipalRefusedError(
-      -32001,
-      credentialRefusal(`the IdP credential for this token's subject (id '${refused.id}')`, refused),
-    );
-  }
+  if (!mapped && refused) throw subjectRefusal(refused);
 
   // 2. No matching Credential(kind:"idp", idpSubject:sub) row. JIT-provision
   //    only behind the explicit trust anchor, and only for a caller that may
   //    create a principal — `tools/list` passes allowJitProvision:false, since
   //    a listing must not write.
-  if (!allowJitProvision || !jitProvisionEnabled()) return null;
+  if (!mapped && (!allowJitProvision || !jitProvisionEnabled())) return null;
 
-  try {
-    const { principalId, credential } = await jitProvisionPrincipal(sub);
-    // A JIT-provisioned principal is a fresh, non-admin agent by construction.
-    const resolved: ResolvedAgent = { agentId: principalId, isAdmin: false };
-    if (clientId) resolved.clientId = clientId;
-    return { agent: resolved, credential };
-  } catch {
-    return null;
-  }
+  // 3. ONE path to the tool: the mapped credential and one just provisioned
+  //    are treated alike, so a new principal's stored row is read and must be
+  //    active before its first tool runs.
+  const credential = mapped ?? (await jitProvisionPrincipal(sub)).credential;
+  const principalId = credentialPrincipalId(credential)!;
+  const principal = await requireActivePrincipal(principalId, sub);
+  const resolved: ResolvedAgent = { agentId: principalId, isAdmin: agentRecordIsAdmin(principal) };
+  if (clientId) resolved.clientId = clientId;
+  return { agent: resolved, credential };
 }
 
 /**
@@ -428,49 +440,128 @@ async function resolveMapping(sub: string, clientId?: string, allowJitProvision 
  * token subject. Mirrors XAA.resolveOrCreatePrincipal's provisioning shape (the
  * `Credential.kind:"idp"` + `idpSubject` surface) but keyed on the MCP token sub.
  * The created agent is non-admin, `kind:"agent"`, unverified trust tier.
- * Returns the principal id and the new credential, which is created without
- * `lastUsedAt`.
+ * Returns the principal id and the credential to use, which is created without
+ * `lastUsedAt`. Two rows land together or not at all (resources/agent-create.ts);
+ * a create that cannot be confirmed is refused with a retryable -32000.
  */
+
+/** The subject lock's namespace; the key is the subject alone. */
+const MCP_PRINCIPAL_LOCK_NAMESPACE = "flair-mcp-principal";
+
+const BUSY_MESSAGE =
+  "unavailable: a principal for this token's subject is being created by another request, so the call was refused. Retry.";
+const UNCONFIRMED_MESSAGE =
+  "unavailable: the principal for this token's subject could not be confirmed, so the call was refused. " +
+  "Retry; if this persists, an operator should check the flair server log.";
+
+/** The credential id Flair derives for a subject: `cred_mcp_` + its sha256, hex. */
+function principalCredentialId(sub: string): string {
+  return `cred_mcp_${createHash("sha256").update(sub, "utf8").digest("hex")}`;
+}
+
+/** One log line, first line only, at most 200 characters. */
+function firstLine(text: string): string {
+  return (text.split("\n")[0] ?? "").slice(0, 200);
+}
+
+function logFirstUseNotCreated(reason: string): void {
+  console.error(`[flair] mcp first use: no principal was created (${firstLine(reason)})`);
+}
+
+function logFirstUseUnconfirmed(principalId: string): void {
+  console.error(
+    `[flair] mcp first use: could not confirm the new principal ${principalId}. Its trust tier and key cannot be ` +
+      "changed until `flair principal recheck -- " + `${principalId}` + "` is run against this instance, or the server restarts.",
+  );
+}
+
+/** The -32001 refusal for a credential id that holds a row for some other mapping. */
+function credentialMismatch(id: any): PrincipalRefusedError {
+  return new PrincipalRefusedError(
+    -32001,
+    `forbidden: the Credential '${String(id)}' is stored under the id Flair uses for this token's subject, but it is ` +
+      "not an IdP credential for that subject, so no principal was created and nothing was written. An operator must " +
+      "map the subject with `flair principal link`, or remove that row.",
+  );
+}
+
 async function jitProvisionPrincipal(sub: string): Promise<{ principalId: string; credential: any }> {
-  const now = new Date().toISOString();
-  const principalId = `agt_mcp_${sub.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 24)}_${randomBytes(4).toString("hex")}`;
-  // flair#2359 — the shared agent-ID rule. The id above is built to conform,
-  // but the rule is enforced on the value that is actually written, so a future
-  // change to this construction cannot store an id AgentSeed would refuse.
-  if (!isValidAgentId(principalId)) throw new Error(invalidAgentIdMessage(principalId));
+  const store = (databases as any).flair?.Credential?.primaryStore;
+  const held = await withKeyLock(
+    store,
+    [MCP_PRINCIPAL_LOCK_NAMESPACE, sub],
+    async () => {
+      // Scan again under the lock: a parallel first call may have written the
+      // mapping while this one waited.
+      const { mapped, refused } = await scanSubjectCredentials(sub);
+      if (mapped) return { principalId: credentialPrincipalId(mapped)!, credential: mapped };
+      if (refused) throw subjectRefusal(refused);
+      const scanned = txnPausePoint("mcp-principal-scanned");
+      if (scanned) await scanned;
 
-  // flair#1965 r2: this is a raw Agent create (it bypasses the Agent resource's
-  // post()), so stamp the local instance id here — every create path carries it.
-  const principalRow: any = {
-    id: principalId,
-    name: principalId,
-    displayName: principalId,
-    kind: "agent",
-    type: "agent",
-    status: "active",
-    // Placeholder public key — an MCP-OAuth agent authenticates via bearer token,
-    // not an Ed25519 signing key. Marks provenance without forging a real key.
-    publicKey: `mcp-oauth:${sub}`,
-    defaultTrustTier: "unverified",
-    admin: false,
-    createdAt: now,
-    updatedAt: now,
-  };
-  await stampOriginatorOnCreate(principalRow);
-  await (databases as any).flair.Agent.put(principalRow);
-  const credential = {
-    id: `cred_mcp_${randomBytes(8).toString("hex")}`,
-    principalId,
-    kind: "idp",
-    label: "MCP OAuth (native /mcp)",
-    status: "active",
-    idpProvider: "mcp-oauth",
-    idpSubject: sub,
-    createdAt: now,
-  };
-  await (databases as any).flair.Credential.put(credential);
+      const now = new Date().toISOString();
+      const principalId = `agt_mcp_${sub.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 24)}_${randomBytes(4).toString("hex")}`;
+      // flair#2359 — the shared agent-ID rule. The id above is built to conform,
+      // but the rule is enforced on the value that is actually written, so a future
+      // change to this construction cannot store an id AgentSeed would refuse.
+      if (!isValidAgentId(principalId)) throw new Error(invalidAgentIdMessage(principalId));
 
-  return { principalId, credential };
+      // flair#1965 r2: this is a raw Agent create (it bypasses the Agent resource's
+      // post()), so stamp the local instance id here — every create path carries it.
+      const principalRow: any = {
+        id: principalId,
+        name: principalId,
+        displayName: principalId,
+        kind: "agent",
+        type: "agent",
+        status: "active",
+        // Placeholder public key — an MCP-OAuth agent authenticates via bearer token,
+        // not an Ed25519 signing key. Marks provenance without forging a real key.
+        publicKey: `mcp-oauth:${sub}`,
+        defaultTrustTier: "unverified",
+        admin: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await stampOriginatorOnCreate(principalRow);
+      const credential = {
+        id: principalCredentialId(sub),
+        principalId,
+        kind: "idp",
+        label: "MCP OAuth (native /mcp)",
+        status: "active",
+        idpProvider: "mcp-oauth",
+        idpSubject: sub,
+        createdAt: now,
+      };
+
+      const outcome = await createAgentWithRow(
+        { table: (databases as any).flair.Agent, record: principalRow },
+        { table: (databases as any).flair.Credential, record: credential },
+      );
+      if (outcome.kind === "created") return { principalId, credential };
+      if (outcome.kind === "occupied") {
+        const row = outcome.stored;
+        if (row?.kind !== "idp" || row?.idpSubject !== sub) throw credentialMismatch(row?.id ?? credential.id);
+        if (!credentialMapsPrincipal(row)) throw subjectRefusal(row);
+        return { principalId: credentialPrincipalId(row)!, credential: row };
+      }
+      if (outcome.kind === "not_created") {
+        logFirstUseNotCreated(outcome.reason);
+        throw new PrincipalRefusedError(-32000, UNCONFIRMED_MESSAGE);
+      }
+      logFirstUseUnconfirmed(principalId);
+      throw new PrincipalRefusedError(-32000, UNCONFIRMED_MESSAGE);
+    },
+    200,
+    10,
+  );
+  if (held.kind === "busy") throw new PrincipalRefusedError(-32000, BUSY_MESSAGE);
+  if (held.kind === "unavailable") {
+    logFirstUseNotCreated("the Credential store has no lock");
+    throw new PrincipalRefusedError(-32000, UNCONFIRMED_MESSAGE);
+  }
+  return held.value;
 }
 
 /**
@@ -507,7 +598,7 @@ async function readMappedPrincipal(principalId: string, sub: string): Promise<an
     if (testReadFailure(TEST_PRINCIPAL_READ_FAIL_SUB_ENV, sub)) {
       throw new Error("test-only fault: the principal read failed");
     }
-    return await (databases as any).flair.Agent.get(principalId);
+    return await (databases as any).flair.Agent.get(principalId, {});
   } catch {
     throw new PrincipalRefusedError(
       -32000,
@@ -536,7 +627,7 @@ function preDispatchUnavailable(id: any, sub: string, err: unknown) {
     : "unavailable: the token subject could not be resolved to a principal, so the call was refused. " +
       "Retry; if this persists, an operator should check the flair server log.";
   console.error(principalPolicyLogLine(sub, "native-pre-dispatch", "lookup-failed", err));
-  const answer = rpcError(id, -32000, message, 503);
+  const answer = resolutionUnavailable(id, message, 503);
   return { ...answer, headers: { ...answer.headers, "retry-after": String(PRINCIPAL_POLICY_RETRY_AFTER_SECONDS) } };
 }
 
@@ -702,10 +793,11 @@ async function handleToolsList(request: any, id: any): Promise<any> {
  * `unavailable` error. tools/list and tools/call both answer with it.
  */
 function resolutionFailure(id: any, err: unknown) {
-  if (err instanceof PrincipalRefusedError) return rpcError(id, err.rpcCode, err.message);
-  return rpcError(
+  if (err instanceof PrincipalRefusedError) {
+    return err.rpcCode === -32000 ? resolutionUnavailable(id, err.message) : rpcError(id, err.rpcCode, err.message);
+  }
+  return resolutionUnavailable(
     id,
-    -32000,
     "unavailable: the token subject could not be resolved to a principal, so the call was refused. " +
       "Retry; if this persists, an operator should check the flair server log.",
   );
@@ -769,8 +861,10 @@ async function handleToolCall(request: any, id: any, params: any): Promise<any> 
     return resolutionFailure(id, err);
   }
   if (!mapping) {
-    // Sub verified by the AS but not mapped to a flair Agent (and JIT disabled /
-    // failed). Deny — do NOT fall back to anonymous or admin.
+    // Sub verified by the AS but not mapped to a flair Agent, and JIT
+    // provisioning is off or not allowed for this caller. Deny — do NOT fall
+    // back to anonymous or admin. A failed first-use create is refused with its
+    // own -32000 answer above, never resolved here.
     return rpcError(id, -32001, "forbidden: token subject is not a provisioned flair agent");
   }
   const agent = mapping.agent;

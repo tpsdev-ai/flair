@@ -20,7 +20,9 @@
  * exact agent context + args it forwards.
  */
 
-import { mock, describe, it, expect, beforeEach, afterEach, afterAll } from "bun:test";
+import { mock, describe, it, expect, beforeEach, afterEach, afterAll, spyOn } from "bun:test";
+import { createHash } from "node:crypto";
+import { installRowCreateTransaction, rowCreateTable } from "../helpers/row-create-double.ts";
 import { conform } from "../helpers/mcp-conformance";
 
 // ─── Capture state for the mocked handlers ───────────────────────────────────
@@ -193,6 +195,14 @@ let credentialPatchError: Error | null = null;
 // Counters for the handler's principal lookups (Credential.search, Agent.get), so a refusal can prove it made neither.
 let credentialReads = 0;
 let agentReads = 0;
+/** Per-call search results; `null` searches the stored rows, as before. */
+let credentialSearchScript: any[][] | null = null;
+/** Per-read values for Agent.get; `"fallthrough"` reads the stored row. */
+let agentGetScript: any[] | null = null;
+/** When set, the Agent table's create throws it. */
+let agentCreateFailure: Error | null = null;
+/** The row double's installed transaction helper. */
+let restoreTransaction: (() => void) | undefined;
 
 /** Store a credential row the way Harper does: a put replaces it, a patch merges into it (and creates it when missing). */
 function storeCredential(id: any, fields: any, merge: boolean): void {
@@ -214,13 +224,26 @@ function credentialMatches(row: any, query: any): boolean {
 // then OVERRIDE them via __setHandlers, so these bases are never actually hit by
 // a tool call. They exist only to satisfy the import graph.
 class NoopBase { constructor(_id?: any, _ctx?: any) {} }
+// flair#3489 slice 2c-iii — the first-use create goes through
+// resources/agent-create.ts, which stages through the table and a transaction.
+// The two tables below carry the row double's `primaryStore` and `create`, and
+// write into the same `puts` this file already asserts on.
+const agentRowTable = rowCreateTable(new Map());
+const credentialRowTable = rowCreateTable(new Map());
 const databasesMock = {
   flair: {
     Credential: Object.assign(class extends NoopBase {}, {
+      primaryStore: credentialRowTable.primaryStore,
+      create: async (r: any, ctx?: any) => {
+        puts.push({ table: "Credential", record: r });
+        storeCredential(r.id, r, false);
+        return credentialRowTable.create(r, ctx);
+      },
       search: async function* (q: any) {
         credentialReads++;
         if (credentialSearchError) throw credentialSearchError;
-        for (const c of credentials) if (credentialMatches(c, q)) yield c;
+        const rows = credentialSearchScript ? (credentialSearchScript.shift() ?? []) : credentials;
+        for (const c of rows) if (credentialMatches(c, q)) yield c;
       },
       put: async (r: any) => { puts.push({ table: "Credential", record: r }); storeCredential(r.id, r, false); return r; },
       get: async (id: any, _ctx?: any) => credentials.find((c) => c?.id === id) ?? null,
@@ -231,9 +254,20 @@ const databasesMock = {
       },
     }),
     Agent: Object.assign(class extends NoopBase {}, {
+      primaryStore: agentRowTable.primaryStore,
+      create: async (r: any, ctx?: any) => {
+        if (agentCreateFailure) throw agentCreateFailure;
+        puts.push({ table: "Agent", record: r });
+        agents[r.id] = r;
+        return agentRowTable.create(r, ctx);
+      },
       get: async (id: string) => {
         agentReads++;
         if (agentGetError) throw agentGetError;
+        if (agentGetScript && agentGetScript.length > 0) {
+          const scripted = agentGetScript.shift();
+          if (scripted !== "fallthrough") return scripted;
+        }
         return agents[id] ?? null;
       },
       put: async (r: any) => { puts.push({ table: "Agent", record: r }); agents[r.id] = r; return r; },
@@ -289,15 +323,23 @@ beforeEach(() => {
   credentials = [];
   agents = {};
   puts.length = 0;
+  agentRowTable.rows.clear();
+  credentialRowTable.rows.clear();
+  restoreTransaction = installRowCreateTransaction();
   credentialSearchError = null;
   agentGetError = null;
   credentialPatchError = null;
   credentialReads = 0;
   agentReads = 0;
+  credentialSearchScript = null;
+  agentGetScript = null;
+  agentCreateFailure = null;
   delete process.env.FLAIR_MCP_JIT_PROVISION;
 });
 afterEach(() => {
   delete process.env.FLAIR_MCP_JIT_PROVISION;
+  restoreTransaction?.();
+  restoreTransaction = undefined;
 });
 afterAll(() => {
   restoreHandlers();
@@ -2010,5 +2052,229 @@ describe("the 401 challenge names the protected-resource metadata URL exactly", 
   it("an issuer with a path -> its origin plus the protected-resource path", async () => {
     process.env.FLAIR_MCP_ISSUER = "https://flair.example:8443/path";
     expect(await challenge()).toBe('Bearer resource_metadata="https://flair.example:8443/.well-known/oauth-protected-resource/mcp"');
+  });
+});
+
+// ─── flair#3489 slice 2c-iii — the first-use principal ───────────────────────
+//
+// The Agent row and its IdP Credential row are written by one call
+// (resources/agent-create.ts), under a subject lock taken before the Agent id's,
+// and both answers go through the same active-principal check. Every -32000 of
+// this family carries `data: {retryable: true}`.
+describe("first use writes the principal and its credential together", () => {
+  const sub = "first-use-sub";
+  const credId = (subject: string) => `cred_mcp_${createHash("sha256").update(subject).digest("hex")}`;
+
+  async function callAs(subject: string, tool = "memory_search", args: any = { query: "hi" }) {
+    const res = await mcpHandler(post({ jsonrpc: "2.0", id: 700, method: "tools/call", params: { name: tool, arguments: args } }, { sub: subject }));
+    return { res, body: await parse(res) };
+  }
+
+  it("stores the exact Agent and Credential rows, the credential id derived from the subject", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const { body } = await callAs(sub);
+    expect(body.error).toBeUndefined();
+    const agentPuts = puts.filter((p) => p.table === "Agent");
+    const credPuts = puts.filter((p) => p.table === "Credential" && p.op !== "patch");
+    expect(agentPuts).toHaveLength(1);
+    expect(credPuts).toHaveLength(1);
+    const agent = agentPuts[0].record;
+    expect(Object.keys(agent).sort()).toEqual([
+      "admin", "createdAt", "defaultTrustTier", "displayName", "id", "kind", "name",
+      "originatorInstanceId", "publicKey", "status", "type", "updatedAt",
+    ]);
+    expect(agent.kind).toBe("agent");
+    expect(agent.type).toBe("agent");
+    expect(agent.status).toBe("active");
+    expect(agent.admin).toBe(false);
+    expect(agent.defaultTrustTier).toBe("unverified");
+    expect(agent.publicKey).toBe(`mcp-oauth:${sub}`);
+    expect(agent.name).toBe(agent.id);
+    expect(agent.displayName).toBe(agent.id);
+    expect(agent.createdAt).toBe(agent.updatedAt);
+    expect(agent.originatorInstanceId).toBeNull();
+    expect(credPuts[0].record).toEqual({
+      id: credId(sub),
+      principalId: agent.id,
+      kind: "idp",
+      label: "MCP OAuth (native /mcp)",
+      status: "active",
+      idpProvider: "mcp-oauth",
+      idpSubject: sub,
+      createdAt: agent.createdAt,
+    });
+    expect(body.result.structuredContent.agentId).toBe(agent.id);
+  });
+
+  it("a scan under the subject lock that finds a mapped row creates nothing", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    credentialSearchScript = [[], [], [{ id: "cred_late", principalId: "agt_late", kind: "idp", idpSubject: sub, status: "active" }]];
+    agents["agt_late"] = { id: "agt_late", status: "active" };
+    const { body } = await callAs(sub);
+    expect(body.error).toBeUndefined();
+    expect(body.result.structuredContent.agentId).toBe("agt_late");
+    expect(puts).toEqual([]);
+  });
+
+  it("a scan under the subject lock that finds a revoked row is refused and creates nothing", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    credentialSearchScript = [[], [], [{ id: "cred_late", principalId: "agt_late", kind: "idp", idpSubject: sub, status: "revoked" }]];
+    const { body } = await callAs(sub);
+    expect(body.error.code).toBe(-32001);
+    expect(body.error.message).toContain("revoked");
+    expect(puts).toEqual([]);
+    expect(lastCall).toBeNull();
+  });
+
+  it("a mapped row under the derived id that the scans did not return is used", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    credentials = [{ id: credId(sub), principalId: "agt_derived", kind: "idp", idpSubject: sub, status: "active" }];
+    credentialSearchScript = [[], [], []];
+    agents["agt_derived"] = { id: "agt_derived", status: "active" };
+    const { body } = await callAs(sub);
+    expect(body.error).toBeUndefined();
+    expect(body.result.structuredContent.agentId).toBe("agt_derived");
+    expect(puts.filter((p) => p.op !== "patch")).toEqual([]);
+  });
+
+  it("a revoked row under the derived id is the refusal, unchanged", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const stored = { id: credId(sub), principalId: "agt_derived", kind: "idp", idpSubject: sub, status: "revoked" };
+    credentials = [stored];
+    credentialSearchScript = [[], [], []];
+    const { body } = await callAs(sub);
+    expect(body.error.code).toBe(-32001);
+    expect(body.error.message).toContain("revoked");
+    expect(puts).toEqual([]);
+    expect(credentials).toEqual([stored]);
+    expect(lastCall).toBeNull();
+  });
+
+  for (const [label, row] of [
+    ["another subject", { kind: "idp", idpSubject: "some-other-subject", status: "active" }],
+    ["another kind", { kind: "github", idpSubject: sub, status: "active" }],
+  ] as const) {
+    it(`a row under the derived id for ${label} is MISMATCH, unchanged`, async () => {
+      process.env.FLAIR_MCP_JIT_PROVISION = "1";
+      const stored = { id: credId(sub), principalId: "agt_derived", ...row };
+      credentials = [stored];
+      agents["agt_derived"] = { id: "agt_derived", status: "active" };
+      const { body } = await callAs(sub);
+      expect(body.error.code).toBe(-32001);
+      expect(body.error.message).toContain("is stored under the id Flair uses");
+      expect(body.error.message).toContain("`flair principal link`");
+      expect(body.error.data).toBeUndefined();
+      expect(puts).toEqual([]);
+      expect(credentials).toEqual([stored]);
+      expect(lastCall).toBeNull();
+    });
+  }
+});
+
+describe("first use: BUSY, UNCONFIRMED, and a deactivated new principal", () => {
+  const sub = "first-use-busy-sub";
+  const BUSY = "unavailable: a principal for this token's subject is being created by another request, so the call was refused. Retry.";
+  const UNCONFIRMED = "unavailable: the principal for this token's subject could not be confirmed, so the call was refused. Retry; if this persists, an operator should check the flair server log.";
+
+  async function callAs(subject: string) {
+    const res = await mcpHandler(post({ jsonrpc: "2.0", id: 701, method: "tools/call", params: { name: "memory_search", arguments: { query: "hi" } } }, { sub: subject }));
+    return { res, body: await parse(res) };
+  }
+
+  it("a subject lock another request holds is BUSY, and no tool ran", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    const key = ["flair-mcp-principal", sub];
+    expect(credentialRowTable.primaryStore.tryLock(key)).toBe(true);
+    try {
+      const { body } = await callAs(sub);
+      expect(body.error.code).toBe(-32000);
+      expect(body.error.message).toBe(BUSY);
+      expect(body.error.data).toEqual({ retryable: true });
+      expect(lastCall).toBeNull();
+      expect(puts).toEqual([]);
+    } finally {
+      credentialRowTable.primaryStore.unlock(key);
+    }
+  }, 20_000);
+
+  it("a create that was not made is UNCONFIRMED with its log line, and no tool ran", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    agentCreateFailure = new Error("agent stage failed\nsecond line");
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { body } = await callAs(sub);
+      expect(body.error.code).toBe(-32000);
+      expect(body.error.message).toBe(UNCONFIRMED);
+      expect(body.error.data).toEqual({ retryable: true });
+      expect(lastCall).toBeNull();
+      expect(puts.filter((p) => p.op !== "patch")).toEqual([]);
+      expect(log.mock.calls.map((call) => String(call[0]))).toContain(
+        "[flair] mcp first use: no principal was created (agent stage failed)",
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("an unconfirmed create is UNCONFIRMED with its log line, and no tool ran", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    agentGetScript = [{ id: "agt_somewhere_else", status: "active" }];
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { body } = await callAs(sub);
+      expect(body.error.code).toBe(-32000);
+      expect(body.error.message).toBe(UNCONFIRMED);
+      expect(body.error.data).toEqual({ retryable: true });
+      expect(lastCall).toBeNull();
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      expect(lines.some((line) => line.startsWith("[flair] mcp first use: could not confirm the new principal agt_mcp_"))).toBe(true);
+      expect(lines.some((line) => line.includes("`flair principal recheck -- agt_mcp_"))).toBe(true);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("a principal deactivated right after the create is the existing -32001, and no tool ran", async () => {
+    process.env.FLAIR_MCP_JIT_PROVISION = "1";
+    agentGetScript = ["fallthrough", { status: "deactivated" }];
+    const { body } = await callAs(sub);
+    expect(body.error.code).toBe(-32001);
+    expect(body.error.message).toContain("is deactivated, so this token can no longer call tools");
+    expect(body.error.data).toBeUndefined();
+    expect(lastCall).toBeNull();
+  });
+});
+
+describe("retryable data is on the resolution family's -32000 answers only", () => {
+  it("tool execution failed carries no data", async () => {
+    const restore = __setHandlers({
+      SemanticSearch: class extends HarperShapedBase { async post() { throw new Error("search backend down"); } },
+    });
+    credentials = [{ id: "cred_carol", principalId: "agt_carol", kind: "idp", idpSubject: "sub-carol", status: "active" }];
+    agents["agt_carol"] = { id: "agt_carol", status: "active" };
+    try {
+      const res = await mcpHandler(post({ jsonrpc: "2.0", id: 702, method: "tools/call", params: { name: "memory_search", arguments: { query: "hi" } } }, { sub: "sub-carol" }));
+      const body = await parse(res);
+      expect(body.error.code).toBe(-32000);
+      expect(body.error.message).toContain("tool execution failed");
+      expect(body.error.data).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  it("the 413 answer carries no data", async () => {
+    const res = await mcpHandler({ method: "POST", mcp: { sub: "s" }, text: async () => "x".repeat(300 * 1024) });
+    expect(res.status).toBe(413);
+    const body = await parse(res);
+    expect(body.error.code).toBe(-32000);
+    expect(body.error.data).toBeUndefined();
+  });
+
+  it("a -32001 refusal carries no data", async () => {
+    const res = await mcpHandler(post({ jsonrpc: "2.0", id: 703, method: "tools/call", params: { name: "memory_search", arguments: { query: "hi" } } }, { sub: "unmapped-sub" }));
+    const body = await parse(res);
+    expect(body.error.code).toBe(-32001);
+    expect(body.error.data).toBeUndefined();
   });
 });
