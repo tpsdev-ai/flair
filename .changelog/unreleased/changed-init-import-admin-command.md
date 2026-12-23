@@ -9,4 +9,3 @@
   the stored public key, in hex, base64 or base64url, is the key
   derived from the selected private key. Init needs a raw 32-byte seed file for
   this. Import uses a private key already on disk in place of the exported one.
-  Fabric provisioning keeps its existing creation path.

@@ -883,10 +883,11 @@ export async function finishRemoteInit(
         console.log(`Agent '${agentId}' is already registered with this key ✓`);
       } else {
         console.log(`Seeding agent '${agentId}' on ${baseUrl}...`);
-        const created = await insertAgentViaAdminMutation(creationTarget, agentId, creationMode, pubKeyB64url!);
         if (provisioningLeg) {
+          const created = await insertAgentViaAdminMutation(creationTarget, agentId, creationMode, pubKeyB64url!);
           await reportProvisionedInsert(created, agentId, origin, agentPrivPath, principal, opts);
         } else {
+          const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url!);
           if (created.kind === "refused") {
             console.error(
               `Error: the server refused to create agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +

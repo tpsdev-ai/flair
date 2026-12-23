@@ -76,7 +76,6 @@ test("the named CLI files contain awaited creation calls", () => {
     expect(raw).not.toContain("seedAgentViaOpsApi(");
     const src = stripComments(raw);
     expect(src).toContain("await insertAgentViaAdminMutation(");
-    if (file === "src/commands/init.ts") expect(src).toContain("await cli.seedAgentWithLocalHome(");
-    else expect(raw).not.toContain("seedAgentWithLocalHome(");
+    expect(raw).not.toContain("seedAgentWithLocalHome(");
   }
 });

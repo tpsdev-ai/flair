@@ -35,7 +35,7 @@ interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: 
 
 const ADMIN_MUTATION_CLIENT_RE = /postAgentAdminMutation\(\{/g;
 /** The calls onto the creation helpers, which themselves send the typed commands. */
-const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|insertAgentViaAdminMutation|addPrincipalViaAdminMutation)\(/g;
+const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|prepareAgentCreationAfterDeployment|insertAgentViaAdminMutation|addPrincipalViaAdminMutation)\(/g;
 /** The rotation command's two typed calls: its preparation and the version-bound rotation. */
 const ROTATION_CLIENT_RE = /\b(?:prepareAgentRotation|rotateAgentKey)\(/g;
 /** The modules whose typed calls onto the administrator command resource are counted. */
@@ -156,10 +156,10 @@ const TABLE: Row[] = [
   { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
   { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
-  { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "Fabric provisioning agent insert", status: "pending-slice-2" },
+  { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "Fabric provisioning agent insert (no caller in src; deleted next)", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "creation-client", sites: 2, label: "agent add's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/agent.ts", kind: "rotation-client", sites: 2, label: "agent rotate-key's prepare and rotateKey", status: "converted-slice-2b-ii" },
-  { file: "src/commands/init.ts", kind: "creation-client", sites: 4, label: "local and remote init's bootstrap prepare and insert", status: "converted-slice-2b-i" },
+  { file: "src/commands/init.ts", kind: "creation-client", sites: 6, label: "local, remote and Fabric init's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/import.ts", kind: "creation-client", sites: 2, label: "import's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 4, label: "administrator-command sends: prepare, insertAgent, addPrincipal, rotateKey", status: "converted-slice-2b-i" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-create", sites: 1, label: "the insert commands' one staged create", status: "converted-slice-2b-i" },
