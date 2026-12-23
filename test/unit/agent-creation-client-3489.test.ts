@@ -10,7 +10,7 @@ import { LSOF_PATH, PS_PATH } from "../../src/lib/listener-table.js";
 import { spawn } from "node:child_process";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { nodeBin } from "../helpers/node-runtime.js";
-import { creationDestinationProblem, observedAnswer, prepareAgentCreation, prepareAgentCreationAfterDeployment, prepareAgentRotation, rotateAgentKey } from "../../src/lib/agent-creation.js";
+import { observedAnswer, prepareAgentCreation, prepareAgentRotation, rotateAgentKey } from "../../src/lib/agent-creation.js";
 import { afterEach, beforeEach, describe, expect, test, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +26,7 @@ import {
 } from "../../src/lib/agent-admin-mutation.js";
 import { soleAgentEntryForBasis } from "../../resources/write-journal-confirmation.js";
 import nacl from "tweetnacl";
+import { creationDestinationProblem, prepareAgentCreationAfterDeployment } from "../../src/lib/agent-creation.js";
 
 const KEY = "A".repeat(43);
 
@@ -751,117 +752,6 @@ describe("flair agent rotate-key over the administrator command", () => {
   }
 });
 
-/**
- * A2 — two failures after the lock is taken, run through the packaged entry
- * point in its own process with stderr backed up: the message still arrives,
- * the process exits 1 and the lock is released.
- */
-describe("flair agent rotate-key's exit path (A2)", () => {
-  const ID = "agent-rotate-child";
-  const ROOT = join(import.meta.dirname ?? __dirname, "..", "..");
-  const CLI_PATH = join(ROOT, "dist", "cli-shim.cjs");
-
-  /** A hook that proves a simulated host's instance pair, answers the two commands and backs up stderr at the first error. */
-  function childHook(httpPort: string, opsPort: string, requestsPath: string, markerPath: string, failBackup: boolean): string {
-    const io = provableLoopbackIo().run!;
-    const guards = join(ROOT, "dist", "lib", "guarded-instance-fetch.js");
-    return `
-      import { resetCommandInstanceGuards } from ${JSON.stringify(guards)};
-      import { setAgentKeyFileTestHooks } from ${JSON.stringify(join(ROOT, "dist", "lib", "agent-key-file.js"))};
-      import { appendFileSync, existsSync, writeFileSync } from "node:fs";
-      // At the command's first error: write the marker, then queue 4,000,000
-      // bytes on stderr ahead of the message, in the same tick.
-      const report = console.error;
-      console.error = (...args) => {
-        if (String(args[0]).startsWith("Error: ") && !existsSync(${JSON.stringify(markerPath)})) {
-          writeFileSync(${JSON.stringify(markerPath)}, "");
-          process.stderr.write("f".repeat(4_000_000));
-        }
-        report(...args);
-      };
-      if (${failBackup}) setAgentKeyFileTestHooks({ writeSeedFile: () => { throw new Error("EIO: i/o error, write"); } });
-      resetCommandInstanceGuards({ env: {}, io: { platform: "darwin", run(file, args) {
-        if (file === ${JSON.stringify(LSOF_PATH)}) return ${JSON.stringify(io(LSOF_PATH, [`-iTCP:${httpPort},${opsPort}`]))};
-        if (args.includes("lstart=")) return ${JSON.stringify(io(PS_PATH, ["lstart="]))};
-        if (args.includes("command=")) return ${JSON.stringify(io(PS_PATH, ["command="]))};
-        throw new Error("unexpected listener lookup");
-      } } });
-      globalThis.fetch = async (url, init) => {
-        appendFileSync(${JSON.stringify(requestsPath)}, JSON.stringify({ url: String(url), body: init?.body }) + "\\n");
-        const body = JSON.parse(init.body);
-        if (body.op === "prepare") return Response.json({ op: "prepare", for: "rotateKey", id: body.id, protocol: 1, mode: null, version: "1" });
-        if (body.op === "rotateKey") return Response.json({ error: "write_outcome_unknown", remedy: "inspect then recheck" }, { status: 503 });
-        throw new Error("unexpected request");
-      };
-    `;
-  }
-
-  for (const failBackup of [false, true]) {
-    test(`${failBackup ? "a backup failure" : "an unknown outcome"} delivers its message through a backed-up stderr, exits 1 and releases the lock`, async () => {
-      await ensureCliBuild();
-      // The staged key's path is printed as the filesystem resolves it (/private/var on macOS).
-      const home = realpathSync(mkdtempSync(join(tmpdir(), "flair-3489-a2-")));
-      try {
-        const keysDir = join(home, "keys");
-        mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-        writeFileSync(join(keysDir, `${ID}.key`), Buffer.alloc(32, 9), { mode: 0o600 });
-        const requestsPath = join(home, "requests.jsonl");
-        writeFileSync(requestsPath, "");
-        const hook = join(home, "hook.mjs");
-        const markerPath = join(home, "first-error");
-        writeFileSync(hook, childHook("11912", "11911", requestsPath, markerPath, failBackup));
-        const env: Record<string, string> = { ...process.env } as Record<string, string>;
-        for (const key of ["FLAIR_ADMIN_PASS", "FLAIR_AGENT_ID", "FLAIR_TOKEN", "FLAIR_KEY_DIR", "FLAIR_TEST_ROTATE_KEY_PAUSE"]) delete env[key];
-        env.HOME = home;
-        const child = spawn(nodeBin({ env, cwd: home }), [
-          "--import", hook, CLI_PATH, "agent", "rotate-key", ID,
-          "--ops-port", "11911", "--port", "11912",
-          "--admin-pass", "throwaway-admin-pass-not-a-secret", "--admin-user", "admin",
-          "--keys-dir", keysDir,
-        ], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
-        child.stdout.resume();
-        // stderr is read only after the child's marker, written at its first error: a
-        // process.exit there loses the message queued behind the 4,000,000 bytes.
-        const deadline = Date.now() + 20_000;
-        while (!existsSync(markerPath) && child.exitCode === null && Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-        expect(existsSync(markerPath), "the child reached its first error").toBe(true);
-        const chunks: Buffer[] = [];
-        child.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
-        const code = await new Promise<number | null>((resolve) => {
-          if (child.exitCode !== null || child.signalCode !== null) resolve(child.exitCode);
-          else child.on("close", (value) => resolve(value));
-        });
-        const stderr = Buffer.concat(chunks).toString("utf8");
-        expect(code, stderr.slice(-800)).toBe(1);
-        expect(existsSync(join(keysDir, `${ID}.rotate-key.lock`)), "the lock is released").toBe(false);
-        expect(readFileSync(join(keysDir, `${ID}.key`)).equals(Buffer.alloc(32, 9)), "the current key is unchanged").toBe(true);
-        const kept = (part: string): string[] => readdirSync(keysDir).filter((name) => name.includes(part)).map((name) => join(keysDir, name));
-        const requests = readFileSync(requestsPath, "utf8").split("\n").filter(Boolean).map((line) => {
-          const request = JSON.parse(line);
-          return { ...request, body: JSON.parse(request.body) };
-        });
-        if (failBackup) {
-          expect(stderr).toContain(`Error: could not back up the current key to ${join(keysDir, `${ID}.key.bak.`)}`);
-          expect(stderr).toContain("EIO: i/o error, write. No update was sent; the current key is unchanged.");
-          expect([...kept(".bak."), ...kept(".tmp-")]).toEqual([]);
-          expect(requests.map((request) => request.body.op)).toEqual(["prepare"]);
-          return;
-        }
-        expect(kept(".bak."), "one backup").toHaveLength(1);
-        expect(kept(".tmp-"), "one staged key").toHaveLength(1);
-        expect(stderr).toContain(`The old key backup is ${kept(".bak.")[0]}.`);
-        expect(stderr).toContain(`The new private key is kept at ${kept(".tmp-")[0]}.`);
-        expect(stderr).toContain(`flair principal recheck --ops-port 11911 --admin-user admin --admin-pass '<password>' -- ${ID}`);
-        expect(requests.map((request) => request.body.op)).toEqual(["prepare", "rotateKey"]);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    }, 60_000);
-  }
-});
-
 // ─── flair#3489 slice 2d: the repeated prepare, the destination check, not sent ──
 
 const LOOPBACK_TARGET = { httpUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925", adminUser: "admin", adminPass: "test" };
@@ -1013,4 +903,115 @@ describe("a request that was not sent names why, apart from what to do", () => {
       restore();
     }
   });
+});
+
+/**
+ * A2 — two failures after the lock is taken, run through the packaged entry
+ * point in its own process with stderr backed up: the message still arrives,
+ * the process exits 1 and the lock is released.
+ */
+describe("flair agent rotate-key's exit path (A2)", () => {
+  const ID = "agent-rotate-child";
+  const ROOT = join(import.meta.dirname ?? __dirname, "..", "..");
+  const CLI_PATH = join(ROOT, "dist", "cli-shim.cjs");
+
+  /** A hook that proves a simulated host's instance pair, answers the two commands and backs up stderr at the first error. */
+  function childHook(httpPort: string, opsPort: string, requestsPath: string, markerPath: string, failBackup: boolean): string {
+    const io = provableLoopbackIo().run!;
+    const guards = join(ROOT, "dist", "lib", "guarded-instance-fetch.js");
+    return `
+      import { resetCommandInstanceGuards } from ${JSON.stringify(guards)};
+      import { setAgentKeyFileTestHooks } from ${JSON.stringify(join(ROOT, "dist", "lib", "agent-key-file.js"))};
+      import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+      // At the command's first error: write the marker, then queue 4,000,000
+      // bytes on stderr ahead of the message, in the same tick.
+      const report = console.error;
+      console.error = (...args) => {
+        if (String(args[0]).startsWith("Error: ") && !existsSync(${JSON.stringify(markerPath)})) {
+          writeFileSync(${JSON.stringify(markerPath)}, "");
+          process.stderr.write("f".repeat(4_000_000));
+        }
+        report(...args);
+      };
+      if (${failBackup}) setAgentKeyFileTestHooks({ writeSeedFile: () => { throw new Error("EIO: i/o error, write"); } });
+      resetCommandInstanceGuards({ env: {}, io: { platform: "darwin", run(file, args) {
+        if (file === ${JSON.stringify(LSOF_PATH)}) return ${JSON.stringify(io(LSOF_PATH, [`-iTCP:${httpPort},${opsPort}`]))};
+        if (args.includes("lstart=")) return ${JSON.stringify(io(PS_PATH, ["lstart="]))};
+        if (args.includes("command=")) return ${JSON.stringify(io(PS_PATH, ["command="]))};
+        throw new Error("unexpected listener lookup");
+      } } });
+      globalThis.fetch = async (url, init) => {
+        appendFileSync(${JSON.stringify(requestsPath)}, JSON.stringify({ url: String(url), body: init?.body }) + "\\n");
+        const body = JSON.parse(init.body);
+        if (body.op === "prepare") return Response.json({ op: "prepare", for: "rotateKey", id: body.id, protocol: 1, mode: null, version: "1" });
+        if (body.op === "rotateKey") return Response.json({ error: "write_outcome_unknown", remedy: "inspect then recheck" }, { status: 503 });
+        throw new Error("unexpected request");
+      };
+    `;
+  }
+
+  for (const failBackup of [false, true]) {
+    test(`${failBackup ? "a backup failure" : "an unknown outcome"} delivers its message through a backed-up stderr, exits 1 and releases the lock`, async () => {
+      await ensureCliBuild();
+      // The staged key's path is printed as the filesystem resolves it (/private/var on macOS).
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "flair-3489-a2-")));
+      try {
+        const keysDir = join(home, "keys");
+        mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(keysDir, `${ID}.key`), Buffer.alloc(32, 9), { mode: 0o600 });
+        const requestsPath = join(home, "requests.jsonl");
+        writeFileSync(requestsPath, "");
+        const hook = join(home, "hook.mjs");
+        const markerPath = join(home, "first-error");
+        writeFileSync(hook, childHook("11912", "11911", requestsPath, markerPath, failBackup));
+        const env: Record<string, string> = { ...process.env } as Record<string, string>;
+        for (const key of ["FLAIR_ADMIN_PASS", "FLAIR_AGENT_ID", "FLAIR_TOKEN", "FLAIR_KEY_DIR", "FLAIR_TEST_ROTATE_KEY_PAUSE"]) delete env[key];
+        env.HOME = home;
+        const child = spawn(nodeBin({ env, cwd: home }), [
+          "--import", hook, CLI_PATH, "agent", "rotate-key", ID,
+          "--ops-port", "11911", "--port", "11912",
+          "--admin-pass", "throwaway-admin-pass-not-a-secret", "--admin-user", "admin",
+          "--keys-dir", keysDir,
+        ], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+        child.stdout.resume();
+        // stderr is read only after the child's marker, written at its first error: a
+        // process.exit there loses the message queued behind the 4,000,000 bytes.
+        const deadline = Date.now() + 20_000;
+        while (!existsSync(markerPath) && child.exitCode === null && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(existsSync(markerPath), "the child reached its first error").toBe(true);
+        const chunks: Buffer[] = [];
+        child.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
+        const code = await new Promise<number | null>((resolve) => {
+          if (child.exitCode !== null || child.signalCode !== null) resolve(child.exitCode);
+          else child.on("close", (value) => resolve(value));
+        });
+        const stderr = Buffer.concat(chunks).toString("utf8");
+        expect(code, stderr.slice(-800)).toBe(1);
+        expect(existsSync(join(keysDir, `${ID}.rotate-key.lock`)), "the lock is released").toBe(false);
+        expect(readFileSync(join(keysDir, `${ID}.key`)).equals(Buffer.alloc(32, 9)), "the current key is unchanged").toBe(true);
+        const kept = (part: string): string[] => readdirSync(keysDir).filter((name) => name.includes(part)).map((name) => join(keysDir, name));
+        const requests = readFileSync(requestsPath, "utf8").split("\n").filter(Boolean).map((line) => {
+          const request = JSON.parse(line);
+          return { ...request, body: JSON.parse(request.body) };
+        });
+        if (failBackup) {
+          expect(stderr).toContain(`Error: could not back up the current key to ${join(keysDir, `${ID}.key.bak.`)}`);
+          expect(stderr).toContain("EIO: i/o error, write. No update was sent; the current key is unchanged.");
+          expect([...kept(".bak."), ...kept(".tmp-")]).toEqual([]);
+          expect(requests.map((request) => request.body.op)).toEqual(["prepare"]);
+          return;
+        }
+        expect(kept(".bak."), "one backup").toHaveLength(1);
+        expect(kept(".tmp-"), "one staged key").toHaveLength(1);
+        expect(stderr).toContain(`The old key backup is ${kept(".bak.")[0]}.`);
+        expect(stderr).toContain(`The new private key is kept at ${kept(".tmp-")[0]}.`);
+        expect(stderr).toContain(`flair principal recheck --ops-port 11911 --admin-user admin --admin-pass '<password>' -- ${ID}`);
+        expect(requests.map((request) => request.body.op)).toEqual(["prepare", "rotateKey"]);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }, 60_000);
+  }
 });
