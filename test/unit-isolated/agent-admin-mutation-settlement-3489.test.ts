@@ -59,6 +59,8 @@ let readThrows = false;
 let adminReadHook: (() => Promise<void>) | null = null;
 /** Per-case replacement for the row `recheck` reads. */
 let recheckRow: (() => any) | null = null;
+/** Per-case override of any Agent row read: `undefined` keeps the stored row. */
+let getRowHook: ((id: string, call: number) => any) | null = null;
 let fenceAtUnlock: boolean | null = null;
 /** Per-case release failure: the commit applied, then the lock helper threw. */
 let unlockThrows = false;
@@ -128,6 +130,10 @@ mock.module("harper", () => {
       if (text !== "admin-user") events.push("read " + text);
       if (getFaults.get(text)?.includes(call)) throw new Error("the Agent row could not be read");
       if (text === "agent-a" && recheckRow) return recheckRow();
+      if (getRowHook) {
+        const overridden = getRowHook(text, call);
+        if (overridden !== undefined) return overridden;
+      }
       if (text === "admin-user" && adminReadHook) {
         const hook = adminReadHook;
         adminReadHook = null;
@@ -312,6 +318,7 @@ afterEach(() => {
   deleteResult = true;
   adminReadHook = null;
   recheckRow = null;
+  getRowHook = null;
   fenceAtUnlock = null;
   unlockThrows = false;
   idReleaseFault = false;
@@ -812,7 +819,10 @@ describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
     op: "addPrincipal", id: "agent-new", kind: "human", name: "Agent A", admin: false,
     defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
   };
-  for (const command of [insert, { ...insert, mode: "bootstrap" }, principal, { ...principal, id: "agent-a" }]) {
+  const idpPrincipal = {
+    op: "insertIdpPrincipal", id: "agent-new", kind: "human", idpProvider: "github", idpSubject: "octocat",
+  };
+  for (const command of [insert, { ...insert, mode: "bootstrap" }, principal, { ...principal, id: "agent-a" }, idpPrincipal]) {
     test(`existing fence refuses ${command.op} ${"mode" in command ? command.mode : command.id}`, async () => {
       if ("mode" in command && command.mode === "bootstrap") rows.clear();
       installTransaction("commit");
@@ -825,7 +835,7 @@ describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
     });
   }
 
-  for (const command of [insert, principal, { ...principal, id: "agent-a" }]) {
+  for (const command of [insert, principal, { ...principal, id: "agent-a" }, idpPrincipal]) {
     test(`${command.op} ${command.id} holds the gate then the id through committed verification`, async () => {
       installTransaction("commit");
       expect((await post(command)).status).toBe(200);
@@ -896,6 +906,129 @@ describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
       await expectCreationUnknown(await post(command), command.id);
     });
   }
+
+  test("the IdP principal create stores exactly the row the command names", async () => {
+    rows.clear();
+    installTransaction("commit");
+    const response = await post(idpPrincipal);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ op: "insertIdpPrincipal", effect: "inserted", inserted_hashes: ["agent-new"], skipped_hashes: [] });
+    const row = rows.get("agent-new");
+    expect(Object.keys(row).sort()).toEqual([
+      "admin", "createdAt", "defaultTrustTier", "displayName", "id", "kind", "name", "originatorInstanceId",
+      "publicKey", "status", "type", "updatedAt",
+    ]);
+    expect(row).toMatchObject({
+      id: "agent-new", name: "agent-new", displayName: "agent-new", kind: "human", type: "human",
+      status: "active", publicKey: "idp:github:octocat", admin: false, defaultTrustTier: "endorsed",
+      originatorInstanceId: null,
+    });
+    expect(row.createdAt).toBe(row.updatedAt);
+    expect(Number.isNaN(Date.parse(row.createdAt))).toBe(false);
+  });
+
+  test("the IdP principal create works on an empty and on a filled roster", async () => {
+    for (const roster of ["empty", "filled"] as const) {
+      rows.clear();
+      if (roster === "filled") resetRows();
+      installTransaction("commit");
+      const response = await post(idpPrincipal);
+      expect(response.status, roster).toBe(200);
+      expect(rows.has("agent-new"), roster).toBe(true);
+    }
+  });
+
+  test("preparing idpPrincipal reads no roster and no row", async () => {
+    const table = (await import("harper")).databases.flair.Agent as any;
+    const search = table.search;
+    try {
+      table.search = () => { throw new Error("the roster must not be read"); };
+      expect(await post({ op: "prepare", for: "idpPrincipal", id: "agent-new" })).toEqual({
+        status: 200,
+        body: { op: "prepare", for: "idpPrincipal", id: "agent-new", protocol: 1, mode: null, version: null },
+      });
+      expect(lockAttempts).toBe(0);
+      expect(getCalls.has("agent-new")).toBe(false);
+    } finally {
+      table.search = search;
+    }
+  });
+
+  test("an existing row answers 409 agent_already_exists and stays unchanged", async () => {
+    installTransaction("commit");
+    const before = structuredClone(rows.get("agent-a"));
+    expect(await post({ ...idpPrincipal, id: "agent-a" })).toEqual({ status: 409, body: { error: "agent_already_exists" } });
+    expect(rows.get("agent-a")).toEqual(before);
+    expect(events).not.toContain("stage");
+  });
+
+  test("an extra key, a missing key, a bad kind or a refused identity writes nothing and takes no lock", async () => {
+    const { idpProvider: _omitted, ...missingKey } = idpPrincipal;
+    const refused: Array<[Record<string, unknown>, string]> = [
+      [{ ...idpPrincipal, publicKey: KEY }, "invalid_agent_command"],
+      [{ ...idpPrincipal, admin: false }, "invalid_agent_command"],
+      [{ ...idpPrincipal, role: "agent" }, "invalid_agent_command"],
+      [missingKey, "invalid_agent_command"],
+      [{ ...idpPrincipal, kind: 7 }, "invalid_agent_command"],
+      [{ ...idpPrincipal, kind: "surface" }, "invalid_agent_command"],
+      [{ ...idpPrincipal, idpProvider: 7 }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "a".repeat(65) }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "git:hub" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "git hub" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "git\u0001hub" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "mcp-oauth" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: 7 }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: "" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: "a".repeat(256) }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: " octocat" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: "octocat " }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: "oct\u0001cat" }, "invalid_idp_identity"],
+    ];
+    for (const [command, code] of refused) {
+      expect(await post(command), JSON.stringify(command)).toEqual({ status: 400, body: { error: code } });
+    }
+    expect(lockAttempts).toBe(0);
+    expect(rows.has("agent-new")).toBe(false);
+  });
+
+  test("a row that appears after the basis read refuses the IdP create with stored_row_changed", async () => {
+    rows.delete("agent-new");
+    installTransaction("commit");
+    getRowHook = (id, call) => (id === "agent-new" && call > 1 ? { id: "agent-new", kind: "human" } : undefined);
+    expect(await post(idpPrincipal)).toEqual({ status: 409, body: { error: "stored_row_changed" } });
+    expect(rows.has("agent-new")).toBe(false);
+    expect(events).not.toContain("stage");
+  });
+
+  test("a caller without a credential and a non-administrator are refused the IdP create", async () => {
+    const run = async (authorization: string, user: any) => {
+      const resource: any = new AgentAdminMutation();
+      resource.getContext = () => ({
+        request: { headers: { get: (name: string) => (name.toLowerCase() === "authorization" ? authorization : "") } },
+        user,
+      });
+      const res: Response = await resource.post(idpPrincipal);
+      return { status: res.status, body: JSON.parse(await res.text()) };
+    };
+    expect(await run("", { username: "admin-user", role: { permission: { super_user: true } } })).toEqual({
+      status: 401,
+      body: { error: "authentication required" },
+    });
+    expect(await run("Basic YWRtaW46c2VjcmV0", { username: "bob", role: { permission: {} } })).toEqual({
+      status: 403,
+      body: { error: "forbidden" },
+    });
+    expect(lockAttempts).toBe(0);
+    expect(rows.has("agent-new")).toBe(false);
+  });
+
+  test("a store without a lock answers agent_lock_unavailable and writes no row", async () => {
+    tableStore = {};
+    installTransaction("commit");
+    expect(await post(idpPrincipal)).toEqual({ status: 503, body: { error: "agent_lock_unavailable" } });
+    expect(rows.has("agent-new")).toBe(false);
+  });
 
   test("ordinary execution refuses an empty roster without retry", async () => {
     rows.clear();
