@@ -38,6 +38,7 @@ import nacl from "tweetnacl";
 import { signBodyFresh } from "../../resources/federation-crypto.js";
 import { getModelId } from "../../resources/embeddings-provider.ts";
 import { stripEnginePrefix } from "../../resources/embedding-space-guard.ts";
+import { warmInstanceEmbeddings } from "../../scripts/ci/embedding-readiness.mjs";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { waitForBusySkipInterval } from "../helpers/busy-skip-log";
 
@@ -229,6 +230,9 @@ async function withPaused<T>(
   }
   writeFileSync(join(pauseDir, `go.${point}`), "");
   const response = await pending;
+  if (!paused) {
+    console.error(`pause ${point} not reached: ${response.status} ${await response.clone().text()}\n${serverLog()}`);
+  }
   const released = paused ? readFileSync(join(pauseDir, `released.${point}`), "utf8") : "never paused";
   return { response, competed, released, paused, observed };
 }
@@ -269,6 +273,8 @@ beforeAll(async () => {
     },
   });
   assertOwnInstance(harper);
+  // Until the embedding engine has loaded, a Memory write can answer 503 and never reach its pause point.
+  await warmInstanceEmbeddings({ baseUrl: harper.httpURL, opsUrl: harper.opsURL, authHeader: basicAuth(), deadlineMs: 120_000 });
   await ops({
     operation: "insert", database: "flair", table: "Agent",
     records: [{ id: owner.id, name: owner.id, role: "agent", publicKey: owner.publicKey, createdAt: new Date().toISOString() }],
