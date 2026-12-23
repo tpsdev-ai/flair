@@ -47,6 +47,12 @@ const entryCalls = new Map<string, number>();
 const entryReads: Array<{ id: string; options: any }> = [];
 /** Every `table.update` call in order, with the fields it was handed. */
 const updateCalls: Array<{ id: string; fields: Record<string, unknown> }> = [];
+/** Every `table.delete` call in order. */
+const deleteCalls: Array<{ id: string }> = [];
+/** Per-case delete result: Harper answers false when it did not stage the delete. */
+let deleteResult: unknown = true;
+/** Per-case read delay, in ms, for the row under test. */
+let readDelayMs = 0;
 let readThrows = false;
 let adminReadHook: (() => Promise<void>) | null = null;
 /** Per-case replacement for the row `recheck` reads. */
@@ -112,6 +118,7 @@ mock.module("harper", () => {
     },
     async get(id: string) {
       const text = String(id);
+      if (readDelayMs > 0 && text === "agent-a") await new Promise((resolve) => setTimeout(resolve, readDelayMs));
       if (readThrows) throw new Error("the Agent table could not be read");
       const call = (getCalls.get(text) ?? 0) + 1;
       getCalls.set(text, call);
@@ -169,6 +176,28 @@ mock.module("harper", () => {
       if (staged.rowChangedDuringUpdate) rows.set(String(id), { ...rows.get(String(id)), name: "changed" });
       operation.commit(1, operation.entry);
     },
+    async delete(id: string, ctx: any) {
+      deleteCalls.push({ id });
+      const operation: Write = {
+        store: staged.swapped ? replacementStore : store,
+        key: staged.key ?? id,
+        skipped: staged.skipped,
+        superseded: staged.superseded,
+        entry: { value: { ...rows.get(String(id)) } },
+        commit() {
+          // A staged removal commits a tombstone entry: the row's key with an
+          // absent value, which a skipped delete can still carry.
+          if (stageApplied) operation.stagedEntry = { value: undefined };
+        },
+        apply() {
+          rows.delete(String(id));
+        },
+      };
+      if (typeof ctx?.transaction?.addWrite !== "function") throw new Error("no transaction on the context");
+      ctx.transaction.addWrite(operation);
+      operation.commit(1, operation.entry);
+      return deleteResult;
+    },
   };
   const databases: any = { flair: { Agent: table } };
   return { Resource, databases, default: { Resource, databases } };
@@ -200,10 +229,24 @@ function installTransaction(
   stageApplied = applied;
   (globalThis as any).transaction = async (ctx: any, cb: (txn: any) => Promise<any>) => {
     const writes: Write[] = [];
+    let startTime = 0;
     const txn: any = {
       open: 1,
       saveCommits: false,
       writes,
+      // keepStartTime assigns the read handle's start time (R6). The setter is
+      // recorded, so a case can assert the delete took its time before staging.
+      get timestamp() {
+        return startTime;
+      },
+      set timestamp(value: number) {
+        startTime = value;
+        events.push("start-time " + value);
+      },
+      getReadTxn() {
+        // The read handle's start time: keepStartTime copies it onto the txn.
+        return { getTimestamp: () => 1 };
+      },
       addWrite(write: Write) {
         events.push("stage");
         writes.push(write);
@@ -260,6 +303,9 @@ afterEach(() => {
   entryReads.length = 0;
   updateCalls.length = 0;
   readThrows = false;
+  readDelayMs = 0;
+  deleteCalls.length = 0;
+  deleteResult = true;
   adminReadHook = null;
   recheckRow = null;
   fenceAtUnlock = null;
@@ -1201,4 +1247,187 @@ describe("a rotation's settlement or committed-read failure fences (B7, B8)", ()
     expect(response.body.remedy).toBe(REMEDY);
     expect(agentWriteOutcomeUnknown("agent-a"), "the fence survives the release failure").toBe(true);
   });
+});
+
+/**
+ * R6 — removal: one staged delete that takes the read's start time, and a
+ * `deleted` answer only from both the settled entry and an absent read-back.
+ */
+describe("R6 — the removal path (unit-isolated)", () => {
+  const remove = { op: "remove", id: "agent-a", expectedVersion: "1" } as const;
+
+  test("a removal stages exactly one delete and answers deleted with no stored row", async () => {
+    installTransaction("commit");
+    const response = await post({ ...remove });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body).toEqual({
+      op: "remove",
+      effect: "deleted",
+      deleted_hashes: ["agent-a"],
+      skipped_hashes: [],
+      stored: null,
+    });
+    expect(deleteCalls).toEqual([{ id: "agent-a" }]);
+    expect(rows.has("agent-a"), "the row is gone").toBe(false);
+    expect(fenceAtUnlock, "a confirmed removal fences nothing").toBe(false);
+  });
+
+  test("the delete takes the read's start time before anything is staged", async () => {
+    installTransaction("commit");
+    expect((await post({ ...remove })).status).toBe(200);
+    const trace = events.filter((event) => event === "stage" || event.startsWith("start-time"));
+    expect(trace, "the start time is kept once, before the stage").toEqual(["start-time 1", "stage"]);
+  });
+
+  test("a skipped tombstone with an absent read is not a deletion", async () => {
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.skipped = true;
+    });
+    const response = await post({ ...remove });
+    await expectFencedUnknown(response);
+    expect(rows.has("agent-a"), "the fake applied the dropped delete").toBe(false);
+  });
+
+  test("a superseded removal is not a deletion", async () => {
+    installTransaction("commit", (writes) => {
+      for (const write of writes) write.superseded = true;
+    });
+    const response = await post({ ...remove });
+    await expectFencedUnknown(response);
+  });
+
+  test("a removal whose entry carries a different before than the basis is not a deletion", async () => {
+    installTransaction("commit", () => {
+      const journal = currentWriteJournal();
+      if (!journal || journal.entries.length !== 1) throw new Error("the journal did not hold this attempt's entry");
+      journal.entries[0].before = { id: "agent-a", kind: "agent", status: "active", updatedAt: "2000-01-01T00:00:00.000Z", name: "changed" };
+    });
+    const response = await post({ ...remove });
+    await expectFencedUnknown(response);
+    expect(rows.has("agent-a")).toBe(false);
+  });
+
+  test("a delete that answers false refuses with no fence and leaves the row", async () => {
+    installTransaction("commit");
+    deleteResult = false;
+    const response = await post({ ...remove });
+    expect(response.status, JSON.stringify(response.body)).toBe(503);
+    expect(response.body).toEqual({ error: "agent_write_unavailable" });
+    expect(fenceAtUnlock, "nothing was staged").toBe(false);
+    expect(rows.has("agent-a"), "the row is still stored").toBe(true);
+  });
+
+  test("a release failure after the committed removal answers write_outcome_unknown", async () => {
+    installTransaction("commit");
+    unlockThrows = true;
+    const response = await post({ ...remove });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect(response.body.remedy).toBe(REMEDY);
+    expect(rows.has("agent-a"), "the removal is committed").toBe(false);
+    expect(agentWriteOutcomeUnknown("agent-a"), "the fence is set before the answer").toBe(true);
+  });
+});
+
+/** The version binding: another expected version refuses before any table write. */
+describe("the version binding refuses another version with no table write", () => {
+  test("remove", async () => {
+    installTransaction("commit");
+    const before = structuredClone(rows.get("agent-a"));
+    expect(await post({ op: "remove", id: "agent-a", expectedVersion: "2" })).toEqual({
+      status: 409,
+      body: { error: "stored_row_changed" },
+    });
+    expect(deleteCalls, "no delete").toHaveLength(0);
+    expect(updateCalls, "no update").toHaveLength(0);
+    expect(events).not.toContain("stage");
+    expect(rows.get("agent-a")).toEqual(before);
+  });
+
+  test("rotateKey", async () => {
+    installTransaction("commit");
+    const before = structuredClone(rows.get("agent-a"));
+    expect(
+      await post({ op: "rotateKey", id: "agent-a", expectedVersion: "2", publicKey: "Q".repeat(43) }),
+    ).toEqual({ status: 409, body: { error: "stored_row_changed" } });
+    expect(updateCalls, "no update").toHaveLength(0);
+    expect(deleteCalls, "no delete").toHaveLength(0);
+    expect(events).not.toContain("stage");
+    expect(rows.get("agent-a")).toEqual(before);
+  });
+});
+
+/** R7 — literal legacy ids stay removable, on `remove` and its preparation only. */
+describe("R7 — the removal-only id exception (unit-isolated)", () => {
+  test("prepare for remove applies no stored-kind rule", async () => {
+    rows.set("agent-a", { ...rows.get("agent-a"), kind: "surface" });
+    const response = await post({ op: "prepare", id: "agent-a", for: "remove" });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body).toEqual({ op: "prepare", for: "remove", id: "agent-a", protocol: 1, mode: null, version: "1" });
+  });
+
+  test("prepare for remove answers 404 for an absent row", async () => {
+    expect(await post({ op: "prepare", id: "agent-new", for: "remove" })).toEqual({
+      status: 404,
+      body: { error: "agent_not_found" },
+    });
+  });
+
+  test("remove and prepare for remove accept an id outside the rule", async () => {
+    rows.set("owner*", { id: "owner*", kind: "agent", status: "active" });
+    installTransaction("commit");
+    const prepared = await post({ op: "prepare", id: "owner*", for: "remove" });
+    expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
+    expect(prepared.body.version).toBe("1");
+    const response = await post({ op: "remove", id: "owner*", expectedVersion: "1" });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body.deleted_hashes).toEqual(["owner*"]);
+    expect(rows.has("owner*")).toBe(false);
+  });
+
+  test("the exception is not widened to rotation", async () => {
+    rows.set("owner*", { id: "owner*", kind: "agent", status: "active" });
+    installTransaction("commit");
+    expect(await post({ op: "prepare", id: "owner*", for: "rotateKey" })).toEqual({
+      status: 400,
+      body: { error: "invalid_agent_id" },
+    });
+    expect(
+      await post({ op: "rotateKey", id: "owner*", expectedVersion: "1", publicKey: "Q".repeat(43) }),
+    ).toEqual({ status: 400, body: { error: "invalid_agent_id" } });
+    expect(events).not.toContain("stage");
+  });
+
+  test("a removal id must be an exact nonempty string", async () => {
+    installTransaction("commit");
+    expect(await post({ op: "remove", expectedVersion: "1" })).toEqual({
+      status: 400,
+      body: { error: "invalid_agent_id" },
+    });
+    expect(await post({ op: "remove", id: "", expectedVersion: "1" })).toEqual({
+      status: 400,
+      body: { error: "invalid_agent_id" },
+    });
+    expect(await post({ op: "remove", id: 7, expectedVersion: "1" })).toEqual({
+      status: 400,
+      body: { error: "invalid_agent_id" },
+    });
+    expect(deleteCalls, "nothing was deleted").toHaveLength(0);
+  });
+});
+
+/** The preparation checks the hold signal after each read (review of #3537). */
+describe("preparation checks the hold signal after each read", () => {
+  for (const purpose of ["rotateKey", "remove"] as const) {
+    test(`a first read that settles past the hold limit refuses prepare(${purpose}) and starts no second read`, async () => {
+      installTransaction("commit");
+      readDelayMs = 1600;
+      const response = await post({ op: "prepare", id: "agent-a", for: purpose });
+      expect(response.status, JSON.stringify(response.body)).toBe(503);
+      expect(response.body).toEqual({ error: "agent_busy" });
+      expect(entryReads, "no second read starts").toHaveLength(0);
+      expect(updateCalls).toHaveLength(0);
+      expect(deleteCalls).toHaveLength(0);
+    }, 15_000);
+  }
 });
