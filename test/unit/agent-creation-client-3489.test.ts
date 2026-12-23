@@ -10,7 +10,7 @@ import { LSOF_PATH, PS_PATH } from "../../src/lib/listener-table.js";
 import { spawn } from "node:child_process";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { nodeBin } from "../helpers/node-runtime.js";
-import { observedAnswer, prepareAgentCreation, prepareAgentRotation, rotateAgentKey } from "../../src/lib/agent-creation.js";
+import { observedAnswer, prepareAgentCreation, prepareAgentRotation, rotateAgentKey, insertIdpPrincipalViaAdminMutation } from "../../src/lib/agent-creation.js";
 import { afterEach, beforeEach, describe, expect, test, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,7 +52,7 @@ describe("the closed prepare request this CLI sends (R2)", () => {
   });
 
   test("the implemented purposes are the closed shape", () => {
-    for (const purpose of ["bootstrap", "agentAdd", "addPrincipal", "rotateKey", "remove"]) {
+    for (const purpose of ["bootstrap", "agentAdd", "addPrincipal", "idpPrincipal", "rotateKey", "remove"]) {
       expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: purpose })).toBeNull();
     }
   });
@@ -302,6 +302,97 @@ describe("the creation success shapes", () => {  const now = new Date("2026-01-0
     expect(verifyAgentAdminMutationBody({ ...writtenBack, inserted_hashes: [] }, command).ok).toBe(false);
     expect(verifyAgentAdminMutationBody({ ...created, update_hashes: [] }, command).ok).toBe(false);
     expect(verifyAgentAdminMutationBody({ ...writtenBack, effect: "inserted" }, command).ok).toBe(false);
+  });
+});
+
+describe("an IdP principal create over the administrator command", () => {
+  const now = new Date("2026-01-02T03:04:05.000Z").toISOString();
+  const command = { op: "insertIdpPrincipal", id: "agent-a", kind: "human", idpProvider: "github", idpSubject: "octocat" } as const;
+  const row = {
+    id: "agent-a", name: "agent-a", displayName: "agent-a", kind: "human", type: "human",
+    status: "active", publicKey: "idp:github:octocat", admin: false, defaultTrustTier: "endorsed",
+    createdAt: now, updatedAt: now, originatorInstanceId: null,
+  };
+  const body = {
+    op: "insertIdpPrincipal", effect: "inserted", inserted_hashes: ["agent-a"], skipped_hashes: [], stored: row,
+  };
+
+  test("the prepare answer names no mode and no version", () => {
+    const prepare = { op: "prepare", id: "agent-a", for: "idpPrincipal" } as const;
+    const answer = { op: "prepare", for: "idpPrincipal", id: "agent-a", protocol: 1, mode: null, version: null };
+    expect(verifyAgentPrepareBody(answer, prepare)).toEqual({ verdict: "prepared", mode: null, version: null });
+    expect(verifyAgentPrepareBody({ ...answer, mode: "ordinary" }, prepare).verdict).toBe("invalid");
+    expect(verifyAgentPrepareBody({ ...answer, version: "1" }, prepare).verdict).toBe("invalid");
+  });
+
+  test("the success body is the exact inserted row", () => {
+    expect(verifyAgentAdminMutationBody(body, command).ok).toBe(true);
+  });
+
+  test("each stored field changed once is not this command's row", () => {
+    const changes: Array<[string, unknown]> = [
+      ["id", "agent-b"], ["name", "other"], ["displayName", "other"], ["kind", "agent"], ["type", "agent"],
+      ["status", "deactivated"], ["publicKey", "idp:github:other"], ["admin", true],
+      ["defaultTrustTier", "unverified"], ["updatedAt", "2026-01-01"], ["createdAt", "2026-01-01"],
+    ];
+    for (const [field, value] of changes) {
+      const stored = { ...row, [field]: value };
+      expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(false);
+    }
+    // Home is any non-empty string: the server stamps its own instance id.
+    for (const bad of ["", 7]) {
+      expect(verifyAgentAdminMutationBody({ ...body, stored: { ...row, originatorInstanceId: bad } }, command).ok, `home ${String(bad)}`).toBe(false);
+    }
+    for (const extra of ["role", "runtime"]) {
+      expect(verifyAgentAdminMutationBody({ ...body, stored: { ...row, [extra]: null } }, command).ok, extra).toBe(false);
+    }
+    for (const field of Object.keys(row)) {
+      const stored: Record<string, unknown> = { ...row };
+      delete stored[field];
+      expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(false);
+    }
+  });
+
+  test("the acknowledgement is exactly this id and this effect", () => {
+    for (const bad of [
+      { ...body, inserted_hashes: ["agent-b"] }, { ...body, inserted_hashes: ["agent-a", "agent-a"] },
+      { ...body, skipped_hashes: ["agent-a"] }, { ...body, update_hashes: [] },
+      { ...body, effect: "updated" }, { ...body, op: "insertAgent" },
+    ]) {
+      expect(verifyAgentAdminMutationBody(bad, command).ok).toBe(false);
+    }
+  });
+
+  test("the refusals this client treats as no-write for insertIdpPrincipal are exactly these pairs", () => {
+    const pairs = KNOWN_NO_WRITE.filter((entry) => entry.verbs.includes("insertIdpPrincipal"))
+      .map((entry) => `${entry.status} ${entry.code}`).sort();
+    expect(pairs).toEqual([
+      "400 invalid_idp_identity", "401 authentication required", "403 forbidden", "409 agent_already_exists",
+      "409 stored_row_changed", "503 agent_lock_unavailable",
+    ]);
+  });
+
+  test("the command sent is the closed five-key body, and its row is the stored row", async () => {
+    const restore = simulateProvableInstances();
+    const bodies: unknown[] = [];
+    const send = spyOn(globalThis, "fetch").mockImplementation((async (url: any, init?: RequestInit) => {
+      expect(String(url)).toBe("http://127.0.0.1:29926/AgentAdminMutation");
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json(body);
+    }) as typeof fetch);
+    try {
+      const outcome = await insertIdpPrincipalViaAdminMutation(
+        { httpUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925", adminUser: "admin", adminPass: "test" },
+        { id: "agent-a", kind: "human", idpProvider: "github", idpSubject: "octocat" },
+      );
+      expect(outcome).toEqual({ kind: "inserted", stored: row });
+      expect(bodies).toEqual([
+        { op: "insertIdpPrincipal", id: "agent-a", kind: "human", idpProvider: "github", idpSubject: "octocat" },
+      ]);
+    } finally {
+      send.mockRestore();
+      restore();
+    }
   });
 });
 

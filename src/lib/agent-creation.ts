@@ -59,11 +59,15 @@ export function observedAnswer(result: AgentAdminMutationPostResult): string {
   }
 }
 
-export function printServerUpgradeRequired(httpUrl: string, command: string, action = "create the principal there"): void {
-  console.error(
-    `Error: ${new URL(httpUrl).origin} did not accept the AgentAdminMutation ${command} command, so this CLI cannot ${action}. ` +
-      `Upgrade the instance to a server that has it, then retry; check the principal's state first.`,
+export function serverUpgradeRequiredText(httpUrl: string, command: string, action = "create the principal there"): string {
+  return (
+    `${new URL(httpUrl).origin} did not accept the AgentAdminMutation ${command} command, so this CLI cannot ${action}. ` +
+    `Upgrade the instance to a server that has it, then retry; check the principal's state first.`
   );
+}
+
+export function printServerUpgradeRequired(httpUrl: string, command: string, action = "create the principal there"): void {
+  console.error(`Error: ${serverUpgradeRequiredText(httpUrl, command, action)}`);
 }
 
 export type AgentPrepareOutcome =
@@ -164,6 +168,35 @@ export async function addPrincipalViaAdminMutation(
   if (!verdict.ok) return { kind: "unconfirmed", observed: "a malformed success answer" };
   const effect = (result.body as Record<string, unknown>).effect;
   return effect === "updated" ? { kind: "updated", stored: verdict.stored } : { kind: "inserted", stored: verdict.stored };
+}
+
+/** An IdP principal create's outcome: the server recorded the row, or it did not. */
+export type IdpPrincipalCreationOutcome =
+  | { readonly kind: "inserted"; readonly stored: Record<string, unknown> }
+  | AgentMutationFailure;
+
+/**
+ * Send one `insertIdpPrincipal` command: the server builds and records the
+ * principal row and its IdP key from the identity the administrator named.
+ */
+export async function insertIdpPrincipalViaAdminMutation(
+  target: AgentCreationTarget,
+  principal: {
+    readonly id: string;
+    readonly kind: "agent" | "human";
+    readonly idpProvider: string;
+    readonly idpSubject: string;
+  },
+): Promise<IdpPrincipalCreationOutcome> {
+  const command: Extract<AgentAdminMutationCommand, { op: "insertIdpPrincipal" }> = { op: "insertIdpPrincipal", ...principal };
+  const result = await postAgentAdminMutation({ ...target, command });
+  if (result.kind === "transport_error") {
+    return { kind: "unconfirmed", observed: `transport error (${boundServerText(result.reason)})` };
+  }
+  if (result.kind !== "ok") return creationFailure(result, command.op);
+  const verdict = verifyAgentAdminMutationBody(result.body, command);
+  if (!verdict.ok) return { kind: "unconfirmed", observed: "a malformed success answer" };
+  return { kind: "inserted", stored: verdict.stored };
 }
 
 /** A rotation's preparation: its stored version, or the same failures a creation reports. */
@@ -268,17 +301,25 @@ export function printCreationNotSent(what: string, remedy?: string): void {
   process.exitCode = 1;
 }
 
-export function printCreationUnconfirmed(what: string, id: string, target: AgentCreationTarget, observed: string): void {
+/** The recheck hint a creation's unconfirmed message carries, from "Inspect" to the end. */
+export function creationRecheckText(id: string, target: AgentCreationTarget, observed: string): string {
   const url = new URL(target.httpUrl);
   const local = url.protocol === "http:";
   const hint = local
     ? { remote: false, target: new URL(target.opsUrl).port || "80" }
     : { remote: true, target: url.origin };
   const command = recheckCommandFor(id, hint, target.adminUser);
+  return (
+    `Inspect the principal's state, then recheck on the same worker: ${local ? "env -u FLAIR_URL " : ""}${command}` +
+    (observed === "HTTP 503 write_outcome_unknown" ? "\nIf the row is absent and fenced, inspect the outcome before restarting the worker." : "")
+  );
+}
+
+export function printCreationUnconfirmed(what: string, id: string, target: AgentCreationTarget, observed: string): void {
+  const url = new URL(target.httpUrl);
   console.error(
     `Error: could not confirm that ${what} for principal '${id}' on ${url.origin} (${observed}). ` +
-      `Inspect the principal's state, then recheck on the same worker: ${local ? "env -u FLAIR_URL " : ""}${command}` +
-      (observed === "HTTP 503 write_outcome_unknown" ? "\nIf the row is absent and fenced, inspect the outcome before restarting the worker." : ""),
+      creationRecheckText(id, target, observed),
   );
   process.exitCode = 1;
 }
