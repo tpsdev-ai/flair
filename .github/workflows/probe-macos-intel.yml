@@ -1,0 +1,140 @@
+name: Probe Intel macOS runners
+on:
+  push:
+    branches: [probe/macos-intel-1012]
+permissions:
+  contents: read
+concurrency:
+  group: probe-macos-intel
+  cancel-in-progress: true
+jobs:
+  test-darwin-gated:
+    name: Probe ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    timeout-minutes: 110
+    needs: queue-verdict
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Cache bun install
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - name: Build Flair resources and CLI
+        run: bun run build && bun run build:cli
+      - name: Print why a command of harper-config-port fails
+        run: |
+          uname -m; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          node -e '
+            const fs=require("fs"),p="test/unit/harper-config-port.test.ts";let s=fs.readFileSync(p,"utf8");
+            const a="    return { stdout, stderr, exitCode };\n  }";
+            if(s.split(a).length!==2) throw new Error("helper not found");
+            s=s.replace(a,"    if (exitCode !== 0) console.log(\"PROBE\", args.join(\" \"), exitCode, \"OUT\", stdout.slice(-600), \"ERR\", stderr.slice(-2500));\n"+a);fs.writeFileSync(p,s);'
+          time bun test test/unit/harper-config-port.test.ts || true
+          git checkout test/unit/harper-config-port.test.ts
+      - name: Run darwin-gated unit tests (must execute, not skip)
+        if: ${{ !cancelled() }}
+        run: bun scripts/check-darwin-gated-tests.mjs
+      - name: Darwin-gated visibility comparison (fixture root)
+        if: ${{ !cancelled() }}
+        run: bun test test/unit/darwin-gated-visibility.test.ts
+      # The waiter's docker stub uses "#!/usr/bin/env bash" and the runner's
+      # stock /bin/bash 3.2 has no mapfile builtin; /bin first pins it.
+      - name: Waiter unit tests (macOS /bin/bash 3.2)
+        if: ${{ !cancelled() }}
+        run: PATH="/bin:$PATH" bun test test/unit/wait-for-harper.test.ts
+      - name: Repeat Darwin zombie regression
+        if: ${{ !cancelled() }}
+        run: |
+          for run in {1..20}; do
+            bun test test/unit/pid-liveness-zombie-2313.test.ts --test-name-pattern "a real Darwin zombie reads as gone through the default probe" || exit 1
+          done
+      - name: Verify Darwin zombie regression rejects a missing state read
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          import { spawnSync } from "node:child_process";
+          const path = "src/cli.ts";
+          const source = readFileSync(path, "utf8");
+          const original = 'if (process.platform === "darwin") return readDarwinProcessState(pid, timeoutMs, onReadError);';
+          if (source.split(original).length !== 2) throw new Error("Darwin state reader not uniquely found");
+          try {
+            writeFileSync(path, source.replace(original, 'if (process.platform === "darwin") return null;'));
+            const result = spawnSync("bun", ["test", "test/unit/pid-liveness-zombie-2313.test.ts", "--test-name-pattern", "a real Darwin zombie reads as gone through the default probe"], {
+              encoding: "utf8", timeout: 60000, killSignal: "SIGKILL",
+            });
+            const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+            console.log(output);
+            if (result.error || result.status !== 1 || !output.includes('Expected: true') || !output.includes('Received: false') || !/1 fail/.test(output)) {
+              throw new Error("Mutation did not fail at the zombie liveness assertion");
+            }
+          } finally {
+            writeFileSync(path, source);
+          }
+          JS
+      # flair#2141 S2 — `flair init` seeds a skill row, and the instance embeds
+      # it as it writes it, so the init case below is this job's first embed.
+      # Test instances read FLAIR_MODELS_DIR=<repo>/models. Without a model
+      # there, they may download it during embedding, delaying the init case.
+      # Same pinned fetch as other lanes that embed (flair#715).
+      # After the unit step, so <cwd>/models is absent
+      # while the darwin-gated unit tests run.
+      - name: Pre-download embedding model
+        if: ${{ !cancelled() }}
+        # Bounded so a stalled download cannot spend the case budgets above.
+        timeout-minutes: 3
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/fetch-model.sh" nomic-embed-text-v1.5.Q4_K_M.gguf "$GITHUB_WORKSPACE/models"
+      # flair#2824: on a fresh macOS runner, ggml's Metal library load
+      # (ggml_metal_library_init) took 40 s once, inside the first test Harper's
+      # 60 s readiness wait, which spans its embedding engine's boot. This step
+      # loads the engine once, before the steps below start their test Harpers,
+      # so the job's first Metal library load happens here.
+      # Measured 2026-11-02 on fresh macOS runners (#2867, three runs each): the first
+      # test Harper's Metal load had a median of 0.018 s with this step and 13.662 s
+      # without. The load moves here, outside the readiness wait; it does not disappear.
+      - name: Load the embedding engine once before the test Harpers (flair#2824)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          node --input-type=module <<'JS'
+          import { init, dispose } from "harper-fabric-embeddings";
+          const started = Date.now();
+          await init({ modelPath: `${process.env.GITHUB_WORKSPACE}/models/nomic-embed-text-v1.5.Q4_K_M.gguf`, gpuLayers: 99 });
+          const loadedMs = Date.now() - started;
+          await dispose();
+          console.log(`Metal warm-up: the embedding engine loaded in ${loadedMs}ms`);
+          JS
+      - name: using-flair seed acceptance (flair#2141)
+        if: ${{ !cancelled() }}
+        run: bun test test/integration/using-flair-seed-2141.test.ts test/integration/using-flair-seed-reserved-2141.test.ts
+      - name: Real-launchd doctor --fix integration (flair#1581)
+        if: ${{ !cancelled() }}
+        run: bun test test/integration/doctor-fix-launchd-darwin.test.ts
+      - name: Real-launchd stop when the job is not loaded (flair#3067)
+        if: ${{ !cancelled() }}
+        run: bun test test/integration/stop-unloaded-launchd-darwin-3067.test.ts
+      - name: Launcher-sidecar self-publication, 3x (flair#3370)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        run: |
+          for attempt in 1 2 3; do
+            echo "::group::launcher-sidecar attempt ${attempt}/3"
+            bun test test/integration/daemon-self-publisher-launcher-darwin-3370.test.ts
+            echo "::endgroup::"
+          done
+
