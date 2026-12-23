@@ -631,7 +631,7 @@ export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
   },
   {
     "name": "flair_workspace_set",
-    "description": "Set your agent's current workspace state in the Office Space coordination layer. Attributed to you — you can only write your own state.",
+    "description": "Set your agent's current workspace state in the Office Space coordination layer. Each call replaces the whole state stored for that ref: a field you leave out is cleared. Attributed to you — you can only write your own state.",
     "inputSchema": {
       "type": "object",
       "properties": {

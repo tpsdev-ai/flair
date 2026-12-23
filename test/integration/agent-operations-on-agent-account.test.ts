@@ -279,6 +279,29 @@ describe("the stdio MCP tools' operations run under the agent account (17 succee
     }
   }, 60_000);
 
+  test("flair_workspace_set: a ref whose id a path would cut keeps its own row (flair#3555)", async () => {
+    const handler = STDIO_TOOL_HANDLERS.flair_workspace_set;
+    const role = (await row("Agent", AGENT))?.role ?? null;
+    const setRole = (value: unknown) => ops({ operation: "update", database: "flair", table: "Agent", records: [{ id: AGENT, role: value }] });
+    try {
+      for (const as of ["agent", "admin"]) {
+        if (as === "admin") await setRole("admin");
+        const base = `cut-${as}-${sfx}`;
+        await tool("flair_workspace_set", { ref: base, summary: "plain" });
+        for (const ref of [`${base}.json`, `${base}.summary`]) {
+          await tool("flair_workspace_set", { ref, summary: "first" });
+          const again: any = await handler({ ref, summary: "second" }, ctx());
+          expect(again?.isError, ref).toBe(true);
+          expect(again.content[0].text, ref).toMatch(/409/);
+          expect(await row("WorkspaceState", `${AGENT}:${ref}`), ref).toMatchObject({ agentId: AGENT, ref, summary: "first" });
+        }
+        expect(await row("WorkspaceState", `${AGENT}:${base}`), base).toMatchObject({ ref: base, summary: "plain" });
+      }
+    } finally {
+      await setRole(role);
+    }
+  }, 60_000);
+
   test("flair_workspace_set cannot write another agent's state (flair#3555)", async () => {
     const other = `agent-b-${sfx}`;
     const ref = `owned-${sfx}`;

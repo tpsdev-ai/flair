@@ -337,6 +337,14 @@ const soul_get: StdioHandler = async ({ key }, { flair, heartbeat }) => {
   }
 };
 
+/**
+ * An id Harper does not take whole from a path: it cuts a path id at its first
+ * dot when the rest is a content type or a column of the table, so
+ * `/WorkspaceState/<agent>:config.json` addresses the row of the ref `config`.
+ */
+export const WORKSPACE_ID_CUT_IN_PATH =
+  /^[^.]*\.(?:json|csv|cbor|msgpack|id|agentId|ref|label|provider|timestamp|metadata|taskId|phase|summary|filesChanged|createdAt|entities)$/;
+
 const flair_workspace_set: StdioHandler = async (
   { ref, label, provider, task, phase, summary },
   { flair, agentId, heartbeat },
@@ -360,7 +368,10 @@ const flair_workspace_set: StdioHandler = async (
     if (task) body.taskId = task;
     if (phase) body.phase = phase;
     if (summary) body.summary = summary;
-    await flair.request("PUT", `/WorkspaceState/${encodeRecordId(id)}`, body);
+    // No path can name such an id, so its row can only be created: a second
+    // call is answered 409 and the first state stays.
+    if (WORKSPACE_ID_CUT_IN_PATH.test(id)) await flair.request("POST", "/WorkspaceState", body);
+    else await flair.request("PUT", `/WorkspaceState/${encodeRecordId(id)}`, body);
     return { content: [{ type: "text", text: `Workspace state set: ref=${ref}${phase ? `, phase=${phase}` : ""} (attributed to ${agentId}).` }] };
   } catch (err) {
     return errorResult(err, flair.url);

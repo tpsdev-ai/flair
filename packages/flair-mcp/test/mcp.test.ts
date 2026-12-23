@@ -1,5 +1,6 @@
 import { describe, test, expect, mock, beforeEach } from "bun:test";
-import { STDIO_TOOL_HANDLERS } from "../src/adapter-tools.ts";
+import { readFileSync } from "node:fs";
+import { STDIO_TOOL_HANDLERS, WORKSPACE_ID_CUT_IN_PATH } from "../src/adapter-tools.ts";
 
 /**
  * MCP server tests — validates tool behavior with mocked FlairClient.
@@ -162,6 +163,20 @@ describe("coordination write surface (flair_workspace_set / flair_orgevent)", ()
     expect(call.path).toBe("/WorkspaceState/agent-alpha%3Afeat%2Fa%20b%23c%3Fd%25e*f");
     expect(call.body.id).toBe(`agent-alpha:${ref}`);
     expect(call.body.ref).toBe(ref);
+  });
+
+  test("flair_workspace_set creates the row of a ref whose id a path would cut (flair#3555)", async () => {
+    const schema = readFileSync(new URL("../../../schemas/workspace.graphql", import.meta.url), "utf8");
+    const columns = [...schema.matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]);
+    expect(columns).toContain("entities");
+    for (const suffix of ["json", "csv", "cbor", "msgpack", ...columns]) {
+      const call = await workspaceRequest({ ref: `config.${suffix}` });
+      expect([call.method, call.path, call.body.id], suffix).toEqual(["POST", "/WorkspaceState", `agent-alpha:config.${suffix}`]);
+    }
+    expect(WORKSPACE_ID_CUT_IN_PATH.source.split("|")).toHaveLength(4 + columns.length);
+    for (const ref of ["config", "v1.2.3", "a.b.json", "config.jsonl", "config.JSON", "json", "config."]) {
+      expect((await workspaceRequest({ ref })).method, ref).toBe("PUT");
+    }
   });
 
   test("flair_workspace_set ignores an agentId or id argument (flair#3555)", async () => {
