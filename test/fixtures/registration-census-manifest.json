@@ -2095,7 +2095,7 @@
         "dist/resources/WorkspaceState.js#WorkspaceState"
       ],
       "static": [
-        "WorkspaceState",
+        "WorkspaceState parsePath",
         "WorkspaceState @table.static",
         "Resource @Resource.static"
       ],

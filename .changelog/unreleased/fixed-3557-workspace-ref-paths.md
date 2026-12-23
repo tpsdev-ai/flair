@@ -1,0 +1,2 @@
+- **A workspace ref such as `config.json` keeps its own row on `/WorkspaceState/<id>`.** ([#3557](https://github.com/tpsdev-ai/flair/issues/3557))
+  GET, PUT, PATCH and DELETE now take the id in the path whole. Before, an id whose text after the first dot was `json`, `csv`, `cbor`, `msgpack` or a column name reached the row named before the dot. `GET /WorkspaceState/<id>.<column>` therefore no longer answers with one column, and `.json` no longer selects a format: read the row, and ask for a format with the `Accept` header.

@@ -197,4 +197,13 @@ export class WorkspaceState extends (databases as any).flair.WorkspaceState {
     if (outcome.kind === "absent") return super.delete(id);
     return outcome.result;
   }
+
+  /**
+   * A path under /WorkspaceState/ names one row by its whole id (flair#3557).
+   * Harper's own rule reads the text after an id's first dot as a content type
+   * (`json`, `csv`, `cbor`, `msgpack`) or a column and addresses the row before
+   * the dot. An id here can end in a file or branch name with such an ending
+   * (`<agent>:config.json`).
+   */
+  static parsePath(path: string) { return path; }
 }
