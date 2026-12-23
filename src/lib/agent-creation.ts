@@ -264,6 +264,44 @@ export async function rotateAgentKey(
   return { kind: "updated", stored: verdict.stored };
 }
 
+/** A removal's preparation: its stored version, or the same failures a creation reports. */
+export type AgentRemovalPrepareOutcome =
+  | { readonly kind: "prepared"; readonly version: string }
+  | { readonly kind: "upgrade_required" }
+  | AgentMutationFailure;
+
+/**
+ * Send one `prepare` command for `remove` (R7: any exact nonempty id). Runs
+ * before the confirmation prompt, as the command's existence check.
+ */
+export async function prepareAgentRemoval(target: AgentCreationTarget, id: string): Promise<AgentRemovalPrepareOutcome> {
+  const prepared = await prepareAgentCreation(target, id, "remove");
+  if (prepared.kind !== "prepared") return prepared;
+  if (prepared.version === null) {
+    return { kind: "unconfirmed", observed: "a prepare answer without a stored version" };
+  }
+  return { kind: "prepared", version: prepared.version };
+}
+
+export type AgentRemovalOutcome = { readonly kind: "deleted" } | AgentMutationFailure;
+
+/** Send one version-bound `remove` command and require a confirmed deletion. */
+export async function removeAgentViaAdminMutation(
+  target: AgentCreationTarget,
+  id: string,
+  expectedVersion: string,
+): Promise<AgentRemovalOutcome> {
+  const command: Extract<AgentAdminMutationCommand, { op: "remove" }> = { op: "remove", id, expectedVersion };
+  const result = await postAgentAdminMutation({ ...target, command });
+  if (result.kind === "transport_error") {
+    return { kind: "unconfirmed", observed: `transport error (${boundServerText(result.reason)})` };
+  }
+  if (result.kind !== "ok") return creationFailure(result, command.op);
+  const verdict = verifyAgentAdminMutationBody(result.body, command);
+  if (!verdict.ok) return { kind: "unconfirmed", observed: "a malformed success answer" };
+  return { kind: "deleted" };
+}
+
 export type RecoveryHint = { readonly remote: boolean; readonly target: string };
 
 /** One shell-safe argument for a printed command. */

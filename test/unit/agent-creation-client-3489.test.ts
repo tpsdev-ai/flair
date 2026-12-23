@@ -35,7 +35,7 @@ describe("the closed prepare request this CLI sends (R2)", () => {
     const send = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected send"));
     try {
       const target = { httpUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925", adminUser: "admin", adminPass: "test" };
-      for (const [id, purpose] of [["bad.id", "agentAdd"], ["agent-a", "remove"]] as const) {
+      for (const [id, purpose] of [["bad.id", "agentAdd"], ["", "remove"]] as const) {
         expect(await prepareAgentCreation(target, id, purpose as "agentAdd")).toEqual({ kind: "not_sent" });
       }
       expect(send).not.toHaveBeenCalled();
@@ -51,17 +51,22 @@ describe("the closed prepare request this CLI sends (R2)", () => {
     expect(observedAnswer({ kind: "typed_error", status: 503, code: "untrusted" })).toBe("HTTP 503, unrecognized code");
   });
 
-  test("the four implemented purposes are the closed shape", () => {
-    for (const purpose of ["bootstrap", "agentAdd", "addPrincipal", "rotateKey"]) {
+  test("the implemented purposes are the closed shape", () => {
+    for (const purpose of ["bootstrap", "agentAdd", "addPrincipal", "rotateKey", "remove"]) {
       expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: purpose })).toBeNull();
     }
+  });
+
+  test("the removal-only id exception starts at the local shape check", () => {
+    expect(prepareRequestProblem({ op: "prepare", id: "owner*", for: "remove" })).toBeNull();
+    expect(prepareRequestProblem({ op: "prepare", id: "owner*", for: "rotateKey" })).not.toBeNull();
   });
 
   test("an extra key, a missing field, an unimplemented purpose and a non-string id are refused locally", () => {
     expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: "agentAdd", mode: "bootstrap" })).not.toBeNull();
     expect(prepareRequestProblem({ op: "prepare", id: "agent-a" })).not.toBeNull();
-    expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: "remove" })).not.toBeNull();
-    expect(prepareRequestProblem({ op: "prepare", id: 7, for: "agentAdd" })).not.toBeNull();
+    expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: "unimplemented" })).not.toBeNull();
+    expect(prepareRequestProblem({ op: "prepare", id: 7, for: "addPrincipal" })).not.toBeNull();
   });
 });
 
@@ -155,8 +160,46 @@ describe("a rotation's prepare answer and command body", () => {
   });
 });
 
-describe("the creation success shapes", () => {
-  const now = new Date("2026-01-02T03:04:05.000Z").toISOString();
+describe("a removal's prepare answer and command body", () => {
+  const command = { op: "prepare", id: "agent-a", for: "remove" } as const;
+  const answer = { op: "prepare", for: "remove", id: "agent-a", protocol: 1, mode: null, version: "41" };
+
+  test("remove names no mode and carries the stored version", () => {
+    expect(verifyAgentPrepareBody(answer, command)).toEqual({ verdict: "prepared", mode: null, version: "41" });
+    for (const version of [null, "", 41]) {
+      expect(verifyAgentPrepareBody({ ...answer, version }, command).verdict).toBe("invalid");
+    }
+    expect(verifyAgentPrepareBody({ ...answer, mode: "ordinary" }, command).verdict).toBe("invalid");
+    expect(verifyAgentPrepareBody({ ...answer, id: "agent-b" }, command).verdict).toBe("invalid");
+    expect(verifyAgentPrepareBody({ ...answer, for: "rotateKey" }, command).verdict).toBe("invalid");
+  });
+
+  test("a removal success confirms exactly this id as deleted, with no stored row", () => {
+    const remove = { op: "remove", id: "agent-a", expectedVersion: "41" } as const;
+    const body = { op: "remove", effect: "deleted", deleted_hashes: ["agent-a"], skipped_hashes: [], stored: null };
+    expect(verifyAgentAdminMutationBody(body, remove).ok).toBe(true);
+    expect(verifyAgentAdminMutationBody({ ...body, effect: "updated" }, remove).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, deleted_hashes: ["other"] }, remove).ok, "another id").toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, deleted_hashes: ["agent-a", "agent-b"] }, remove).ok, "two ids").toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, skipped_hashes: ["agent-a"] }, remove).ok, "a skipped id").toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, update_hashes: ["agent-a"] }, remove).ok, "a competing acknowledgement").toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, stored: { id: "agent-a" } }, remove).ok, "a stored row").toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, op: "rotateKey" }, remove).ok).toBe(false);
+    expect(verifyAgentAdminMutationBody({ ...body, error: null }, remove).ok).toBe(false);
+  });
+
+  test("the refusals this client treats as no-write for remove are exactly these pairs", () => {
+    expect(KNOWN_NO_WRITE.filter((pair) => pair.verbs.includes("remove")).map(({ status, code }) => `${status} ${code}`).sort()).toEqual([
+      "400 invalid_agent_id",
+      "401 authentication required",
+      "403 forbidden",
+      "404 agent_not_found",
+      "409 stored_row_changed",
+    ]);
+  });
+});
+
+describe("the creation success shapes", () => {  const now = new Date("2026-01-02T03:04:05.000Z").toISOString();
 
   test("insertAgent confirms exactly this id and the whole seed row", () => {
     const command = { op: "insertAgent", id: "agent-a", mode: "bootstrap", publicKey: KEY } as const;

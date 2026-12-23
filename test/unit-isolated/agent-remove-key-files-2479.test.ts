@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { bindCli, register, removeAgentKeyFiles, type AgentCli } from "../../src/commands/agent.js";
 import { rotationBackupStamp } from "../../src/lib/agent-key-file.js";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.js";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard";
 
 let dir: string;
 let keysDir: string;
@@ -128,12 +129,23 @@ describe("removeAgentKeyFiles (flair#2479)", () => {
       const notes = join(keysDir, "agent-a.key.bak.notes");
       writeFileSync(backup, "old seed");
       writeFileSync(notes, "keep notes");
+      const restoreGuards = simulateProvableInstances();
       setInstancePairOsReadsForTests({
         listeners: () => ({ kind: "listeners", pids: [2479] }),
         birth: () => ({ kind: "birth", id: "2479@simulated" }),
         commandLine: () => "node\u0000/simulated/node_modules/harper/dist/bin/harper.js\u0000run\u0000.",
       });
-      const fetch = spyOn(globalThis, "fetch").mockImplementation((async (_url, init) => {
+      const fetch = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
+        if (String(url).endsWith("/AgentAdminMutation")) {
+          const command = JSON.parse(String(init?.body));
+          if (command.op === "prepare") {
+            return Response.json({ op: "prepare", for: "remove", id: command.id, protocol: 1, mode: null, version: "1" });
+          }
+          if (command.op === "remove") {
+            return Response.json({ op: "remove", effect: "deleted", deleted_hashes: [command.id], skipped_hashes: [], stored: null });
+          }
+          return Response.json({ error: "invalid_agent_command" }, { status: 400 });
+        }
         const body = JSON.parse(String(init?.body));
         if (body.operation === "get_configuration") return Response.json({
           http: { port: "127.0.0.1:19926" }, operationsApi: { network: { port: "127.0.0.1:19925" } },
@@ -172,6 +184,7 @@ describe("removeAgentKeyFiles (flair#2479)", () => {
         if (keepKeys) expect(readFileSync(staged, "utf8")).toBe("replacement seed");
       } finally {
         setInstancePairOsReadsForTests(null);
+        restoreGuards();
         fetch.mockRestore();
         log.mockRestore();
       }
