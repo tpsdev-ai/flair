@@ -444,6 +444,16 @@ test("agent remove preserves the key files with --keep-keys and prints the prese
   expect(operations).toContain("remove:");
 });
 
+test("agent remove stops before anything when the preparation finds no row", async () => {
+  agentIds.delete("owner");
+  await invokeAgentRemoveWith("owner", ["--keep-keys"]);
+  expect(process.exitCode).toBe(1);
+  expect(errors()).toContain("no agent 'owner' exists; nothing was deleted");
+  expect(requested.some((body) => body.operation === "delete")).toBe(false);
+  expect(operations).not.toContain("remove:");
+  expect(soulStore.size).toBe(2);
+});
+
 test("agent remove carries a literal legacy id to the removal command", async () => {
   agentIds.add("owner*");
   await invokeAgentRemoveWith("owner*", ["--keep-keys"]);
