@@ -56,8 +56,8 @@
 import { databases } from "harper";
 import { withKeyLock } from "./key-lock.js";
 import { withDetachedTxn } from "./table-helpers.js";
-import { withOwnedTransaction } from "./request-transaction.js";
-import { WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
+import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
+import { sameFullStoredRow, WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
 import { pauseLimitMs, txnPausePoint } from "./txn-pause-point.js";
 import { resolveReadScope } from "./memory-read-scope.js";
@@ -76,17 +76,14 @@ export const MAX_USAGE_IDS_PER_CALL = 20;
 export type CanReadMemory = (record: ScopableRecord | null | undefined) => boolean;
 
 /**
- * The named refusal of a contribution whose ledger READ failed. The read is the
- * decision "does this (agent, memory) pair already have a row?" — an error is
- * NOT evidence there is none. Treating it as "no row" would upsert over whatever
- * row is stored and bump the count a second time, so this contribution is
- * aborted instead (no ledger write, no count change) and the batch logs the
- * failure; the other ids in the batch are unaffected.
+ * A failed read is not evidence of absence: treating it as absent could
+ * overwrite a stored contribution and count twice. The count is not bumped;
+ * a committed ledger row may remain.
  */
 export class UsageLedgerReadError extends Error {
   readonly ledgerId: string;
   constructor(ledgerId: string, cause: unknown) {
-    super(`usage ledger row read failed for ${ledgerId}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    super(`usage ledger read failed; count not bumped for ${ledgerId}: ${cause instanceof Error ? cause.message : String(cause)}`);
     this.name = "UsageLedgerReadError";
     this.ledgerId = ledgerId;
   }
@@ -109,8 +106,8 @@ export class UsageLedgerReadError extends Error {
  * not yet bumped: a later retry just re-checks and no-ops) rather than the
  * reverse (count bumped, no ledger row → a retry would double-count). The
  * ledger READ that decides all this FAILS CLOSED: an error is not "no row", so
- * that contribution aborts (named UsageLedgerReadError, no ledger write, no
- * count change) rather than upsert over the stored row and bump again.
+ * that contribution aborts with UsageLedgerReadError and no count change.
+ * A failed post-commit read can leave the ledger row stored.
  *
  * The ledger read and any create share an owned transaction. The count bump
  * uses a separate owned transaction through writeBackCommittedRow.
@@ -215,6 +212,8 @@ async function recordUsageContributionLocked(
   canRead: CanReadMemory,
 ): Promise<void> {
   const ledgerId = `${agentId}:${memoryId}`;
+  const ledgerRecord: Record<string, unknown> = { id: ledgerId, agentId, memoryId, createdAt: now };
+  if (attribution) ledgerRecord.attribution = attribution;
 
   // Within one Harper process, the ledger check and any create share an owned
   // transaction that commits before the contribution lock releases. The count
@@ -232,7 +231,11 @@ async function recordUsageContributionLocked(
     } catch (err) {
       throw new UsageLedgerReadError(ledgerId, err);
     }
-    if (existingContribution) return null; // already counted by this agent — silent no-op
+    // Keep this attempt's read time as the transaction's start time: the ledger
+    // put staged after the floor has passed this read can otherwise land above a
+    // ledger row with a later version (flair#3491, #3520, #3524).
+    const claimVersion = keepStartTime(owned);
+    if (existingContribution) return null; // ledger row already exists — silent no-op
 
     // Test-only: pause after finding no ledger row. Creation and the count bump
     // still require their read-scope gates and successful writes.
@@ -244,8 +247,6 @@ async function recordUsageContributionLocked(
     const memory = await (databases as any).flair.Memory.get(memoryId, owned).catch(() => null);
     if (!memory || !canRead(memory)) return null;
 
-    const ledgerRecord: Record<string, unknown> = { id: ledgerId, agentId, memoryId, createdAt: now };
-    if (attribution) ledgerRecord.attribution = attribution;
     // .put(), not .post(): Harper's raw TableResource has no default post()
     // implementation for a static-style (non-`isCollection`-instantiated)
     // call — confirmed live ("The MemoryUsage does not have a post method
@@ -255,9 +256,25 @@ async function recordUsageContributionLocked(
     // deterministic composite key, so this is a create-with-explicit-id —
     // exactly what PUT (upsert) is for, not an auto-generated-id insert.
     await (databases as any).flair.MemoryUsage.put(ledgerRecord, owned);
-    return memory;
+    return { memory, claimVersion };
   });
   if (!prepared) return;
+
+  // A committed transaction may have dropped its put. Confirm this attempt's
+  // version from the committed store before bumping the count (flair#3524).
+  let claimed: any;
+  try {
+    claimed = await (databases as any).flair.MemoryUsage.primaryStore.getEntry(ledgerId, { uncachedRead: true });
+    if (claimed && !(typeof claimed.version === "number" && Number.isFinite(claimed.version) && claimed.version > 0)) {
+      throw new Error("usage ledger entry has no positive finite version");
+    }
+  } catch (err) {
+    throw new UsageLedgerReadError(ledgerId, err);
+  }
+  // Absence, another version or other contents leave this claim unconfirmed. A
+  // row another node wrote with the same version and the same contents cannot be
+  // told apart from this one.
+  if (!claimed || claimed.version !== prepared.claimVersion || !sameFullStoredRow(claimed.value, ledgerRecord)) return;
 
   await writeBackCommittedRow(
     (databases as any).flair.Memory,
@@ -276,7 +293,7 @@ async function recordUsageContributionLocked(
       // The row the contribution was checked against is the basis: the helper
       // refuses when the stored row is no longer it (a delete, a purge, or a
       // same-id replace with a new token).
-      expectedRow: prepared,
+      expectedRow: prepared.memory,
       pausePre: () => txnPausePoint("usage-count-pre"),
       pausePoint: () => txnPausePoint("usage-count"),
       pauseAfterStage: () => txnPausePoint("usage-count-staged"),
@@ -395,10 +412,7 @@ export async function recordCitations(
       if (err instanceof WriteBackConflictError) {
         console.error("recordCitations: %s, %s", err.outcome === "conflict" ? "contribution count write aborted" : "usage count unconfirmed", err.outcome === "conflict" ? "stored_row_changed" : "write_unconfirmed", { memoryId: id, reason: err.outcome === "conflict" ? "stored_row_changed" : "write_unconfirmed", outcome: err.outcome, err });
       } else if (err instanceof UsageLedgerReadError) {
-        // flair#2333: the ledger read that decides whether this pair already
-        // has a row failed — not "no row". This contribution is aborted (no
-        // ledger write, no count bump); the other ids stand.
-        console.error("recordCitations: not credited, ledger read failed (no-op)", { memoryId: id, ledgerId: err.ledgerId, reason: "ledger_read_failed", err });
+        console.error("recordCitations: ledger read failed; count not bumped", { memoryId: id, ledgerId: err.ledgerId, reason: "ledger_read_failed", err });
       } else {
         console.error("recordCitations: failed to credit", { memoryId: id, err });
       }
@@ -452,9 +466,7 @@ export async function recordUsageBatch(
       if (err instanceof WriteBackConflictError) {
         console.error("RecordUsage.post: %s, %s", err.outcome === "conflict" ? "contribution count write aborted" : "usage count unconfirmed", err.outcome === "conflict" ? "stored_row_changed" : "write_unconfirmed", { memoryId, reason: err.outcome === "conflict" ? "stored_row_changed" : "write_unconfirmed", outcome: err.outcome, err });
       } else if (err instanceof UsageLedgerReadError) {
-        // flair#2333: the ledger read failed — not "no row". This contribution
-        // is aborted (no ledger write, no count bump); the other ids stand.
-        console.error("RecordUsage.post: not recorded, ledger read failed (treated as no-op)", { memoryId, ledgerId: err.ledgerId, reason: "ledger_read_failed", err });
+        console.error("RecordUsage.post: ledger read failed; count not bumped", { memoryId, ledgerId: err.ledgerId, reason: "ledger_read_failed", err });
       } else {
         console.error("RecordUsage.post: failed to record usage", { memoryId, err });
       }

@@ -78,8 +78,12 @@ mock.module("harper", () => ({ server: { http: () => {}, getUser: async () => nu
 
 // Harper assigns `transaction` onto the global at load; the owner-delete
 // confirmation (resources/owner-delete-recheck.ts) creates one when the caller
-// has none. This mock's delete is not staged, so the stand-in just runs the cb.
-(globalThis as any).transaction = (_ctx: any, cb: () => any) => cb();
+// has none, and keeps its read time as the transaction's start time. This
+// mock's delete is not staged, so the stand-in just runs the cb.
+(globalThis as any).transaction = async (ctx: any, cb: () => any) => {
+  ctx.transaction = { open: 1, writes: [], getReadTxn: () => ({ getTimestamp: () => 1 }) };
+  try { return await cb(); } finally { delete ctx.transaction; }
+};
 
 const { MemoryCandidate } = await import("../../resources/MemoryCandidate.ts");
 

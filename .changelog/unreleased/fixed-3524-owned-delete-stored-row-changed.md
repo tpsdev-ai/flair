@@ -1,0 +1,1 @@
+- **Non-admin owner deletes on Credential, MemoryGrant, WorkspaceState, MemoryCandidate and Relationship return HTTP 409 `stored_row_changed` when the read after the commit finds a row.** Before, a delete that a newer write had displaced was answered as a success. ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
