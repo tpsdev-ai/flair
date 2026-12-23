@@ -118,6 +118,7 @@ jobs:
             -p 9925:9925 -p 9926:9926 \
             -v ${{ github.workspace }}:/flair \
             -e ROOTPATH=/tmp/harper-flair-smoke \
+            -e FLAIR_MODELS_DIR=/flair/models \
             -e HDB_ADMIN_USERNAME=admin \
             -e HDB_ADMIN_PASSWORD=admin123 \
             -e NODE_HOSTNAME=0.0.0.0 \
@@ -141,6 +142,11 @@ jobs:
           FLAIR_TEST_URL: "http://localhost:9926"
           FLAIR_ADMIN_PASS: "admin123"
         run: bun test test/smoke/
+
+      - name: Check that the container read the fetched model
+        run: |
+          docker exec harper-flair-smoke node /flair/scripts/ci/container-model-check.mjs \
+            "$(docker inspect -f '{{.State.StartedAt}}' harper-flair-smoke)"
 
       - name: Cleanup Docker
         if: always()
