@@ -150,8 +150,15 @@ import { resolveHome } from "./home.js";
 import { writeConfirmed } from "./instance-identity-row.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./agent-id-rule.js";
 import { invalidAgentKindMessage, isAgentKindInput } from "./principal-kind.js";
+import { idpIdentityProblem } from "./idp-identity.js";
+import {
+  creationRecheckText,
+  insertIdpPrincipalViaAdminMutation,
+  prepareAgentCreation,
+  serverUpgradeRequiredText,
+  type AgentCreationTarget,
+} from "./agent-creation.js";
 import { credentialMapsPrincipal, credentialPrincipalId } from "./credential-status-rule.js";
-import { agentHomeEndpoint, resolveTargetInstanceId } from "./agent-home.js";
 import { defaultReadProcessCmdline, defaultReadProcessCwd } from "./upgrade-exec-path.js";
 
 // ─── CIMD constants ──────────────────────────────────────────────────────────
@@ -1237,6 +1244,12 @@ export type IdentityMappingOpsTarget =
        */
       opsPortOrUrl: number | string;
       hostedOrigin?: never;
+      /**
+       * The served origin a create is sent to when `opsPortOrUrl` names only
+       * the operations API. Required only to create a principal; a mapping of
+       * an existing principal needs no served origin.
+       */
+      servedOrigin?: string;
     }
   | {
       /**
@@ -1246,6 +1259,7 @@ export type IdentityMappingOpsTarget =
        */
       hostedOrigin: string;
       opsPortOrUrl?: never;
+      servedOrigin?: never;
     };
 
 export type IdentityMappingParams = IdentityMappingOpsTarget & {
@@ -1268,6 +1282,7 @@ const IDENTITY_MAPPING_TARGET_FORMS =
   `Accepted, exactly one of: opsPortOrUrl as a port number (1-65535) on 127.0.0.1, or as the ops API's own ` +
   `canonical http:// or https:// origin, optionally followed by /, with no credentials, non-root path, query or fragment, used with its own host and port; or ` +
   `hostedOrigin as the same canonical http:// or https:// origin form, whose host is used at port ${HOSTED_OPS_PORT}. ` +
+  `To create a principal through an opsPortOrUrl target, also pass servedOrigin as that same canonical origin form. ` +
   `The string must exactly equal its parsed URL origin or that origin followed by /. No request was sent.`;
 
 /** Show only the parsed protocol, hostname and port of a refused target. The
@@ -1331,6 +1346,27 @@ function identityMappingOpsUrl(target: IdentityMappingOpsTarget): { url: string;
     }
   }
   return refuse(`cannot tell which ops API opsPortOrUrl ${showOpsTarget(opsPortOrUrl)} names`);
+}
+
+/**
+ * The served origin a create is sent to, or null when the target names only the
+ * operations API. `hostedOrigin` is its own served origin; an `opsPortOrUrl`
+ * target may carry `servedOrigin`, checked here with the same canonical form.
+ */
+function mappingServedOrigin(target: IdentityMappingOpsTarget): string | null {
+  const { hostedOrigin, servedOrigin } = target as { hostedOrigin?: unknown; servedOrigin?: unknown };
+  if (hostedOrigin !== undefined) {
+    const u = canonicalHttpOrigin(hostedOrigin);
+    return u ? u.origin : null;
+  }
+  if (servedOrigin === undefined) return null;
+  const u = canonicalHttpOrigin(servedOrigin);
+  if (!u) {
+    throw new Error(
+      `Identity mapping: cannot read servedOrigin ${showOpsTarget(servedOrigin)} as a served origin. ${IDENTITY_MAPPING_TARGET_FORMS}`,
+    );
+  }
+  return u.origin;
 }
 
 export interface IdentityMappingResult {
@@ -1425,8 +1461,11 @@ export async function provisionIdpIdentityMapping(
   const opsUrl = target.url;
   const fetchImpl = deps.fetchImpl ?? fetch;
   const clock = deps.now ?? (() => new Date().toISOString());
-  const now = clock();
   const authHeader = basicAuthHeader(params.adminUser, params.adminPass);
+  // The served origin a create is sent to. A hosted target already names one;
+  // an opsPortOrUrl target names only the operations API, so a create needs
+  // the caller's servedOrigin beside it.
+  const servedOrigin = mappingServedOrigin(params);
 
   // flair#2359 — the ONE shared agent-ID rule, before any read or write. The
   // principal Agent below is inserted through the operations API, so the Agent
@@ -1434,9 +1473,9 @@ export async function provisionIdpIdentityMapping(
   if (!isValidAgentId(params.principal)) {
     throw new Error(`Identity mapping: ${invalidAgentIdMessage(params.principal)}`);
   }
-  // flair#2084 — the kind a created principal is given, checked
-  // before any read or write, independently of enableMcp's own check.
-  const principalKind = params.principalKind;
+  // flair#2084 — the kind a created principal is given, read once and checked
+  // before any read or write; an omitted kind is the command's default, human.
+  const principalKind = params.principalKind ?? "human";
   if (!isAgentKindInput(principalKind)) {
     throw new Error(`Identity mapping: ${invalidAgentKindMessage(principalKind)}`);
   }
@@ -1484,41 +1523,63 @@ export async function provisionIdpIdentityMapping(
   const preflight = mappingPreflight(params.principal, params.idpSubject, foundAgents.length > 0, subjectCreds);
 
   if (foundAgents.length === 0) {
+    // flair#3489 slice 2c-ii — a missing principal is created through the
+    // administrator command, under the server's Agent write lock. This is
+    // library code: every failure throws, and enableMcp's catch reports the
+    // identity-mapping step. No rollback; staged secrets stay.
+    const nothing = "No Agent or Credential row was written.";
+    const refuse = (what: string): never => {
+      throw new Error(`Identity mapping: ${what}`);
+    };
+    const origin =
+      servedOrigin === null
+        ? refuse(`principal '${params.principal}' does not exist, and opsPortOrUrl names only the operations API: pass servedOrigin, the instance's http(s) origin, to create it. ${nothing}`)
+        : servedOrigin;
+    const identityProblem = idpIdentityProblem(params.idpProvider, params.idpSubject);
+    if (identityProblem !== null) refuse(`${identityProblem}. ${nothing}`);
+    const commandTarget: AgentCreationTarget = {
+      httpUrl: origin,
+      opsUrl,
+      adminUser: params.adminUser,
+      adminPass: params.adminPass,
+    };
+    const notSent = (refusal?: string): string =>
+      `the request to create principal '${params.principal}' on ${origin} was not sent.${refusal ? ` ${refusal}` : ""} ${nothing}`;
+    const prepared = await prepareAgentCreation(commandTarget, params.principal, "idpPrincipal");
+    if (prepared.kind === "upgrade_required") {
+      refuse(`${serverUpgradeRequiredText(origin, "prepare")} ${nothing}`);
+    } else if (prepared.kind === "not_sent") {
+      refuse(notSent(prepared.refusal));
+    } else if (prepared.kind === "refused") {
+      refuse(`${origin} refused to prepare principal '${params.principal}' (HTTP ${prepared.status} ${prepared.code}). ${nothing}`);
+    } else if (prepared.kind === "unconfirmed") {
+      // A preparation writes nothing and sets no fence, so no recheck here.
+      refuse(`could not confirm the preparation of principal '${params.principal}' on ${origin} (${prepared.observed}). ${nothing} Re-run the command.`);
+    }
+    // The re-validation stays immediately before the write, as its own
+    // comment promises.
     await assertMappingUnchanged(fetchImpl, opsUrl, authHeader, preflight);
-    // flair#2433 — the new principal Agent's home is THIS instance's federation
-    // id, resolved through the one shared rule. A create stamps it; a body value
-    // is never the source.
-    const principalHome = await resolveTargetInstanceId(
-      agentHomeEndpoint(opsUrl, params.adminUser, params.adminPass, fetchImpl),
-    );
-    const insertRes = await fetchImpl(opsUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: authHeader },
-      body: JSON.stringify({
-        operation: "insert",
-        database: "flair",
-        table: "Agent",
-        records: [
-          {
-            id: params.principal,
-            name: params.principal,
-            displayName: params.principal,
-            kind: principalKind,
-            type: principalKind,
-            status: "active",
-            publicKey: `idp:${params.idpProvider}:${params.idpSubject}`,
-            admin: false,
-            defaultTrustTier: "endorsed",
-            originatorInstanceId: principalHome,
-            createdAt: now,
-            updatedAt: now,
-          },
-        ],
-      }),
+    const created = await insertIdpPrincipalViaAdminMutation(commandTarget, {
+      id: params.principal,
+      kind: principalKind,
+      idpProvider: params.idpProvider,
+      idpSubject: params.idpSubject,
     });
-    if (!insertRes.ok) {
-      const text = await insertRes.text().catch(() => "");
-      throw new Error(`Identity mapping: failed to create principal '${params.principal}' (HTTP ${insertRes.status}): ${text}`);
+    if (created.kind === "not_sent") {
+      refuse(notSent(created.refusal));
+    } else if (created.kind === "refused") {
+      if (created.code === "agent_already_exists" || created.code === "stored_row_changed") {
+        // Both mean the row appeared after the lookup.
+        throw new Error(mappingChangedMessage(params.principal, params.idpSubject));
+      }
+      // A proven refusal sets no fence: no recheck here.
+      refuse(`${origin} refused to create principal '${params.principal}' (HTTP ${created.status} ${created.code}). ${nothing}`);
+    } else if (created.kind === "unconfirmed") {
+      refuse(
+        `could not confirm that principal '${params.principal}' was created on ${origin} (${created.observed}). ` +
+          `No Credential row was written. Re-run the command: it uses the row if it exists. ` +
+          creationRecheckText(params.principal, commandTarget, created.observed),
+      );
     }
     principalCreated = true;
     preflight.principalPresent = true;

@@ -28,13 +28,17 @@
  *     and never writes initialAccessToken/allowedRedirectUriHosts
  */
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir, hostname as osHostname } from "node:os";
 import { generateKeyPairSync } from "node:crypto";
 import { join } from "node:path";
 import yaml from "js-yaml";
 import { resolveHome, withHome } from "../../src/lib/home.ts";
 import { agentInsertSchemaError } from "../helpers/agent-insert-schema.ts";
+import { creationRecheckText, serverUpgradeRequiredText } from "../../src/lib/agent-creation.ts";
+import { decideCredentialDestination, InstanceGuardRefusal } from "../../src/lib/guarded-instance-fetch.ts";
+import { idpPrincipalCreatedBody, idpPrincipalPrepareBody, installIdpPrincipalCommandStub } from "../helpers/idp-principal-command-stub.ts";
 import { importEd25519Key } from "../../resources/ed25519-auth.ts";
 
 import {
@@ -375,7 +379,6 @@ function mockOpsFetch(opts: {
   existingCredentials?: Record<string, any>[];
   failFind?: boolean;
   failFindStatus?: number;
-  failInsert?: boolean;
   failUpsert?: boolean;
   /** flair#2115 — answer the Credential search with a failed response. */
   failCredSearch?: boolean;
@@ -387,7 +390,7 @@ function mockOpsFetch(opts: {
   agentSearchBody?: unknown;
   /** flair#1317 — make the post-write invariant read-back lie (see its test). */
   poisonReadBack?: (rows: Map<string, any>) => void;
-} = {}): { fetchImpl: typeof fetch; calls: any[]; creds: ReturnType<typeof credentialTable> } {
+} = {}): { fetchImpl: typeof fetch; calls: any[]; creds: ReturnType<typeof credentialTable>; setPrincipalPresent: (value: boolean) => void } {
   const calls: any[] = [];
   const seed = opts.existingCredentials ?? (opts.existingCredential ? [opts.existingCredential] : []);
   const creds = credentialTable(
@@ -401,13 +404,6 @@ function mockOpsFetch(opts: {
       if (opts.failFind) return new Response("boom", { status: opts.failFindStatus ?? 500 });
       if ("agentSearchBody" in opts) return new Response(JSON.stringify(opts.agentSearchBody), { status: 200 });
       return new Response(JSON.stringify(principalPresent ? [{ id: body.search_value }] : []), { status: 200 });
-    }
-    if (body.operation === "insert" && body.table === "Agent") {
-      const error = agentInsertSchemaError(body.records ?? []);
-      if (error) return error;
-      if (opts.failInsert) return new Response("insert failed", { status: 500 });
-      principalPresent = true;
-      return new Response(JSON.stringify({ message: "inserted" }), { status: 200 });
     }
     if (body.operation === "upsert" && body.table === "Credential" && opts.failUpsert) {
       return new Response("upsert failed", { status: 500 });
@@ -430,59 +426,50 @@ function mockOpsFetch(opts: {
     if (body.operation === "restart") {
       return new Response(JSON.stringify({ message: "restarting" }), { status: 200 });
     }
-    if (body.operation === "sql") {
-      // flair#2433 — the create path resolves the instance's own id from the
-      // Instance table before it inserts the Agent row.
-      return new Response(JSON.stringify([{ id: "inst-local-2433" }]), { status: 200 });
-    }
     return new Response("{}", { status: 200 });
   }) as typeof fetch;
-  return { fetchImpl, calls, creds };
+  return { fetchImpl, calls, creds, setPrincipalPresent: (value: boolean) => { principalPresent = value; } };
 }
 
 describe("provisionIdpIdentityMapping", () => {
-  for (const field of ["name", "publicKey", "createdAt"]) {
-    test(`ops fake rejects an Agent insert missing ${field}`, async () => {
-      const { fetchImpl } = mockOpsFetch();
-      const record: Record<string, unknown> = {
-        id: "self", name: "self", publicKey: "idp:github:octocat", createdAt: "2026-10-02T00:00:00.000Z",
-      };
-      delete record[field];
-      const response = await fetchImpl(ISSUER, {
-        method: "POST",
-        body: JSON.stringify({ operation: "insert", database: "flair", table: "Agent", records: [record] }),
-      });
-      expect(response.status).toBe(400);
-      expect(await response.json()).toEqual({ error: `Property ${field} is required` });
-      const found = await fetchImpl(ISSUER, {
-        method: "POST",
-        body: JSON.stringify({ operation: "search_by_value", table: "Agent", search_value: "self" }),
-      });
-      expect(await found.json()).toEqual([]);
-    });
-  }
-
   test("creates the principal when missing and a fresh credential", async () => {
-    const { fetchImpl, calls } = mockOpsFetch({ existingPrincipal: false, existingCredential: null });
-    const result = await provisionIdpIdentityMapping(
-      { opsPortOrUrl: ISSUER, adminUser: "admin", adminPass: "pw", principal: "self", principalKind: "human", idpProvider: "github", idpSubject: "octocat" },
-      { fetchImpl, now: () => "2026-07-19T00:00:00.000Z" },
-    );
-    expect(result.principalCreated).toBe(true);
-    expect(result.credentialReused).toBe(false);
-    expect(result.credentialSuperseded).toBe(false);
-    expect(result.supersededCredentialIds).toEqual([]);
-    const ops = calls.map((c) => c.body.operation);
-    expect(ops).toEqual(["search_by_value", "search_by_conditions", "search_by_value", "search_by_conditions", "sql", "insert", "search_by_value", "search_by_conditions", "upsert", "search_by_conditions"]);
-    const agentRecord = calls.find((c) => c.body.operation === "insert")!.body.records[0];
-    expect(agentRecord.publicKey).toBe("idp:github:octocat");
-    expect(agentRecord.originatorInstanceId).toBe("inst-local-2433");
-    await expect(importEd25519Key(agentRecord.publicKey)).rejects.toThrow();
-    const credRecord = calls.find((c) => c.body.operation === "upsert")!.body.records[0];
-    expect(credRecord.kind).toBe("idp");
-    expect(credRecord.idpProvider).toBe("github");
-    expect(credRecord.idpSubject).toBe("octocat");
-    expect(credRecord.principalId).toBe("self");
+    const { fetchImpl, calls, setPrincipalPresent } = mockOpsFetch({ existingPrincipal: false, existingCredential: null });
+    const stub = installIdpPrincipalCommandStub({
+      httpUrl: ISSUER,
+      adminPass: "pw",
+      answer: (command) => {
+        if (command.op === "prepare") return Response.json(idpPrincipalPrepareBody("self"));
+        setPrincipalPresent(true);
+        return Response.json(idpPrincipalCreatedBody(command as any));
+      },
+    });
+    try {
+      const result = await provisionIdpIdentityMapping(
+        { opsPortOrUrl: ISSUER, servedOrigin: ISSUER, adminUser: "admin", adminPass: "pw", principal: "self", principalKind: "human", idpProvider: "github", idpSubject: "octocat" },
+        { fetchImpl, now: () => "2026-07-19T00:00:00.000Z" },
+      );
+      expect(result.principalCreated).toBe(true);
+      expect(result.credentialReused).toBe(false);
+      expect(result.credentialSuperseded).toBe(false);
+      expect(result.supersededCredentialIds).toEqual([]);
+      const ops = calls.map((c) => c.body.operation);
+      expect(ops).toEqual([
+        "search_by_value", "search_by_conditions", "search_by_value", "search_by_conditions",
+        "search_by_value", "search_by_conditions", "upsert", "search_by_conditions",
+      ]);
+      expect(stub.bodies).toEqual([
+        { op: "prepare", for: "idpPrincipal", id: "self" },
+        { op: "insertIdpPrincipal", id: "self", kind: "human", idpProvider: "github", idpSubject: "octocat" },
+      ]);
+      await expect(importEd25519Key("idp:github:octocat")).rejects.toThrow();
+      const credRecord = calls.find((c) => c.body.operation === "upsert")!.body.records[0];
+      expect(credRecord.kind).toBe("idp");
+      expect(credRecord.idpProvider).toBe("github");
+      expect(credRecord.idpSubject).toBe("octocat");
+      expect(credRecord.principalId).toBe("self");
+    } finally {
+      stub.restore();
+    }
   });
 
   test("reuses an existing principal and an existing credential mapping (idempotent re-run)", async () => {
@@ -766,6 +753,233 @@ describe("provisionIdpIdentityMapping", () => {
     });
 });
 
+// ─── flair#3489 slice 2c-ii — the create over the administrator command ──────
+
+/**
+ * Every text the create can throw, one row each: the exact message, the
+ * commands the server received, no operations write and no Credential row.
+ */
+describe("an IdP principal create through the administrator command", () => {
+  const NOTHING = "No Agent or Credential row was written.";
+  const BASE = {
+    adminUser: "admin", adminPass: "pw", principal: "self", principalKind: "human" as const,
+    idpProvider: "github", idpSubject: "octocat",
+  };
+  const ORIGIN = "https://flair.example.com";
+  const OPS = "https://flair.example.com:9925/";
+  const target = { httpUrl: ORIGIN, opsUrl: OPS, adminUser: "admin", adminPass: "pw" };
+  const prepareOk = () => Response.json(idpPrincipalPrepareBody("self"));
+  const insertOk = () => Response.json(idpPrincipalCreatedBody({ ...BASE }));
+
+  interface Row {
+    name: string;
+    servedOrigin?: string;
+    ops?: string;
+    provider?: string;
+    answer?: (command: any) => Response | Promise<Response>;
+    forward?: boolean;
+    commandOrigin?: string;
+    check: (message: string) => void;
+    commands: string[];
+  }
+
+  async function runCreate(row: Row) {
+    const { fetchImpl, calls, creds } = mockOpsFetch({ existingPrincipal: false });
+    let stub: ReturnType<typeof installIdpPrincipalCommandStub> | null = null;
+    if (row.answer || row.forward) {
+      stub = installIdpPrincipalCommandStub({
+        httpUrl: row.commandOrigin ?? row.servedOrigin ?? ORIGIN,
+        adminPass: "pw",
+        answer: row.answer,
+        forward: row.forward,
+      });
+    }
+    const mapping: any = { ...BASE, opsPortOrUrl: row.ops ?? ORIGIN, idpProvider: row.provider ?? BASE.idpProvider };
+    if (row.servedOrigin !== undefined) mapping.servedOrigin = row.servedOrigin;
+    try {
+      const error: Error | null = await provisionIdpIdentityMapping(mapping, { fetchImpl }).then(
+        () => null,
+        (e: Error) => e,
+      );
+      return { error, commands: (stub?.bodies ?? []).map((body) => String(body.op)), ops: calls, creds };
+    } finally {
+      stub?.restore();
+    }
+  }
+
+  const guardRefusal = (() => {
+    const decision = decideCredentialDestination("--admin-pass", { httpUrl: ORIGIN, opsUrl: "https://ops.example.com:8443/" });
+    if (decision.kind !== "refused") throw new Error("the fixture destination must be refused");
+    return new InstanceGuardRefusal(
+      "credential_destination_refused", decision.destination, decision.actor, decision.state, decision.remedy,
+    ).message;
+  })();
+
+  const rows: Row[] = [
+    {
+      name: "no servedOrigin names the operations API and writes nothing",
+      check: (message) => expect(message).toBe(
+        `Identity mapping: principal 'self' does not exist, and opsPortOrUrl names only the operations API: ` +
+          `pass servedOrigin, the instance's http(s) origin, to create it. ${NOTHING}`,
+      ),
+      commands: [],
+    },
+    {
+      name: "the shared rule refuses the identity before the first command",
+      servedOrigin: ORIGIN,
+      provider: "mcp-oauth",
+      check: (message) => expect(message).toBe(
+        `Identity mapping: the IdP provider is this instance's own, not an identity provider. ${NOTHING}`,
+      ),
+      commands: [],
+    },
+    {
+      name: "a server that does not know prepare asks for an upgrade",
+      servedOrigin: ORIGIN,
+      answer: () => new Response("{}", { status: 404 }),
+      check: (message) => expect(message).toBe(
+        `Identity mapping: ${serverUpgradeRequiredText(ORIGIN, "prepare")} ${NOTHING}`,
+      ),
+      commands: ["prepare"],
+    },
+    {
+      name: "a refused preparation names the answer and writes nothing",
+      servedOrigin: ORIGIN,
+      answer: () => Response.json({ error: "forbidden" }, { status: 403 }),
+      check: (message) => expect(message).toBe(
+        `Identity mapping: ${ORIGIN} refused to prepare principal 'self' (HTTP 403 forbidden). ${NOTHING}`,
+      ),
+      commands: ["prepare"],
+    },
+    {
+      name: "an unconfirmed preparation asks to re-run the command",
+      servedOrigin: ORIGIN,
+      answer: () => Response.json({ op: "prepare" }),
+      check: (message) => expect(message).toBe(
+        `Identity mapping: could not confirm the preparation of principal 'self' on ${ORIGIN} ` +
+          `(a malformed prepare answer). ${NOTHING} Re-run the command.`,
+      ),
+      commands: ["prepare"],
+    },
+    {
+      name: "a preparation the guard refuses is reported as not sent",
+      servedOrigin: ORIGIN,
+      ops: "https://ops.example.com:8443/",
+      answer: prepareOk,
+      check: (message) => expect(message).toBe(
+        `Identity mapping: the request to create principal 'self' on ${ORIGIN} was not sent. ${guardRefusal} ${NOTHING}`,
+      ),
+      commands: [],
+    },
+    {
+      name: "an insert answered 409 agent_already_exists reports the mapping changed",
+      servedOrigin: ORIGIN,
+      answer: (command) => command.op === "prepare" ? prepareOk() : Response.json({ error: "agent_already_exists" }, { status: 409 }),
+      check: (message) => expect(message).toBe(
+        `Identity mapping: mapping-changed-underneath — the Agent presence or compared IdP mapping fields for principal 'self' ` +
+          `and IdP subject 'octocat' changed on the target between this command's validation and its write. ` +
+          `Nothing was written. Re-run the command.`,
+      ),
+      commands: ["prepare", "insertIdpPrincipal"],
+    },
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const { error, commands, ops, creds } = await runCreate(row);
+      expect(error).toBeInstanceOf(Error);
+      row.check((error as Error).message);
+      expect(commands).toEqual(row.commands);
+      expect(ops.filter((c) => ["insert", "upsert", "update", "delete"].includes(c.body.operation))).toEqual([]);
+      expect(creds.rows.size).toBe(0);
+    });
+  }
+
+  test("an insert answered 409 stored_row_changed reports the mapping changed", async () => {
+    const { error, commands } = await runCreate({
+      name: "",
+      servedOrigin: ORIGIN,
+      answer: (command) => command.op === "prepare" ? prepareOk() : Response.json({ error: "stored_row_changed" }, { status: 409 }),
+      check: () => {},
+      commands: [],
+    });
+    expect(error?.message).toContain("mapping-changed-underneath");
+    expect(error?.message).toContain("Nothing was written. Re-run the command.");
+    expect(commands).toEqual(["prepare", "insertIdpPrincipal"]);
+  });
+
+  test("a refused insert names the answer and writes nothing", async () => {
+    const { error, commands } = await runCreate({
+      name: "",
+      servedOrigin: ORIGIN,
+      answer: (command) => command.op === "prepare" ? prepareOk() : Response.json({ error: "invalid_idp_identity" }, { status: 400 }),
+      check: () => {},
+      commands: [],
+    });
+    expect(error?.message).toBe(
+      `Identity mapping: ${ORIGIN} refused to create principal 'self' (HTTP 400 invalid_idp_identity). ${NOTHING}`,
+    );
+    expect(commands).toEqual(["prepare", "insertIdpPrincipal"]);
+  });
+
+  test("an unconfirmed insert names the recheck and says no Credential row was written", async () => {
+    const { error, commands } = await runCreate({
+      name: "",
+      servedOrigin: ORIGIN,
+      answer: (command) => command.op === "prepare" ? prepareOk() : Response.json({ op: "insertIdpPrincipal" }),
+      check: () => {},
+      commands: [],
+    });
+    expect(error?.message).toBe(
+      `Identity mapping: could not confirm that principal 'self' was created on ${ORIGIN} (a malformed success answer). ` +
+        `No Credential row was written. Re-run the command: it uses the row if it exists. ` +
+        creationRecheckText("self", target, "a malformed success answer"),
+    );
+    expect(commands).toEqual(["prepare", "insertIdpPrincipal"]);
+  });
+
+  test("a lost insert answer is a closed connection, not a refusal", async () => {
+    // A real loopback server answers the preparation, then closes the socket
+    // while the insert is in flight: the CLI sees a transport failure, not a
+    // stub's thrown error.
+    const http = await import("node:http");
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => { raw += chunk; });
+      req.on("end", () => {
+        const body = JSON.parse(raw || "{}");
+        if (body.op === "prepare") {
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify(idpPrincipalPrepareBody("self")));
+          return;
+        }
+        res.socket?.destroy();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const origin = `http://127.0.0.1:${port}`;
+    const stub = installIdpPrincipalCommandStub({ httpUrl: origin, adminPass: "pw", forward: true, answer: prepareOk });
+    const { fetchImpl } = mockOpsFetch({ existingPrincipal: false });
+    try {
+      const error: Error = await provisionIdpIdentityMapping(
+        { ...BASE, opsPortOrUrl: "http://127.0.0.1:29925", servedOrigin: origin },
+        { fetchImpl },
+      ).then(() => { throw new Error("expected a throw"); }, (e: Error) => e);
+      expect(error.message).toContain(
+        `Identity mapping: could not confirm that principal 'self' was created on ${origin} (transport error`,
+      );
+      expect(error.message).toContain("No Credential row was written. Re-run the command: it uses the row if it exists.");
+      expect(error.message).toContain(
+        "Inspect the principal's state, then recheck on the same worker: env -u FLAIR_URL flair principal recheck --ops-port 29925",
+      );
+    } finally {
+      stub.restore();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
+});
+
 // ─── flair#2102 — the ops target is the one the caller names ─────────────────
 
 describe("provisionIdpIdentityMapping — ops target (flair#2102)", () => {
@@ -774,11 +988,10 @@ describe("provisionIdpIdentityMapping — ops target (flair#2102)", () => {
     idpProvider: "github", idpSubject: "octocat",
   };
 
-  test("a local URL string with a non-default port: every request goes to exactly that port, and nothing else is contacted", async () => {
+  test("a local URL string with a non-default port: every operations request goes to that port and the administrator command to the served origin", async () => {
     const creds = credentialTable();
     const received: { host: string; operation: string }[] = [];
     let principalPresent = false;
-    const insertedHomes: unknown[] = [];
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -786,39 +999,65 @@ describe("provisionIdpIdentityMapping — ops target (flair#2102)", () => {
         const body: any = await req.json().catch(() => ({}));
         received.push({ host: req.headers.get("host") ?? "", operation: body.operation });
         if (body.operation === "search_by_value") return Response.json(principalPresent ? [{ id: body.search_value }] : []);
-        if (body.operation === "sql") return Response.json([{ id: "inst-local-2433" }]);
-        if (body.operation === "insert") {
-          const error = agentInsertSchemaError(body.records ?? []);
-          if (error) return error;
-          insertedHomes.push(body.records?.[0]?.originatorInstanceId);
-          principalPresent = true;
-          return Response.json({ message: "inserted" });
-        }
         return creds.handle(body) ?? new Response("unexpected operation", { status: 400 });
       },
     });
+    // The served origin is a second loopback server: the listener check needs
+    // two distinct ports, and this one answers the administrator command.
+    const commands: any[] = [];
+    const served = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body: any = await req.json().catch(() => ({}));
+        commands.push(body);
+        if (body.op === "prepare") return Response.json(idpPrincipalPrepareBody("self"));
+        if (body.op === "insertIdpPrincipal") {
+          principalPresent = true;
+          return Response.json(idpPrincipalCreatedBody(body));
+        }
+        return new Response("unexpected command", { status: 400 });
+      },
+    });
+    const realFetch = globalThis.fetch;
+    const stub = installIdpPrincipalCommandStub({
+      httpUrl: `http://127.0.0.1:${served.port}`,
+      adminPass: "pw",
+      forward: true,
+      answer: () => new Response("unexpected", { status: 400 }),
+    });
     try {
+      expect(server.port).not.toBe(served.port);
       expect(server.port).not.toBe(HOSTED_OPS_PORT);
+      expect(served.port).not.toBe(HOSTED_OPS_PORT);
       const origin = `http://127.0.0.1:${server.port}`;
-      // Every destination the helper asks for is recorded, and only the stub's
-      // is forwarded: a wrong port fails here and never reaches the network.
+      // Every destination the helper asks for is recorded, and only the ops
+      // server's is forwarded: a wrong port fails here and never reaches the network.
       const attempted: string[] = [];
       const fetchImpl = (async (url: any, init?: RequestInit) => {
         attempted.push(String(url));
         if (String(url) !== `${origin}/`) throw new Error(`unexpected destination ${String(url)}`);
-        return fetch(url, { ...init, signal: AbortSignal.timeout(5_000) });
+        return realFetch(url, { ...init, signal: AbortSignal.timeout(5_000) });
       }) as typeof fetch;
 
-      const result = await provisionIdpIdentityMapping({ opsPortOrUrl: origin, ...MAPPING }, { fetchImpl });
+      const result = await provisionIdpIdentityMapping(
+        { opsPortOrUrl: origin, servedOrigin: `http://127.0.0.1:${served.port}`, ...MAPPING },
+        { fetchImpl },
+      );
 
-      expect(attempted).toEqual(Array(10).fill(`${origin}/`));
+      expect(attempted).toEqual(Array(8).fill(`${origin}/`));
       expect(received.map((r) => r.operation)).toEqual([
-        "search_by_value", "search_by_conditions", "search_by_value", "search_by_conditions", "sql", "insert", "search_by_value", "search_by_conditions", "upsert", "search_by_conditions",
+        "search_by_value", "search_by_conditions", "search_by_value", "search_by_conditions",
+        "search_by_value", "search_by_conditions", "upsert", "search_by_conditions",
       ]);
       expect(received.every((r) => r.host === `127.0.0.1:${server.port}`)).toBe(true);
-      expect(insertedHomes).toEqual(["inst-local-2433"]);
+      expect(commands.map((c) => c.op)).toEqual(["prepare", "insertIdpPrincipal"]);
+      expect(commands[1]).toEqual({ op: "insertIdpPrincipal", id: "self", kind: "human", idpProvider: "github", idpSubject: "octocat" });
+      expect(stub.bodies).toEqual(commands);
       expect(creds.active().map((r) => r.id)).toEqual([result.credentialId]);
     } finally {
+      stub.restore();
+      served.stop(true);
       server.stop(true);
     }
   }, 15_000);
@@ -2593,81 +2832,194 @@ describe("enableMcp — standalone local config update (flair#1136)", () => {
 // request or staged secret; the omitted kind provisions a "human" principal.
 describe("enableMcp — principal kind (flair#2084)", () => {
   /**
-   * fullMockFetch, except that the principal is absent until the run inserts
-   * it, each Agent insert is kept, and an `sql` operation answers the instance
-   * id. `requests()` counts every fetch, whichever branch answers it.
+   * fullMockFetch, except that the principal is absent until the administrator
+   * command records it, every command is kept, and `requests()` counts every
+   * fetch, whichever branch answers it.
    */
   function provisioningFetch() {
     const { fetchImpl: inner, calls } = fullMockFetch();
-    const agentInserts: Record<string, any>[] = [];
+    const agentCommands: Record<string, any>[] = [];
     let count = 0;
+    let principalPresent = false;
     const fetchImpl = (async (url: any, init?: RequestInit) => {
       count++;
       const body = init?.body ? JSON.parse(String(init.body)) : {};
       if (body.table === "Agent" && body.operation === "search_by_value") {
         calls.push("ops:search_by_value");
-        return Response.json(agentInserts.filter((row) => row.id === body.search_value).map((row) => ({ id: row.id })));
-      }
-      if (body.operation === "sql") return Response.json([{ id: "inst-local-2084" }]);
-      if (body.operation === "insert" && body.table === "Agent") {
-        const error = agentInsertSchemaError(body.records ?? []);
-        if (error) return error;
-        agentInserts.push(...body.records);
-        return Response.json({ message: "inserted" });
+        return Response.json(principalPresent ? [{ id: body.search_value }] : []);
       }
       return inner(url, init);
     }) as typeof fetch;
-    return { fetchImpl, calls, agentInserts, requests: () => count };
+    const stub = installIdpPrincipalCommandStub({
+      httpUrl: TARGET,
+      adminPass: BASE_PARAMS.adminPass,
+      answer: (command) => {
+        agentCommands.push(command);
+        if (command.op === "prepare") return Response.json(idpPrincipalPrepareBody("self"));
+        principalPresent = true;
+        return Response.json(idpPrincipalCreatedBody(command as any));
+      },
+    });
+    return { fetchImpl, calls, agentCommands, stub, requests: () => count };
   }
 
   test("mcp-enable:live-reject-invalid-kind-before-staging", async () => {
-    const { fetchImpl, calls, agentInserts, requests } = provisioningFetch();
-    const result = await enableMcp({ ...BASE_PARAMS, ...tempPaths(), principalKind: "surface" as "human", confirmSecretsApplied: true }, { fetchImpl });
-    expect(result.ok).toBe(false);
-    expect(result.failedStep).toBe("principal-kind-check");
-    expect([calls, requests(), agentInserts]).toEqual([[], 0, []]);
-    expect(readdirSync(dir), "a refused run staged a secrets file").toEqual(["config.yaml"]);
-    expect(readFileSync(join(dir, "config.yaml"), "utf-8")).toBe(LOCAL_CONFIG_YAML);
+    const { fetchImpl, calls, agentCommands, stub, requests } = provisioningFetch();
+    try {
+      const result = await enableMcp({ ...BASE_PARAMS, ...tempPaths(), principalKind: "surface" as "human", confirmSecretsApplied: true }, { fetchImpl });
+      expect(result.ok).toBe(false);
+      expect(result.failedStep).toBe("principal-kind-check");
+      expect([calls, requests(), agentCommands]).toEqual([[], 0, []]);
+      expect(readdirSync(dir), "a refused run staged a secrets file").toEqual(["config.yaml"]);
+      expect(readFileSync(join(dir, "config.yaml"), "utf-8")).toBe(LOCAL_CONFIG_YAML);
+    } finally {
+      stub.restore();
+    }
   });
 
   // The kind checked is the kind used: an accessor that answers "surface"
   // first and "human" afterwards is refused at the check.
   test("mcp-enable:checks-the-kind-it-uses", async () => {
-    const { fetchImpl, calls, agentInserts, requests } = provisioningFetch();
-    let reads = 0;
-    const params = {
-      ...BASE_PARAMS, ...tempPaths(), confirmSecretsApplied: true,
-      get principalKind() { reads++; return (reads === 1 ? "surface" : "human") as "human"; },
-    };
-    const result = await enableMcp(params, { fetchImpl });
-    expect(result.failedStep).toBe("principal-kind-check");
-    expect([calls, requests(), agentInserts]).toEqual([[], 0, []]);
-    expect(readdirSync(dir)).toEqual(["config.yaml"]);
+    const { fetchImpl, calls, agentCommands, stub, requests } = provisioningFetch();
+    try {
+      let reads = 0;
+      const params = {
+        ...BASE_PARAMS, ...tempPaths(), confirmSecretsApplied: true,
+        get principalKind() { reads++; return (reads === 1 ? "surface" : "human") as "human"; },
+      };
+      const result = await enableMcp(params, { fetchImpl });
+      expect(result.failedStep).toBe("principal-kind-check");
+      expect([calls, requests(), agentCommands]).toEqual([[], 0, []]);
+      expect(readdirSync(dir)).toEqual(["config.yaml"]);
+    } finally {
+      stub.restore();
+    }
   });
 
   // An accepted kind is read once and provisioned as read, though the
   // accessor answers differently afterwards.
   for (const [first, later] of [["agent", "human"], ["human", "surface"]] as const) {
     test(`mcp-enable:provisions-the-kind-it-checked (${first} then ${later})`, async () => {
-      const { fetchImpl, agentInserts } = provisioningFetch();
-      let reads = 0;
-      const params = {
-        ...BASE_PARAMS, ...tempPaths(), confirmSecretsApplied: true,
-        get principalKind() { reads++; return (reads === 1 ? first : later) as "human"; },
-      };
-      const result = await enableMcp(params, { fetchImpl });
-      expect(result.ok, JSON.stringify(result.steps.at(-1))).toBe(true);
-      expect(reads).toBe(1);
-      expect(agentInserts).toHaveLength(1);
-      expect(agentInserts[0]).toMatchObject({ id: "self", kind: first, type: first });
+      const { fetchImpl, agentCommands, stub } = provisioningFetch();
+      try {
+        let reads = 0;
+        const params = {
+          ...BASE_PARAMS, ...tempPaths(), confirmSecretsApplied: true,
+          get principalKind() { reads++; return (reads === 1 ? first : later) as "human"; },
+        };
+        const result = await enableMcp(params, { fetchImpl });
+        expect(result.ok, JSON.stringify(result.steps.at(-1))).toBe(true);
+        expect(reads).toBe(1);
+        const inserts = agentCommands.filter((command) => command.op === "insertIdpPrincipal");
+        expect(inserts).toHaveLength(1);
+        expect(inserts[0]).toEqual({ op: "insertIdpPrincipal", id: "self", kind: first, idpProvider: "github", idpSubject: "octocat" });
+      } finally {
+        stub.restore();
+      }
     });
   }
 
   test("mcp-enable:live-default-kind-creates-human", async () => {
-    const { fetchImpl, agentInserts } = provisioningFetch();
-    const result = await enableMcp({ ...BASE_PARAMS, ...tempPaths(), confirmSecretsApplied: true }, { fetchImpl });
-    expect(result.ok, JSON.stringify(result.steps.at(-1))).toBe(true);
-    expect(agentInserts).toHaveLength(1);
-    expect(agentInserts[0]).toMatchObject({ id: "self", kind: "human", type: "human" });
+    const { fetchImpl, agentCommands, stub } = provisioningFetch();
+    try {
+      const result = await enableMcp({ ...BASE_PARAMS, ...tempPaths(), confirmSecretsApplied: true }, { fetchImpl });
+      expect(result.ok, JSON.stringify(result.steps.at(-1))).toBe(true);
+      const inserts = agentCommands.filter((command) => command.op === "insertIdpPrincipal");
+      expect(inserts).toHaveLength(1);
+      expect(inserts[0]).toEqual({ op: "insertIdpPrincipal", id: "self", kind: "human", idpProvider: "github", idpSubject: "octocat" });
+    } finally {
+      stub.restore();
+    }
   });
+});
+
+// ─── the CLI program creates a missing principal (flair#3489 slice 2c-ii) ────
+
+/**
+ * The stub the child preloads: it answers the administrator command and the
+ * operations API of a fixture instance, and records every command body. Any
+ * other destination is a 404, so the steps after identity mapping fail.
+ */
+const CLI_STUB_SOURCE = `
+const fs = require("node:fs");
+const origin = "https://flair.example.com";
+const log = process.env.FLAIR_TEST_COMMAND_LOG;
+const creds = new Map();
+let principalPresent = false;
+const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+globalThis.fetch = async (input, init) => {
+  const url = String(input);
+  const body = init && init.body ? JSON.parse(String(init.body)) : {};
+  if (url === origin + "/AgentAdminMutation") {
+    fs.appendFileSync(log, JSON.stringify(body) + "\\n");
+    if (body.op === "prepare") return json({ op: "prepare", for: "idpPrincipal", id: body.id, protocol: 1, mode: null, version: null });
+    if (body.op === "insertIdpPrincipal") {
+      principalPresent = true;
+      const now = "2026-01-02T03:04:05.000Z";
+      return json({
+        op: "insertIdpPrincipal", effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
+        stored: {
+          id: body.id, name: body.id, displayName: body.id, kind: body.kind, type: body.kind,
+          status: "active", publicKey: "idp:" + body.idpProvider + ":" + body.idpSubject,
+          admin: false, defaultTrustTier: "endorsed", originatorInstanceId: null, createdAt: now, updatedAt: now,
+        },
+      });
+    }
+    return json({ error: "invalid_agent_command" }, 400);
+  }
+  if (new URL(url).port === "9925") {
+    if (body.operation === "search_by_value" && body.table === "Agent") {
+      return json(principalPresent ? [{ id: body.search_value }] : []);
+    }
+    if (body.operation === "search_by_conditions" && body.table === "Credential") return json([...creds.values()]);
+    if (body.operation === "upsert" && body.table === "Credential") {
+      for (const record of body.records || []) creds.set(record.id, { ...(creds.get(record.id) || {}), ...record });
+      return json({ message: "upserted" });
+    }
+    return json({});
+  }
+  return new Response("not found", { status: 404 });
+};
+`;
+
+describe("flair mcp enable creates a missing principal through the administrator command", () => {
+  test("the CLI's --admin-pass counts as operator-supplied and the insert is sent", () => {
+    const home = mkdtempSync(join(tmpdir(), "flair-3489-idp-cli-"));
+    const preload = join(home, "stub.cjs");
+    const log = join(home, "commands.jsonl");
+    writeFileSync(preload, CLI_STUB_SOURCE, "utf8");
+    try {
+      const bin = join(home, "bin");
+      mkdirSync(bin, { recursive: true });
+      symlinkSync("/bin/sh", join(bin, "sh"));
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--preload", preload,
+          join(import.meta.dir, "..", "..", "src", "cli.ts"),
+          "mcp", "enable", "--fabric", "--instance", "https://flair.example.com",
+          "--admin-pass", "flag-pass",
+          "--idp-client-id", "client-id", "--idp-client-secret", "client-secret", "--idp-subject", "octocat",
+          "--secrets-mechanism", "env-file", "--confirm-secrets-applied",
+          "--secrets-path", join(home, "secrets.env"),
+        ],
+        {
+          cwd: home,
+          encoding: "utf8",
+          timeout: 60_000,
+          env: { HOME: home, USERPROFILE: home, TMPDIR: home, PATH: bin, NO_COLOR: "1", FLAIR_TEST_COMMAND_LOG: log },
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.signal).toBeNull();
+      const commands = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      expect(commands.filter((command) => command.op === "insertIdpPrincipal")).toEqual([
+        { op: "insertIdpPrincipal", id: "self", kind: "human", idpProvider: "github", idpSubject: "octocat" },
+      ]);
+      expect(result.stdout).toContain("identity-mapping");
+      expect(result.stdout).toContain("connector identity");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

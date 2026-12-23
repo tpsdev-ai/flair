@@ -1221,6 +1221,7 @@ jobs:
             "a registration held at its transaction pause point excludes the helper on its id and not on another" \
             "the component runs this lane's harper through its own link; the checkout's harper is unchanged" \
             "a held id refuses the rotation with agent_busy and writes nothing" \
+            "a held id refuses the IdP principal create with agent_busy and leaves the row unchanged" \
             "a status change then a rotation prepared before it: B is not admitted during the sampled window of A's pause after its basis read, then answers 409 and leaves A's status and the old key" \
             "a rotation then a status change of the same id: B is not admitted during the sampled window of A's pause after its basis read, and both writes survive" \
             "a wrong expectedVersion answers 409 and leaves the row unchanged" \
@@ -1247,6 +1248,8 @@ jobs:
             "an existing row is written back with its key, creation time and home preserved" \
             "a row whose home belongs to another instance is refused with nothing changed" \
             "a non-actor stored kind is refused before any write" \
+            "an IdP principal create stores the exact row and acknowledges exactly its id" \
+            "an IdP principal create on an existing id answers 409 and leaves the row unchanged" \
             "with the gate held, exactly one first create lands and the other sees the roster non-empty" \
             "with ONLY the creation gate disabled, both first creates pass the empty decision (control)" \
             "import creates an agent on a populated instance" \
