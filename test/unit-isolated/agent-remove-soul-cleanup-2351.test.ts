@@ -40,11 +40,16 @@ let prepareVersion = "1";
 let agentIds = new Set<string>(["owner"]);
 /** The creation time the Agent lookup answers; empty when it answers none. */
 let agentCreatedAt: { createdAt?: unknown } = {};
+/** Other agents' rows the Agent lookup answers first, as for an id with a `*`. */
+let otherAgentRows: Array<Record<string, unknown>> = [];
 const LOOK_BEFORE = "Look at the row before you run this command again: " +
   "`FLAIR_URL=http://127.0.0.1:19926/ FLAIR_OPS_TARGET=http://127.0.0.1:19925/ flair agent show -- owner` " +
   "(set FLAIR_ADMIN_USER to 'admin' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN). ";
 const LOOK_THEN_RUN = `${LOOK_BEFORE}This run read the agent created at 2026-12-01T10:00:00.000Z. ` +
-  "If the row shows another time, stop: it can be a new agent, and the next run would remove it.";
+  "If the row shows another time or none, stop: it can be a new agent, and the next run would remove it.";
+const LOOK_FOR_NONE = `${LOOK_BEFORE}This run found no Agent row. If one is stored now, stop: it was added since, and the next run would remove it.`;
+/** The same text for an id outside the agent-ID rule, which the command quotes. */
+const quoted = (text: string, id: string) => text.replace("-- owner`", `-- '${id}'\``);
 /** Leftover MemoryHostSource pointer rows, by authorId. */
 let pointerRows: Array<{ memoryId: string; authorId: string }> = [];
 /** A failed or malformed MemoryHostSource scan. */
@@ -79,6 +84,7 @@ beforeEach(() => {
   mutation = null;
   prepareVersion = "1";
   agentCreatedAt = { createdAt: "2026-12-01T10:00:00.000Z" };
+  otherAgentRows = [];
   agentIds = new Set<string>(["owner"]);
   pointerRows = [];
   pointerScan = null;
@@ -142,7 +148,9 @@ beforeEach(() => {
     };
     if (b.table === "Memory" && b.operation.startsWith("search")) return memoryScan ? memoryScan() : Response.json(selected([...memoryStore.values()]));
     if (b.table === "Agent" && b.operation === "search_by_value") {
-      return Response.json([{ id: b.search_value, name: "Owner", ...agentCreatedAt }]);
+      // As the server does: only the attributes the command asks for.
+      return Response.json([...otherAgentRows, { id: b.search_value, name: "Owner", ...agentCreatedAt }].map((row) =>
+        Object.fromEntries(Object.entries(row).filter(([field]) => b.get_attributes.includes(field)))));
     }
     if (b.table === "Soul" && b.operation.startsWith("search")) {
       soulScans++;
@@ -406,7 +414,7 @@ test("agent remove stops on a leftover pointer row of a second run and prints th
   expect(agentIds.has("owner"), "the Agent row is still there").toBe(true);
   expect(errors()).toContain("memory-gone");
   expect(errors()).toMatch(/`FLAIR_URL=http:\/\/127\.0\.0\.1:\d+\/ FLAIR_OPS_TARGET=http:\/\/127\.0\.0\.1:\d+\/ flair rem light --agent owner`/);
-  expect(errors()).toContain("set FLAIR_ADMIN_USER to 'admin' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN");
+  expect(errors()).toEndWith(`for that run, set FLAIR_ADMIN_USER to 'admin' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ${LOOK_THEN_RUN}`);
   expect(output()).not.toContain("removed successfully");
 });
 
@@ -510,7 +518,7 @@ for (const [label, answer] of [
     expect(errors()).toContain("removing the Agent row for 'owner' failed");
     expect(errors()).toContain("were already deleted");
     expect(errors()).toContain("The Agent row may remain, and its key files were kept");
-    expect(errors()).toContain(`${LOOK_THEN_RUN} If it is still the same agent, recheck on the same worker first: flair principal recheck`);
+    expect(errors()).toContain(`${LOOK_THEN_RUN} If a row is stored, recheck on the same worker before anything else, also when it is a new agent: flair principal recheck`);
   });
 }
 
@@ -570,7 +578,7 @@ for (const id of ["owner", "owner*"]) {
     mutation = () => Response.json({ error: "agent_busy" }, { status: 503 });
     await invokeAgentRemoveWith(id, ["--keep-keys"]);
     expect(process.exitCode).toBe(1);
-    expect(errors()).toContain(`could not confirm the removal's preparation for '${id}' (HTTP 503 agent_busy); nothing was deleted. Run the command again.`);
+    expect(errors()).toContain(`could not confirm the removal's preparation for '${id}' (HTTP 503 agent_busy); nothing was deleted. ${id === "owner" ? LOOK_THEN_RUN : quoted(LOOK_THEN_RUN, id)}`);
     expect(errors()).not.toContain("recheck");
     expect(mutations.map((body) => body.op)).toEqual(["prepare"]);
     expect(requested.some((body) => body.table === "Memory" || body.table === "Soul")).toBe(false);
@@ -613,8 +621,20 @@ test("agent remove tells an id outside the rule to inspect the row after an unco
     : Response.json({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "1" }));
   await invokeAgentRemoveWith("owner*", ["--keep-keys"]);
   expect(process.exitCode).toBe(1);
-  expect(errors()).toContain(`${LOOK_THEN_RUN.replace("-- owner`", "-- 'owner*'`")} Recheck cannot take this id (it is outside the agent-ID rule).`);
+  expect(errors()).toContain(`${quoted(LOOK_THEN_RUN, "owner*")} Recheck cannot take this id (it is outside the agent-ID rule).`);
   expect(errors()).not.toContain("flair principal recheck");
+});
+
+test("agent remove takes the name and the creation time from the row with exactly the id", async () => {
+  agentIds.add("owner*");
+  otherAgentRows = [{ id: "owner", name: "Other", createdAt: "2026-11-01T10:00:00.000Z" }];
+  mutation = (body) => (body.op === "remove"
+    ? Response.json({ error: "stored_row_changed" }, { status: 409 })
+    : Response.json({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "1" }));
+  await invokeAgentRemoveWith("owner*", ["--keep-keys"]);
+  expect(process.exitCode).toBe(1);
+  expect(output()).toContain("Removing agent 'Owner' (owner*)");
+  expect(errors()).toEndWith(quoted(LOOK_THEN_RUN, "owner*"));
 });
 
 for (const [label, answered] of [
@@ -671,6 +691,7 @@ test("agent remove prints the pointer cleanup, and that no Agent row exists, whe
   expect(operations).not.toContain("remove:");
   expect(errors()).toContain("1 memory pointer row(s) for 'owner' point to a Memory that is no longer stored: memory-gone.");
   expect(errors()).toMatch(/flair rem light --agent owner/);
+  expect(errors()).toEndWith(`and unset FLAIR_TOKEN. ${LOOK_FOR_NONE}`);
   expect(errors()).toContain("no Agent row was found for 'owner'");
   expect(output()).not.toContain("were deleted; it had no Agent row");
 });
@@ -688,7 +709,7 @@ test("agent remove deletes nothing when an Agent row exists at the second prepar
   await invokeAgentRemoveWith("owner", ["--keep-keys"]);
   expect(process.exitCode).toBe(1);
   expect(prepares).toBe(2);
-  expect(errors()).toContain(`could not be confirmed again before the first deletion (an Agent row for it exists now); nothing was deleted. Look at the agent first: if its row exists, running this command again removes that agent.`);
+  expect(errors()).toContain(`could not be confirmed again before the first deletion (an Agent row for it exists now); nothing was deleted. ${LOOK_FOR_NONE}`);
   expect(requested.some((body) => body.operation === "delete")).toBe(false);
   expect(mutations.some((body) => body.op === "remove")).toBe(false);
   expect(memoryStore.size).toBe(1);
@@ -759,7 +780,7 @@ test("agent remove keeps the Soul rows and the key file of an agent created duri
   expect(errors()).toContain(
     "could not confirm again that 'owner' has no Agent row (an Agent row for it exists now). " +
       "The memories scanned for 'owner' were already deleted. No Soul row was deleted. Its key files were kept. " +
-      "Look at the agent first: if its row exists, running this command again removes that agent.",
+      LOOK_FOR_NONE,
   );
   expect(output()).not.toContain("it had no Agent row");
 });
