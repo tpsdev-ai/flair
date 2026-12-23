@@ -663,12 +663,11 @@ export async function finishRemoteInit(
   // Agent writes.
   await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass, skillFetch);
 
-  // flair#2084 — record the label adminPassSource selects for this password
-  // when neither --admin-pass nor --admin-pass-file gave it: the administrator
-  // and password file unverifiedRegistrationRecovery selects. It is recorded
-  // even when a matching flag takes precedence. A guard refusal that names a
-  // credential names it by the label adminPassSource selects.
-  if (provisioningLeg) recordProvisionedAdminPass(adminPass, principal);
+  // flair#2084 — record the provisioning source for this password once the
+  // cluster accepted it: a guard refusal that names a credential names it by
+  // the label adminPassSource selects. It is recorded even when a matching
+  // flag takes precedence.
+  if (provisioningLeg) recordProvisionedAdminPass(adminPass);
 
   if (provisioningLeg) {
     // Hub instances (--remote) receive federation pair requests and need

@@ -957,7 +957,7 @@ describe("intent rule: credential source x destination", () => {
     expect(ambient.kind === "refused" && ambient.actor).toBe("the admin credential from ~/.flair/admin-pass");
   });
 
-  test("a source outside the two command-line flags counts as ambient", () => {
+  test("a source outside the list counts as ambient", () => {
     const decision = decideCredentialDestination("--ops-target" as AdminCredentialSource, { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925" });
     expect(decision.kind).toBe("refused");
   });
