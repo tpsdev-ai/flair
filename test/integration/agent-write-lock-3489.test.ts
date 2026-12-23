@@ -36,6 +36,7 @@ const OUTCOME_REMEDY =
   'inspect the principal\'s state, then send an authenticated POST /AgentAdminMutation {"op":"recheck","id":"<id>"} to the worker that answered';
 
 const RESOURCE_SRC = `import { Resource, databases } from "harper";
+import { writeFileSync } from "node:fs";
 import { agentWriteOutcomeUnknown, clearAgentWriteOutcomeFence, markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export class AgentWriteLock3489 extends Resource {
@@ -72,6 +73,14 @@ export class AgentWriteLock3489 extends Resource {
         probe.push((await withAgentWriteLock(store, id, async () => String(id), { attempts: 3, waitMs: 5 })).kind);
       }
       return { probe };
+    }
+    if (data.op === "hold") {
+      const outcome = await withAgentWriteLock(store, String(data.id), async () => {
+        writeFileSync(String(data.marker), "admitted");
+        await sleep(Number(data.holdMs ?? 300));
+        return "released";
+      }, { attempts: 400, waitMs: 5 });
+      return { outcome: outcome.kind };
     }
     const a = String(data.a);
     const b = String(data.b ?? data.a);
@@ -446,6 +455,39 @@ describe("flair#3489 slice 1 — the Agent write lock on the real primaryStore",
     expect(result.bRan).toBe(true);
     expect(result.aStillRunning).toBe(true);
     expect(result.after).toBe("done");
+  }, 60_000);
+
+  test("a grant waits for a held id before it creates the row", async () => {
+    const id = "agent-2ci-grant-wait";
+    const marker = join(pauseDir, `hold-${id}`);
+    const holding = run({ op: "hold", id, marker, holdMs: 500 });
+    expect(await waitForText(marker, 5000)).not.toBeNull();
+    const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
+
+    const started = Date.now();
+    const inserted = await mutate({ op: "insertAgent", id, mode: "mcpClient", publicKey });
+    const elapsed = Date.now() - started;
+    expect((await holding).outcome).toBe("done");
+    expect(inserted.status, JSON.stringify(inserted.body)).toBe(200);
+    expect(elapsed).toBeGreaterThanOrEqual(400);
+    expect(await storedAgentRows(main(), id)).toHaveLength(1);
+    await ops({ operation: "delete", database: "flair", table: "Agent", ids: [id] });
+  }, 60_000);
+
+  test("a row promoted before the rollback is not deleted by the insert's version", async () => {
+    const id = "agent-2ci-promoted-rollback";
+    const publicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64url");
+    const inserted = await mutate({ op: "insertAgent", id, mode: "mcpClient", publicKey });
+    expect(inserted.status, JSON.stringify(inserted.body)).toBe(200);
+    const version = String(inserted.body.version);
+
+    const promoted = await mutate({ op: "promote", id, defaultTrustTier: "endorsed" });
+    expect(promoted.status, JSON.stringify(promoted.body)).toBe(200);
+    const removal = await mutate({ op: "remove", id, expectedVersion: version, expectedPublicKey: publicKey });
+    expect(removal.status).toBe(409);
+    expect(removal.body?.error).toBe("stored_row_changed");
+    expect(await storedAgentRows(main(), id)).toHaveLength(1);
+    await ops({ operation: "delete", database: "flair", table: "Agent", ids: [id] });
   }, 60_000);
 });
 
