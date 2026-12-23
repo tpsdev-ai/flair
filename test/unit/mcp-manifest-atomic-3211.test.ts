@@ -612,24 +612,95 @@ describe("MCP manifest atomic replacement", () => {
     const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
     await expect(
       grantMcpClient({ ...params("unsafe-final-grant"), manifestPath: unsafeManifest }, { fetchImpl: noFetch }),
-    ).rejects.toThrow(unsafeDir);
+    ).rejects.toThrow(`manifest directory ${unsafeDir} is group- or world-writable`);
     await expect(
       revokeMcpClient({ ...params("earlier-a"), manifestPath: unsafeManifest }, { fetchImpl: noFetch }),
-    ).rejects.toThrow(unsafeDir);
+    ).rejects.toThrow(`manifest directory ${unsafeDir} is group- or world-writable`);
     expect(calls).toBe(0);
     expect(existsSync(join(keysDir, "earlier-a.key"))).toBe(true);
   });
 
-  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: accepts a sticky world-writable final manifest directory (01777) on grant and revoke (#3329)", async () => {
-    const ops = operations();
+  test.skipIf(process.platform === "win32" || typeof process.getuid !== "function")("POSIX: refuses a sticky world-writable final manifest directory (01777) on grant and revoke (#3329)", async () => {
+    const ops = await seed();
     const stickyDir = join(root, "sticky-final-1777");
     mkdirSync(stickyDir, { mode: 0o700 });
     chmodSync(stickyDir, 0o1777);
     const stickyManifest = join(stickyDir, "mcp-clients.json");
+    writeFileSync(stickyManifest, ops.bytes, { mode: 0o600 });
 
-    await grantMcpClient({ ...params("sticky-final-client"), manifestPath: stickyManifest }, { fetchImpl: ops.fetchImpl });
-    expect(readMcpClientManifest(stickyManifest).map((e) => e.name)).toEqual(["sticky-final-client"]);
-    await revokeMcpClient({ ...params("sticky-final-client"), manifestPath: stickyManifest }, { fetchImpl: ops.fetchImpl });
-    expect(readMcpClientManifest(stickyManifest)).toEqual([]);
+    let calls = 0;
+    const noFetch = (async () => { calls++; return new Response("[]"); }) as unknown as typeof fetch;
+    await expect(
+      grantMcpClient({ ...params("sticky-final-grant"), manifestPath: stickyManifest }, { fetchImpl: noFetch }),
+    ).rejects.toThrow(`manifest directory ${stickyDir} is group- or world-writable`);
+    await expect(
+      revokeMcpClient({ ...params("earlier-a"), manifestPath: stickyManifest }, { fetchImpl: noFetch }),
+    ).rejects.toThrow(`manifest directory ${stickyDir} is group- or world-writable`);
+    expect(calls).toBe(0);
+    expect(existsSync(join(keysDir, "earlier-a.key"))).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32" || typeof process.umask !== "function")("POSIX: grant into a fresh manifest directory under umask 0002 creates it as 0700 and succeeds (#3329)", async () => {
+    const ops = operations();
+    const freshDir = join(root, "fresh-umask-0002");
+    const freshManifest = join(freshDir, "mcp-clients.json");
+    const prevUmask = process.umask(0o002);
+    try {
+      await grantMcpClient({ ...params("umask-client"), manifestPath: freshManifest }, { fetchImpl: ops.fetchImpl });
+      expect(statSync(freshDir).mode & 0o077).toBe(0);
+      expect(readMcpClientManifest(freshManifest).map((e) => e.name)).toEqual(["umask-client"]);
+    } finally {
+      process.umask(prevUmask);
+    }
+  });
+
+  test("CLI mcp revoke uses custom --manifest and refuses a non-directory parent before ops calls (#3329)", async () => {
+    const safeDefaultDir = join(root, "safe-default-dir");
+    mkdirSync(safeDefaultDir, { mode: 0o700 });
+    const fileParent = join(root, "regular-parent-cli-revoke");
+    writeFileSync(fileParent, "occupied");
+    const customManifest = join(fileParent, "mcp-clients.json");
+
+    let opsCalls = 0;
+    const prevFetch = globalThis.fetch;
+    const prevError = console.error;
+    const prevExit = process.exit;
+    const stderrLines: string[] = [];
+
+    try {
+      globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+        if (String(url).includes("/.well-known/oauth-authorization-server")) {
+          return Response.json({
+            issuer: "https://flair.example.test",
+            token_endpoint: "https://flair.example.test/oauth/mcp/token",
+            client_id_metadata_document_supported: true,
+            token_endpoint_auth_methods_supported: ["none"],
+          });
+        }
+        opsCalls++;
+        return Response.json({ deleted_hashes: [], skipped_hashes: [] });
+      }) as typeof fetch;
+      console.error = (...args: unknown[]) => { stderrLines.push(args.map(String).join(" ")); };
+      process.exit = ((code: number) => { throw new Error(`exit:${code}`); }) as typeof process.exit;
+
+      const program = new Command();
+      register(program);
+      await expect(
+        program.parseAsync([
+          "node", "flair", "mcp", "revoke", "earlier-a",
+          "--issuer", "https://flair.example.test",
+          "--manifest", customManifest,
+          "--admin-pass", "test-pass",
+          "--ops-port", "19925",
+        ]),
+      ).rejects.toThrow("exit:1");
+      expect(stderrLines.join("\n")).toContain(fileParent);
+      expect(stderrLines.join("\n")).toContain("is not a directory");
+      expect(opsCalls).toBe(0);
+    } finally {
+      globalThis.fetch = prevFetch;
+      console.error = prevError;
+      process.exit = prevExit;
+    }
   });
 });

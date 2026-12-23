@@ -264,9 +264,9 @@ function checkManifestDir(manifestDir: string): void {
     if (uid !== undefined && manifestComponentOwner(final, finalStat) !== uid) {
       throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
     }
-    if (uid !== undefined && (finalStat.mode & 0o022) !== 0 && (finalStat.mode & 0o1000) === 0) {
+    if (uid !== undefined && (finalStat.mode & 0o022) !== 0) {
       throw new Error(
-        `manifest directory ${manifestDir} is group- or world-writable without sticky bit`,
+        `manifest directory ${manifestDir} is group- or world-writable`,
       );
     }
     const resolved = realpathSync.native(final);
@@ -283,9 +283,9 @@ function checkManifestDir(manifestDir: string): void {
     if (uid !== undefined && manifestComponentOwner(resolved, resolvedStat) !== uid) {
       throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
     }
-    if (uid !== undefined && (resolvedStat.mode & 0o022) !== 0 && (resolvedStat.mode & 0o1000) === 0) {
+    if (uid !== undefined && (resolvedStat.mode & 0o022) !== 0) {
       throw new Error(
-        `manifest directory ${manifestDir} is group- or world-writable without sticky bit`,
+        `manifest directory ${manifestDir} is group- or world-writable`,
       );
     }
   }
@@ -305,7 +305,7 @@ function writeMcpClientManifest(
   const rename = deps.manifestFileOps?.renameSync ?? renameSync;
   const directory = dirname(manifestPath);
   checkManifestDir(directory);
-  if (directory !== ".") mkdirSync(directory, { recursive: true });
+  if (directory !== ".") mkdirSync(directory, { recursive: true, mode: 0o700 });
   checkManifestDir(directory);
   const temp = `${manifestPath}.tmp-${deps.manifestTempSuffix?.() ?? randomBytes(16).toString("hex")}`;
   let fd: number | undefined;
