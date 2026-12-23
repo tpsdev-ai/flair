@@ -983,7 +983,8 @@ describe("flair#3405 G3 — grace and retry passes", () => {
     expect(Date.now() - changed).toBeGreaterThanOrEqual(20);
   }, 60_000);
 
-  // The interval is far above the limit asserted here, so a loaded machine cannot fail it.
+  // The 20 s limit is far above the 5 ms bound, so a slow machine does not fail this,
+  // and far below the 40 s interval, so a wait that ignores the bound does.
   test("a grace with a 5 ms bound does not wait for a 40 s interval", async () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
