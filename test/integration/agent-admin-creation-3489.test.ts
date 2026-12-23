@@ -286,9 +286,9 @@ describe("prepare decides the mode from a fresh full roster", () => {
   });
 
   test("an unimplemented purpose and an extra key are invalid commands", async () => {
-    const remove = await mutateAt(instance(), { op: "prepare", id: "agent-a", for: "remove" });
-    expect(remove.status).toBe(400);
-    expect(remove.body).toEqual({ error: "invalid_agent_command" });
+    const unimplemented = await mutateAt(instance(), { op: "prepare", id: "agent-a", for: "removeKey" });
+    expect(unimplemented.status).toBe(400);
+    expect(unimplemented.body).toEqual({ error: "invalid_agent_command" });
     const extra = await mutateAt(instance(), { op: "prepare", id: "agent-a", for: "agentAdd", mode: "bootstrap" });
     expect(extra.status).toBe(400);
     expect(extra.body).toEqual({ error: "invalid_agent_command" });
