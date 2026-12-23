@@ -54,6 +54,11 @@ contains_quick_brown_fox() {
   grep -q "quick brown fox" <<< "$1"
 }
 
+container_model_check() {
+  docker exec "$FLAIR_E2E_CONTAINER" node /flair/scripts/ci/container-model-check.mjs \
+    "$(docker inspect -f '{{.State.StartedAt}}' "$FLAIR_E2E_CONTAINER")"
+}
+
 echo "=== E2E CLI Test ==="
 
 # Wait for Harper
@@ -74,10 +79,6 @@ echo "--- embedding readiness ---"
 # policy: an in-flight request or sleep can settle later), and, on success
 # (readiness confirmed and its cleanup done), records its duration in the job's
 # step summary when GITHUB_STEP_SUMMARY is set to a non-empty path.
-container_model_check() {
-  docker exec "$FLAIR_E2E_CONTAINER" node /flair/scripts/ci/container-model-check.mjs \
-    "$(docker inspect -f '{{.State.StartedAt}}' "$FLAIR_E2E_CONTAINER")"
-}
 if ! FLAIR_ADMIN_PASS="$ADMIN_PASS" node "${FLAIR_DIR}/scripts/ci/embedding-readiness.mjs" \
   --base-url "http://localhost:${PORT}" \
   --label "Integration Tests (E2E CLI)" \
