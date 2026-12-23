@@ -162,6 +162,8 @@ export const DEFAULT_VERSION_FILE = "package.json";
 export const ADK_PYPROJECT_PATH = "packages/adk-flair/pyproject.toml";
 export const DEFAULT_WORKFLOW_PATH = ".github/workflows/test.yml";
 export const DEFAULT_WORKFLOW_NAME = "CI";
+/** The workflow this script runs in. Condition 9 leaves out the checks of its runs (flair#3565). */
+export const TAGGER_WORKFLOW_PATH = ".github/workflows/release-auto-tag.yml";
 export const DEFAULT_ADVISORY_ALLOWLIST = ".github/release-auto-tag-advisories.json";
 export const DEFAULT_POLL_SECONDS = 60;
 
@@ -382,6 +384,10 @@ export function createClient({ repo, token, fetchImpl = globalThis.fetch, apiBas
         `/repos/${repo}/actions/workflows/${fileName}/runs?head_sha=${sha}&status=completed&per_page=100`,
         (page) => page?.workflow_runs,
       );
+    },
+    /** The runs of one workflow file for one commit, whatever their status (flair#3565). */
+    async listWorkflowRunsForSha(fileName, sha) {
+      return getPaged(`/repos/${repo}/actions/workflows/${fileName}/runs?head_sha=${sha}&per_page=100`, (page) => page?.workflow_runs);
     },
     /** POST `git/refs` — the write boundary. Never retried: the POST is the race-breaker. */
     async createTagRef(ref, sha) {
@@ -1044,18 +1050,42 @@ export async function conditionReviews(api, { pr, reviewers }) {
 }
 
 /**
+ * flair#3565: the check-suite ids of this workflow's runs on <sha>, running or
+ * completed. They are found by the workflow's path, never by a check's name: a
+ * check called `Decide` in another workflow still counts. GitHub may append
+ * "@<ref>" to the path.
+ */
+async function taggerSuiteIds(api, sha) {
+  const runs = await api.listWorkflowRunsForSha(basename(TAGGER_WORKFLOW_PATH), sha);
+  return runs
+    .filter((run) => run?.path?.split("@")[0] === TAGGER_WORKFLOW_PATH && typeof run.check_suite_id === "number")
+    .map((run) => run.check_suite_id);
+}
+
+/**
  * Condition 9: every check run on <sha> completed on a whitelisted conclusion,
  * except allowlisted names, and each of REQUIRED_SUCCESSES succeeded. Polls
  * every `pollMs` until `deadlineMs`, then REFUSE `checks-pending`. This
- * workflow's OWN check runs are excluded by check suite id: without that
- * exclusion the job waits on itself whenever the release merge is still main's
- * HEAD, which is the common case.
+ * workflow's check runs are left out by check suite id. With its own run in the
+ * list the job waits on itself whenever the release merge is still main's HEAD,
+ * which is the common case. With its earlier runs in the list, one refusal
+ * blocks every later run on the same commit (flair#3565).
  */
 export async function conditionChecks(deps, { sha, selfCheckSuiteId, allowlist, deadlineMs, pollMs, ciCheckSuiteIds = null }) {
   const started = deps.now();
   let runs = [];
+  let unread = [];
   for (;;) {
-    runs = (await deps.api.listCheckRuns(sha)).filter((r) => r?.check_suite?.id !== selfCheckSuiteId);
+    // The own suite stays in the set also when the list does not have it yet.
+    // An unreadable list leaves out nothing more, so its checks count.
+    const taggerSuites = new Set([selfCheckSuiteId]);
+    unread = [];
+    try {
+      for (const id of await taggerSuiteIds(deps.api, sha)) taggerSuites.add(id);
+    } catch (err) {
+      unread = [`could not list the runs of ${TAGGER_WORKFLOW_PATH}, so the checks of its other runs count: ${err?.message ?? err}`];
+    }
+    runs = (await deps.api.listCheckRuns(sha)).filter((r) => !taggerSuites.has(r?.check_suite?.id));
     const pending = runs.filter((r) => r?.status !== "completed");
     if (!pending.length) break;
     if (deps.now() - started >= deadlineMs) {
@@ -1064,6 +1094,7 @@ export async function conditionChecks(deps, { sha, selfCheckSuiteId, allowlist, 
         condition: CONDITION.CHECKS_PENDING,
         summary: [
           `${pending.length} check run(s) still not completed after ${Math.round((deps.now() - started) / 60000)} min: ${pending.map((r) => r?.name).join(", ")}`,
+          ...unread,
         ],
         waitedMs: deps.now() - started,
       };
@@ -1117,7 +1148,7 @@ export async function conditionChecks(deps, { sha, selfCheckSuiteId, allowlist, 
     else blocking.push(`${run?.name} (${run?.conclusion})`);
   }
   if (blocking.length) {
-    return { ok: false, condition: CONDITION.CHECKS_FAILED, summary: [`not on the conclusion whitelist: ${blocking.join(", ")}`] };
+    return { ok: false, condition: CONDITION.CHECKS_FAILED, summary: [`not on the conclusion whitelist: ${blocking.join(", ")}`, ...unread] };
   }
   const absent = REQUIRED_SUCCESSES.filter((name) => !runs.some((r) => r?.name === name && r?.conclusion === "success"));
   if (absent.length) {

@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import yaml from "js-yaml";
 import { canaryScriptClosure } from "../helpers/canary-script-closure";
-import { REQUIRED_SUCCESSES } from "../../scripts/release-auto-tag.mjs";
+import { REQUIRED_SUCCESSES, TAGGER_WORKFLOW_PATH } from "../../scripts/release-auto-tag.mjs";
 
 interface Step {
   name?: string;
@@ -375,6 +375,13 @@ describe("release-auto-tag workflow — the coupling and the allowlist file", ()
     expect(names.filter((n) => n === REQUIRED_SUCCESSES[0])).toHaveLength(1);
     expect(allow).not.toContain(REQUIRED_SUCCESSES[0]);
   });
+});
+
+// ── the tagger's own path (flair#3565) ───────────────────────────────────────
+// Condition 9 finds the tagger's runs by this path. After a rename GitHub would
+// list none, and one refusal would again block the later runs.
+test("TAGGER_WORKFLOW_PATH is the file of the workflow that runs the script", () => {
+  expect(join(REPO, TAGGER_WORKFLOW_PATH)).toBe(WORKFLOW_PATH);
 });
 
 // ── CODEOWNERS: the trust root (#1890, round 4 item 2) ────────────────────────
