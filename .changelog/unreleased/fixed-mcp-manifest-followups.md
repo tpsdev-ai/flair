@@ -1,0 +1,1 @@
+- **MCP grant and revoke now check the manifest parent directory, including custom `--manifest` paths.**
