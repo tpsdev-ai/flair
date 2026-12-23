@@ -782,7 +782,8 @@ describe("an IdP principal create through the administrator command", () => {
     ops?: string;
     provider?: string;
     answer?: (command: any) => Response;
-    message: string | RegExp;
+    /** The exact message, or its exact start and end around the guard's own text. */
+    message: string | { start: string; end: string };
     commands: string[];
     /** The re-validation before the insert ran. */
     revalidated?: boolean;
@@ -861,9 +862,10 @@ describe("an IdP principal create through the administrator command", () => {
         resetCommandInstanceGuards({ io: foreignLoopbackIo(), env: {} });
         return prepareOk();
       },
-      message: new RegExp(
-        `^Identity mapping: the request to create principal 'self' on ${LOCAL.replaceAll(".", "\\.")} was not sent\\. ` +
-          `unproven_local_instance: .+ ${NOTHING.replaceAll(".", "\\.")}$`, "s"),
+      message: {
+        start: `Identity mapping: the request to create principal 'self' on ${LOCAL} was not sent. unproven_local_instance: `,
+        end: ` ${NOTHING}`,
+      },
       commands: ["prepare"],
       revalidated: true,
     },
@@ -906,7 +908,12 @@ describe("an IdP principal create through the administrator command", () => {
         ).then(() => null, (e: Error) => e);
         expect(error).toBeInstanceOf(Error);
         if (typeof row.message === "string") expect(error!.message).toBe(row.message);
-        else expect(error!.message).toMatch(row.message);
+        else {
+          const { start, end } = row.message;
+          expect(error!.message.slice(0, start.length)).toBe(start);
+          expect(error!.message.slice(-end.length)).toBe(end);
+          expect(error!.message.length).toBeGreaterThan(start.length + end.length);
+        }
         expect(stub.bodies.map((body) => body.op)).toEqual(row.commands);
         expect(calls.map((c) => c.body.operation)).toEqual(row.revalidated ? [...LOOKUP, ...LOOKUP] : LOOKUP);
         expect(creds.rows.size).toBe(0);
