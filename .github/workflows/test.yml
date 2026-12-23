@@ -1264,7 +1264,7 @@ jobs:
             "a hold that expires under the key answers 503 agent_busy and leaves the row unchanged" \
             "a verb called inside a section of the same context throws instead of waiting for itself" \
             "PATCH /Agent/ by an administrator is refused 400 agent_patch_requires_id and changes no row" \
-            "an empty PATCH body answers 204 and leaves every stored field in place" \
+            "an empty PATCH body answers 204 and keeps the stored runtime and status" \
             "If-Match: a stale precondition stores nothing where the write checks it, and the PATCH applies where the header is ignored"
           node scripts/ci/check-agent-write-lane.mjs report "$race_report" \
             "(a) an administrator's role \"admin\" committed while the agent's PATCH naming role \"agent\" is paused stays committed" \

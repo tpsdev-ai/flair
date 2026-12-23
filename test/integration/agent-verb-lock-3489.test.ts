@@ -449,7 +449,7 @@ describe("the answers the ordinary PATCH adds", () => {
     expect(await rowIn(admin.id)).toEqual(before);
   }, 30_000);
 
-  test("an empty PATCH body answers 204 and leaves every stored field in place", async () => {
+  test("an empty PATCH body answers 204 and keeps the stored runtime and status", async () => {
     const agent = mkAgent("verb-empty");
     await seed(agent);
     const res = await patch(`/Agent/${agent.id}`, {}, agent);
