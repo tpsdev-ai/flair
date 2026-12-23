@@ -35,8 +35,9 @@ const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
 const OUTCOME_REMEDY =
   'inspect the principal\'s state, then send an authenticated POST /AgentAdminMutation {"op":"recheck","id":"<id>"} to the worker that answered';
 
-const RESOURCE_SRC = `import { Resource, databases } from "harper";
+const RESOURCE_SRC = `import { Resource, databases, transaction } from "harper";
 import { writeFileSync } from "node:fs";
+import { txnPausePoint } from "./txn-pause-point.js";
 import { agentWriteOutcomeUnknown, clearAgentWriteOutcomeFence, markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export class AgentWriteLock3489 extends Resource {
@@ -61,6 +62,18 @@ export class AgentWriteLock3489 extends Resource {
       const source = typeof table.getEntry === "function" ? table : table.primaryStore;
       const entry = typeof source?.getEntry === "function" ? source.getEntry(String(data.id), { uncachedRead: true }) : undefined;
       return { version: entry === undefined ? null : entry.version };
+    }
+    if (data.op === "older-update") {
+      // The operations API's own update sequence: one transaction, a read, then
+      // a patch. Held before it commits.
+      const context = {};
+      await transaction(context, async () => {
+        await databases.flair.Agent.get(String(data.id), context);
+        await databases.flair.Agent.patch({ id: String(data.id), name: "older-write" }, context);
+        const held = txnPausePoint("agent-test-older-update");
+        if (held) await held;
+      });
+      return { updated: true };
     }
     if (data.op === "fence") return { fenced: agentWriteOutcomeUnknown(String(data.id)) };
     if (data.op === "mark") { markAgentWriteOutcomeUnknown(String(data.id)); return { marked: true }; }
@@ -1615,6 +1628,34 @@ describe("flair#3489 slice 2b-ii — remove under the Agent lock", () => {
     expect(response.status, JSON.stringify(response.body)).toBe(503);
     expect(response.body.error).toBe("write_outcome_unknown");
     expect((await storedAgentAt(h, id))?.name, "the newer row is still stored").toBe("newer-write");
+    expect((await testResourceAt(h, { op: "fence", id })).fenced, "the id is fenced").toBe(true);
+  }, 60_000);
+
+  test("R6: an update that started before the removal and commits after its last check leaves the row stored and the answer is not deleted", async () => {
+    const h = rejectHarper;
+    if (!h) throw new Error("fixture: the fault instance did not start");
+    const id = "agent-s2b-remove-older";
+    const older = "agent-test-older-update";
+    await seedAgentAt(h, id, { kind: "agent", status: "active", publicKey: seededKey(1) });
+    const version = await rowVersionAt(h, id);
+    armPoint(rejectPauseDir, older);
+    const update = testResourceAt(h, { op: "older-update", id });
+    if (!(await waitFor(markerPath(rejectPauseDir, `paused.${older}`), 20_000))) throw new Error("fixture: the older update never paused before its commit");
+    armPoint(rejectPauseDir, BEFORE_OWNED_COMMIT);
+    const pending = mutateAt(h, { op: "remove", id, expectedVersion: version });
+    try {
+      if (!(await waitFor(markerPath(rejectPauseDir, `paused.${BEFORE_OWNED_COMMIT}`), 20_000))) throw new Error("fixture: the removal never paused before its commit");
+      writeFileSync(markerPath(rejectPauseDir, `go.${older}`), "");
+      expect(await update).toEqual({ updated: true });
+      expect((await storedAgentAt(h, id))?.name, "the older update is committed").toBe("older-write");
+    } finally {
+      writeFileSync(markerPath(rejectPauseDir, `go.${older}`), "");
+      writeFileSync(markerPath(rejectPauseDir, `go.${BEFORE_OWNED_COMMIT}`), "");
+    }
+    const response = await pending;
+    expect(response.status, JSON.stringify(response.body)).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect((await storedAgentAt(h, id))?.name, "the updated row is still stored").toBe("older-write");
     expect((await testResourceAt(h, { op: "fence", id })).fenced, "the id is fenced").toBe(true);
   }, 60_000);
 

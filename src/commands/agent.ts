@@ -1352,14 +1352,19 @@ export function register(program: Command): void {
         return;
       }
       if (leftoverPointers.length > 0) {
+        // `rem light` has no option for the operations endpoint or the administrator, and it
+        // sends an administrator password from the environment only when it can prove the
+        // instance's two ports. Otherwise a FLAIR_AGENT_ID signs before its --agent.
+        const target = `FLAIR_URL=${instance.baseUrl}/ FLAIR_OPS_TARGET=${instance.opsUrl}`;
         const cleanup = isValidAgentId(id)
-          ? `\`flair rem light --agent ${id}\``
-          : "a fleet-wide `flair rem light`, with FLAIR_AGENT_ID unset (the id is outside the agent-ID rule; " +
+          ? `\`${target} flair rem light --agent ${id}\``
+          : `a fleet-wide \`${target} flair rem light\`, with FLAIR_AGENT_ID unset (the id is outside the agent-ID rule; ` +
             "that run also expires and archives other agents' eligible rows)";
         console.error(
           `Error: ${leftoverPointers.length} memory pointer row(s) for '${id}' point to a Memory that is no longer stored: ${leftoverPointers.join(", ")}. ` +
             `${MemoriesGone}The Soul rescan found no rows left, the Agent row was not deleted, and its key files were kept. ` +
-            `Clean them on ${instance.baseUrl} with ${cleanup}, then run this command again.`,
+            `Clean them on ${instance.baseUrl} with ${cleanup}; for that run, set FLAIR_ADMIN_USER to '${adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ` +
+            "Then run this command again.",
         );
         process.exitCode = 1;
         return;

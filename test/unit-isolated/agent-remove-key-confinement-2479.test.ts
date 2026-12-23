@@ -90,7 +90,6 @@ beforeEach(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("mock ops server has no port");
-  httpPort = address.port + 1; // the served HTTP port the removal command is sent to
   mutationServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
@@ -104,7 +103,13 @@ beforeEach(async () => {
       answerMutation(command, res);
     });
   });
-  await new Promise<void>((resolve) => mutationServer.listen(httpPort, "127.0.0.1", () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    mutationServer.once("error", reject);
+    mutationServer.listen(0, "127.0.0.1", resolve);
+  });
+  const mutationAddress = mutationServer.address();
+  if (!mutationAddress || typeof mutationAddress === "string") throw new Error("mock mutation server has no port");
+  httpPort = mutationAddress.port; // the served HTTP port the removal command is sent to
 });
 
 afterEach(async () => {

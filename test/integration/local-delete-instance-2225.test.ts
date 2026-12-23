@@ -438,10 +438,15 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     const stopped = await runCli(remove, home);
     expect(stopped.code, stopped.out).toBe(1);
     expect(stopped.out).toContain(`1 memory pointer row(s) for '${author.id}' point to a Memory that is no longer stored: ${goneId}.`);
-    expect(stopped.out).toContain(`flair rem light --agent ${author.id}`);
+    // Run as printed, where the environment names another operations port and another agent.
+    const printed = /`FLAIR_URL=(\S+) FLAIR_OPS_TARGET=(\S+) flair (rem light --agent agent-pointer-author)`/.exec(stopped.out);
+    expect(printed, stopped.out).not.toBeNull();
     expect(await agentRows()).toEqual([{ id: author.id }]);
 
-    const maintenance = await runCli(["rem", "light", "--agent", author.id], home, { FLAIR_URL: harper.httpURL });
+    expect(stopped.out).toContain(`set FLAIR_ADMIN_USER to '${harper.admin.username}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN`);
+    const maintenance = await runCli(printed![3].split(" "), home, {
+      FLAIR_URL: printed![1], FLAIR_OPS_TARGET: printed![2], FLAIR_OPS_PORT: "1", FLAIR_AGENT_ID: "agent-other",
+    });
     expect(maintenance.code, maintenance.out).toBe(0);
     expect(await pointers(), "the printed run clears only the leftover pointer").toEqual([storedId]);
 
