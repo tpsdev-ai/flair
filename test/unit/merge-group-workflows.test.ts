@@ -246,10 +246,10 @@ describe("Node matrices and their aggregate gates on merge_group", () => {
 
   test.each([
     ["Unit Tests", ["custody-denial-root", "queue-verdict", "test-darwin-gated", "test-unit"]],
-    ["Integration Tests", ["queue-verdict", "test-integration", "test-mutations"]],
+    ["Integration Tests", ["agent-write-serialization", "queue-verdict", "test-integration", "test-mutations"]],
     ["Type Check", ["queue-verdict", "typecheck"]],
     ["Install-from-tarball smoke", ["pack-smoke", "queue-verdict"]],
-  ])("the %s gate still runs, and fails, when any job it needs did not succeed", (gateName, expectedNeeds) => {
+  ])("the %s gate still runs, and exits 1, when a test job it needs did not succeed", (gateName, expectedNeeds) => {
     const doc = workflow("test.yml");
     const [, gate] = jobNamed(doc, gateName);
     expect([...needsOf(gate)].sort()).toEqual(expectedNeeds);
@@ -264,10 +264,9 @@ describe("Node matrices and their aggregate gates on merge_group", () => {
     };
     expect(outcome(null)).toEqual({ runs: true, status: 0 });
     for (const need of needsOf(gate).filter((entry) => entry !== "queue-verdict")) {
-      for (const result of ["failure", "cancelled", "skipped"]) {
+      for (const result of ["failure", "cancelled", "skipped", ""]) {
         const { runs, status } = outcome(need, result);
-        expect({ need, result, runs }).toEqual({ need, result, runs: true });
-        expect(status).not.toBe(0);
+        expect({ need, result, runs, status }).toEqual({ need, result, runs: true, status: 1 });
       }
     }
   });

@@ -566,7 +566,7 @@ const EXTRA_NEEDS: Record<string, string[]> = {
   "pack-smoke": ["build"],
   "dist-esm-guard": ["build"],
   "test-unit-gate": ["test-unit", "test-darwin-gated", "custody-denial-root"],
-  "test-integration-gate": ["test-integration", "test-mutations"],
+  "test-integration-gate": ["test-integration", "test-mutations", "agent-write-serialization"],
   "pack-smoke-gate": ["pack-smoke"],
   "typecheck-gate": ["typecheck"],
 };
