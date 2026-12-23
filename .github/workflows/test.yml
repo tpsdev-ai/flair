@@ -1001,6 +1001,7 @@ jobs:
             -p 9925:9925 -p 9926:9926 \
             -v ${{ github.workspace }}:/flair \
             -e ROOTPATH=/tmp/harper-flair \
+            -e FLAIR_MODELS_DIR=/flair/models \
             -e HDB_ADMIN_USERNAME=admin \
             -e HDB_ADMIN_PASSWORD=admin123 \
             -e NODE_HOSTNAME=0.0.0.0 \
