@@ -12,7 +12,7 @@ import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { observedAnswer, prepareAgentCreation, prepareAgentRotation, rotateAgentKey } from "../../src/lib/agent-creation.js";
 import { afterEach, beforeEach, describe, expect, test, spyOn } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { program } from "../../src/cli.js";
@@ -756,7 +756,8 @@ describe("flair agent rotate-key's exit path (A2)", () => {
   for (const failBackup of [false, true]) {
     test(`${failBackup ? "a backup failure" : "an unknown outcome"} delivers its message through a backed-up stderr, exits 1 and releases the lock`, async () => {
       await ensureCliBuild();
-      const home = mkdtempSync(join(tmpdir(), "flair-3489-a2-"));
+      // The staged key's path is printed as the filesystem resolves it (/private/var on macOS).
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "flair-3489-a2-")));
       try {
         const keysDir = join(home, "keys");
         mkdirSync(keysDir, { recursive: true, mode: 0o700 });
