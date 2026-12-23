@@ -375,11 +375,12 @@ describe("checkPiFlairWiring — what doctor reports for pi (flair#1342)", () =>
     expect(report.misconfigured).toEqual([]);
   });
 
-  it("no settings anywhere: not wired, and the checked paths are named", () => {
+  it("no settings anywhere: not wired, no unreadable entry, and the checked paths are named", () => {
     const report = checkPiFlairWiring(isoHome);
     expect(report.wired).toBe(false);
     expect(report.settingsPath).toBe(userSettingsPath());
     expect(report.checked).toEqual([{ path: userSettingsPath(), exists: false }]);
+    expect(report.unreadable).toEqual([]);
   });
 
   it("flags the flair#1346 trap with file and entry — and does NOT report it as wired", () => {
@@ -451,5 +452,84 @@ describe("checkPiFlairWiring — what doctor reports for pi (flair#1342)", () =>
     const report = checkPiFlairWiring(isoHome);
     expect(report.wired).toBe(false);
     expect(report.checked[0]!.exists).toBe(true);
+  });
+
+  it("a directory at settings.json fails for every user and is recorded as unreadable, never as checked", () => {
+    const settingsPath = userSettingsPath();
+    mkdirSync(settingsPath, { recursive: true });
+    const report = checkPiFlairWiring(isoHome);
+    expect(report.unreadable).toEqual([{ path: settingsPath, code: "EISDIR" }]);
+    expect(report.checked.some((c) => c.path === settingsPath)).toBe(false);
+  });
+
+  it("a settings file under a directory without traverse permission records EACCES or EPERM", () => {
+    if (process.platform === "win32") return;
+    // root ignores chmod 000, so this construction cannot make the read fail there.
+    if (process.getuid?.() === 0) return;
+    const lockedDir = join(isoHome, ".pi", "agent");
+    mkdirSync(lockedDir, { recursive: true });
+    writeFileSync(join(lockedDir, "settings.json"), JSON.stringify({ packages: ["npm:@tpsdev-ai/pi-flair"] }));
+    chmodSync(lockedDir, 0o000);
+    try {
+      const report = checkPiFlairWiring(isoHome);
+      expect(report.unreadable.length).toBe(1);
+      const entry = report.unreadable[0]!;
+      expect(entry.path).toBe(join(lockedDir, "settings.json"));
+      expect(entry.code === "EACCES" || entry.code === "EPERM").toBe(true);
+      expect(report.checked.some((c) => c.path === join(lockedDir, "settings.json"))).toBe(false);
+    } finally {
+      chmodSync(lockedDir, 0o755);
+    }
+  });
+});
+
+describe("flair#3365 — wirePi's manual-wiring fallback message escapes line breaks", () => {
+  function ordinaryMessage(): string {
+    const dir = join(isoHome, "pi-normal");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "settings.json"), "{invalid json");
+    process.env.PI_CODING_AGENT_DIR = dir;
+    const res = wirePi(ENV);
+    expect(res.ok).toBe(false);
+    return res.message;
+  }
+
+  it("PI_CODING_AGENT_DIR containing a newline produces a manual-wiring message with the same line count as an ordinary path", () => {
+    const normal = ordinaryMessage();
+    const newlineDir = join(isoHome, "pi-line\nbreak");
+    mkdirSync(newlineDir, { recursive: true });
+    writeFileSync(join(newlineDir, "settings.json"), "{invalid json");
+    process.env.PI_CODING_AGENT_DIR = newlineDir;
+    const res = wirePi(ENV);
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain("pi-line\\nbreak");
+    expect(res.message).not.toContain("\r");
+    expect(res.message.split("\n").length).toBe(normal.split("\n").length);
+  });
+
+  it("PI_CODING_AGENT_DIR containing a carriage return keeps the ordinary line count", () => {
+    const normal = ordinaryMessage();
+    const crDir = join(isoHome, "pi-cr\rbreak");
+    mkdirSync(crDir, { recursive: true });
+    writeFileSync(join(crDir, "settings.json"), "{invalid json");
+    process.env.PI_CODING_AGENT_DIR = crDir;
+    const res = wirePi(ENV);
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain("pi-cr\\rbreak");
+    expect(res.message).not.toContain("\r");
+    expect(res.message.split("\n").length).toBe(normal.split("\n").length);
+  });
+
+  it("a failure reason naming a path with CR and LF keeps the ordinary line count", () => {
+    const normal = ordinaryMessage();
+    const dir = join(isoHome, "pi-reason\r\nbreak");
+    mkdirSync(join(dir, "settings.json"), { recursive: true });
+    process.env.PI_CODING_AGENT_DIR = dir;
+    const res = wirePi(ENV);
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain("pi-reason\\r\\nbreak");
+    expect(res.message).toContain("not a regular file");
+    expect(res.message).not.toContain("\r");
+    expect(res.message.split("\n").length).toBe(normal.split("\n").length);
   });
 });

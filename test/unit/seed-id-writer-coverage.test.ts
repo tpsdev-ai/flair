@@ -85,6 +85,7 @@ add("Memory", ["writer:patchRecord#1"],
   "BOOKKEEPING: lastReflected on each derivedFrom source of a new row.");
 add("usage-recording", ["alias-source:(databases as any).flair.Memory#1", "alias-source:(databases as any)?.flair?.Memory#1", "writer:writeBackCommittedRow#1"],
   "BOOKKEEPING: usageCount + 1 and commit marker on a row the caller can read, through the shared write-back helper (flair#2441), under the id's per-id Memory write lock (flair#2478 slice 3b); the rest of the row is the stored row.");
+add("auth-middleware", ["writer:request.headers?.delete#1", "writer:request.headers?.delete#2"], "Removes a refused principal's Authorization and session Cookie headers from the request on public metadata (flair#2084): a Harper request header, not a Memory writer.");
 add("auth-middleware", ["writer:writeBackCommittedRow#1"],
   "BOOKKEEPING: the embedding backfill for the id of a Memory write that already succeeded (and so passed the decision), through the shared helper (flair#2354), under the id's per-id Memory write lock (flair#2478).");
 add("MemoryReflect", ["writer:patchRecord#1"],

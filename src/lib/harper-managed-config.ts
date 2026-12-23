@@ -53,6 +53,7 @@ export const KEPT_HARPER_DEV_DEFAULTS: readonly KeptHarperDevDefault[] = Object.
   { key: "logging_level", reason: "flair leaves Harper's log level at the development default." },
   {
     key: "applications_allowedDirectory",
-    reason: "Flair runs as a Harper application from its package directory (outside ROOTPATH) via 'harper run', so the applications directory stays at the development default.",
+    reason:
+      "Flair runs `harper run .` from its installed package directory, and its `config.yaml` selects JavaScript resource files matching `dist/resources/*.js`. Flair does not manage `applications.allowedDirectory`, so Harper's own default for the install applies unless an operator sets it. Flair's deployment client uses authenticated operations API requests; Harper can also grant administrative access over the local operations socket without HTTP credentials. The CLI requests parent-directory and socket modes of 0700/0600 by default, or 0750/0660 with `FLAIR_SOCKET_GROUP`, and requests that group on the socket. Local configuration files can also be edited directly, subject to filesystem permissions.",
   },
 ]);

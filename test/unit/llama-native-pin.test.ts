@@ -284,7 +284,7 @@ describe("check-llama-native-pin", () => {
 
   test("pins installer calls per workflow and the lint gate step", () => {
     for (const [file, count] of Object.entries({
-      "test.yml": 7,
+      "test.yml": 8,
       "migration-ci-lanes.yml": 5,
       "smoke.yml": 1,
       "federation-compat.yml": 1,

@@ -19,7 +19,7 @@ class EventTable extends Resource {
 
 mock.module("harper", () => ({
   Resource,
-  databases: { flair: { OrgEvent: EventTable } },
+  databases: { flair: { OrgEvent: EventTable, Agent: { get: async (id: string) => ({ id }) } } }, // the principal policy reads the caller's legacy Agent row (flair#2084)
   server: { http: () => {}, getUser: async () => null },
 }));
 

@@ -112,6 +112,7 @@ add("hit-tracking", [
   "writer:table.put#1",
   "writer:table.delete#1",
 ], "MemoryHitStat ledger and in-memory maps — not a Memory/skill writer.");
+add("auth-middleware", ["writer:request.headers?.delete#1", "writer:request.headers?.delete#2"], "Removes a refused principal's Authorization and session Cookie headers from the request on public metadata (flair#2084): a Harper request header, not a Memory writer.");
 add("auth-middleware", ["writer:writeBackCommittedRow#1"],
   "Auth bookkeeping (embedding backfill) — non-skill, through the shared write-back helper (flair#2354), under the id's per-id Memory write lock (flair#2478).");
 add("usage-recording", ["alias-source:(databases as any).flair.Memory#1", "alias-source:(databases as any)?.flair?.Memory#1", "writer:writeBackCommittedRow#1"],

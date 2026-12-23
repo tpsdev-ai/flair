@@ -35,6 +35,8 @@
  *       names the missing identity and leaves the file byte-identical;
  *   (n) a settings file that exists but is not a JSON object renders an error
  *       line, no info line, and one issue;
+ *   (n2) a directory at settings.json renders an error line with its read
+ *       error code (EISDIR), not the JSON-object wording, and one issue;
  *   (o) the repair message is escaped line by line when it carries a control
  *       character; the check covers the lines the pi branch and the Keys
  *       section print, because other doctor lines (other detected clients,
@@ -485,6 +487,21 @@ describe("doctor — pi wiring check", () => {
     expect(issueCount(out)).toBe(issueCount(baseline.out) + 1);
     expect(out).not.toContain("no recognized pi-flair");
     expect(line).toContain("pi wiring in this file was not checked");
+  }, 30_000);
+
+  test("(n2) a directory at settings.json renders the read error with its code, never the JSON-object wording, and one issue", async () => {
+    const baseline = await getPlainBaseline();
+    const home = makeHome();
+    mkdirSync(piSettingsPath(home), { recursive: true });
+    const deadPort = await freePort();
+    const { out } = await runDoctor(home, deadPort);
+    const line = lineContaining(out, piSettingsPath(home));
+    expect(line).toContain("✗ pi:");
+    expect(line).toContain("could not be read (EISDIR); pi wiring in this file was not checked");
+    expect(line).not.toContain("could not be read as a JSON object");
+    expect(out).not.toContain("could not be read as a JSON object");
+    expect(out).not.toContain("no recognized pi-flair");
+    expect(issueCount(out)).toBe(issueCount(baseline.out) + 1);
   }, 30_000);
 
   test("(o) the repair message is escaped line by line when it carries a control character", async () => {

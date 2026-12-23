@@ -19,7 +19,7 @@ import {
 import { buildCatchupRequest, summarizeCatchup, type CatchupPage } from "./catchup.js";
 import { classifyError } from "./errors.js";
 import { jsonSchemaToZodShape } from "./json-schema-zod.js";
-import { deriveActivity, type PresenceActivity } from "./presence.js";
+import { deriveActivity, isPresenceActivity, PRESENCE_ACTIVITIES, PRESENCE_CURRENT_TASK_MAX_LENGTH, buildPresenceBody, type PresenceActivity, type PresencePoster } from "./presence.js";
 import { buildRecordUsageBody, citationIds, withCiteNudge } from "./usage.js";
 import {
   buildSkillSearchBody,
@@ -35,6 +35,8 @@ export interface AdapterContext {
   agentId: string;
   heartbeat: (activity?: PresenceActivity) => void;
   rememberTask: (task: string | undefined) => void;
+  /** The presence client used by the explicit presence_set tool; not rate-limited. */
+  presencePoster: PresencePoster;
 }
 
 type ToolResult = {
@@ -528,6 +530,55 @@ const team_directory: StdioHandler = async ({ id, name, cursor, limit }, { flair
   }
 };
 
+const presence_set: StdioHandler = async ({ activity, task }, { agentId, flair, presencePoster, rememberTask }) => {
+  if (!isPresenceActivity(activity)) {
+    return {
+      content: [{ type: "text", text: `Error: invalid activity '${String(activity)}'. Must be one of: ${PRESENCE_ACTIVITIES.join(", ")}` }],
+      isError: true,
+    };
+  }
+  if (task !== undefined && typeof task !== "string") {
+    return {
+      content: [{ type: "text", text: "Error: task must be a string." }],
+      isError: true,
+    };
+  }
+  if (typeof task === "string" && task.length > PRESENCE_CURRENT_TASK_MAX_LENGTH) {
+    return {
+      content: [{ type: "text", text: `Error: task exceeds ${PRESENCE_CURRENT_TASK_MAX_LENGTH} UTF-16 code units (got ${task.length}).` }],
+      isError: true,
+    };
+  }
+  const currentTask = typeof task === "string" && task.trim() !== "" ? task.trim() : undefined;
+  try {
+    const response = await presencePoster.request<{ ok?: unknown; agentId?: unknown }>(
+      "POST",
+      "/Presence",
+      buildPresenceBody(activity, currentTask),
+      { requireSigningKey: true },
+    );
+    if (response?.ok !== true) {
+      return {
+        content: [{ type: "text", text: "Error: the presence write was not acknowledged." }],
+        isError: true,
+      };
+    }
+    if (response.agentId !== agentId) {
+      return {
+        content: [{ type: "text", text: "Error: the presence write was acknowledged for a different agent." }],
+        isError: true,
+      };
+    }
+    rememberTask(currentTask);
+    return {
+      content: [{ type: "text", text: `Presence set to ${activity}${currentTask ? `: ${currentTask}` : ""}` }],
+      structuredContent: { activity, currentTask: currentTask ?? null },
+    };
+  } catch (err) {
+    return errorResult(err, flair.url);
+  }
+};
+
 /** FlairClient bindings keyed by descriptor name — the adapter-side impl map. */
 export const STDIO_TOOL_HANDLERS: Record<string, StdioHandler> = {
   memory_search,
@@ -547,6 +598,7 @@ export const STDIO_TOOL_HANDLERS: Record<string, StdioHandler> = {
   skill_search,
   skill_get,
   team_directory,
+  presence_set,
 };
 
 export function stdioHandlerNames(): string[] {

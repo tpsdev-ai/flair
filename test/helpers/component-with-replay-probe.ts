@@ -12,7 +12,7 @@
  * nothing under resources/ or src/ changes or references the probe, and the
  * production tree gains no capability.
  */
-import { cpSync, existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,4 +96,56 @@ export function componentWithReplayProbe(opts: { sourceRoot?: string; probe?: Pr
       }
     },
   };
+}
+
+/**
+ * The identity a probe stamps into result.json, done.json and fatal.json: the
+ * pid of the process that produced it. Harper runs its workers as threads in
+ * the spawned process, so the stamp equals the `harper.process.pid` the test
+ * awaited. `startHarper` reuses one installDir across its port-collision retry
+ * attempts, so output left by a stopped attempt carries a different pid.
+ */
+export interface ProbeInstance {
+  installDir: string;
+  process: { pid?: number; exitCode: number | null } | null;
+  getLog?: () => string;
+}
+
+function probeFile(path: string): Record<string, any> | null {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null; // absent, or caught mid-write: the wait retries either way
+  }
+}
+
+/**
+ * Wait for the probe the test started to write result.json and done.json
+ * under `installDir/<out>`, accepting a file only when its `probePid` stamp is
+ * the started instance's pid (flair#3467). A stale fatal.json or done.json
+ * from another attempt on the same installDir is ignored, not thrown.
+ */
+export async function waitForProbeResult(
+  inst: ProbeInstance,
+  opts: { out: string; deadlineMs: number; label: string },
+): Promise<any> {
+  const pid = inst.process?.pid;
+  if (typeof pid !== "number") throw new Error(`${opts.label}: the started instance has no process pid`);
+  const dir = join(inst.installDir, opts.out);
+  const deadline = Date.now() + opts.deadlineMs;
+  while (Date.now() < deadline) {
+    const fatal = probeFile(join(dir, "fatal.json"));
+    if (fatal?.probePid === pid) throw new Error(`${opts.label} failed: ${fatal.error}`);
+    const done = probeFile(join(dir, "done.json"));
+    if (done?.probePid === pid) {
+      const result = probeFile(join(dir, "result.json"));
+      if (result?.probePid === pid) return result;
+    }
+    if (inst.process && inst.process.exitCode !== null) {
+      throw new Error(`Harper exited (${inst.process.exitCode}) before the probe finished`);
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  const tail = (inst.getLog?.() ?? "").split("\n").slice(-60).join("\n");
+  throw new Error(`${opts.label} did not finish within ${opts.deadlineMs / 1000}s. Harper log tail:\n${tail}`);
 }

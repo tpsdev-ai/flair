@@ -4,13 +4,14 @@ import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createFakeReplayNonceTable, ensureGlobalHarperTransaction } from "../helpers/fake-replay-store.ts";
+import { provisionedAgentAccountFor } from "../helpers/flair-agent-account.ts";
 
 const keys = generateKeyPairSync("ed25519");
 const agent = {
   id: "presence-reader", status: "active", role: "agent",
   publicKey: (keys.publicKey.export({ format: "jwk" }) as any).x,
 };
-const user = { username: "flair-agent", role: { permission: {} } };
+const user = provisionedAgentAccountFor("flair-agent");
 const replayTable = createFakeReplayNonceTable();
 let middleware: any;
 mock.module("harper", () => ({
@@ -18,7 +19,7 @@ mock.module("harper", () => ({
     Agent: { get: async () => agent, search: async function* () { yield agent; } },
     ReplayNonce: replayTable,
   } },
-  server: { getUser: async () => user, http: (fn: any) => { middleware = fn; } },
+  server: { getUser: async (name: string) => provisionedAgentAccountFor(name), http: (fn: any) => { middleware = fn; } },
   Resource: class {},
 }));
 const restoreTransaction = ensureGlobalHarperTransaction();

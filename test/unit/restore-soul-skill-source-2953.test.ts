@@ -55,6 +55,12 @@ async function restore(source: string): Promise<{ exitCode: number; stdout: stri
       if (path.startsWith("/Memory/") || path === "/Memory") {
         return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
       }
+      // flair#2084: the replace preflight reads each archived Agent's live row; answer it.
+      if (method === "GET" && path === "/Agent/agent-a") {
+        return new Response(JSON.stringify({ id: "agent-a", name: "agent-a" }), {
+          status: 200, headers: { "content-type": "application/json" },
+        });
+      }
       if (path.startsWith("/AdminMemoryCandidates/")) {
         return new Response(JSON.stringify({ candidates: [], hasMore: false }), {
           status: 200, headers: { "content-type": "application/json" },

@@ -23,7 +23,8 @@ mock.module("harper", () => {
   const noop = () => {};
   const base: any = {
     server: { http: noop, getUser: async () => null },
-    databases: { flair: {} },
+    // The principal policy reads the caller's Agent row; these callers are unregistered.
+    databases: { flair: { Agent: { get: async () => null } } },
     Resource: class {},
     logger: { info: noop, warn: noop, error: noop, debug: noop, trace: noop },
   };

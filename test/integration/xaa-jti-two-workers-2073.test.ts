@@ -16,10 +16,13 @@
 // with each step dispatched to a chosen worker over Harper's thread mesh.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
-import { componentWithReplayProbe, XAA_JTI_PROBE, type ProbeComponent } from "../helpers/component-with-replay-probe";
+import {
+  componentWithReplayProbe,
+  XAA_JTI_PROBE,
+  type ProbeComponent,
+  waitForProbeResult,
+} from "../helpers/component-with-replay-probe";
 
 const WORKERS = 2;
 // resources/XAA.ts: CLOCK_SKEW_MS and ID_JAG_REPLAY_RETENTION_S (the unit lane
@@ -34,21 +37,6 @@ let harper: HarperInstance | undefined;
 let composed: ProbeComponent | undefined;
 let result: any;
 
-async function awaitProbe(inst: HarperInstance): Promise<any> {
-  const out = join(inst.installDir, XAA_JTI_PROBE.out);
-  const deadline = Date.now() + PROBE_DEADLINE_MS;
-  while (Date.now() < deadline) {
-    if (existsSync(join(out, "fatal.json"))) {
-      throw new Error(`XAA jti probe failed: ${readFileSync(join(out, "fatal.json"), "utf8")}`);
-    }
-    if (existsSync(join(out, "done.json"))) return JSON.parse(readFileSync(join(out, "result.json"), "utf8"));
-    if (inst.process && inst.process.exitCode !== null) throw new Error(`Harper exited (${inst.process.exitCode}) before the probe finished`);
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  const tail = (inst.getLog?.() ?? "").split("\n").slice(-60).join("\n");
-  throw new Error(`XAA jti probe did not finish within ${PROBE_DEADLINE_MS / 1000}s. Harper log tail:\n${tail}`);
-}
-
 const REPLAY = { ok: false, status: 400, error: "invalid_grant", description: "token replay detected" };
 
 describe(`XAA ID-JAG jti records are instance-shared across ${WORKERS} Harper workers (flair#2073)`, () => {
@@ -61,7 +49,7 @@ describe(`XAA ID-JAG jti records are instance-shared across ${WORKERS} Harper wo
       expect(new URL(u).hostname).toBe("127.0.0.1");
       expect(FORBIDDEN_PORTS.has(Number(new URL(u).port))).toBe(false);
     }
-    result = await awaitProbe(harper);
+    result = await waitForProbeResult(harper, { out: XAA_JTI_PROBE.out, deadlineMs: PROBE_DEADLINE_MS, label: "XAA jti probe" });
     const histogram = (xs: unknown) =>
       Array.isArray(xs) ? xs.reduce((h: Record<number, number>, n: number) => ((h[n] = (h[n] ?? 0) + 1), h), {}) : xs;
     const failedSteps = Object.entries(result).filter(([, v]: [string, any]) => v && typeof v === "object" && "error" in v);

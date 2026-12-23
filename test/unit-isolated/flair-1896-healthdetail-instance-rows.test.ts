@@ -116,7 +116,8 @@ function setPeers(rows: any[] = []): void {
 }
 
 beforeEach(() => {
-  (harper.databases as any).flair = {};
+  // Agent: the principal policy reads the caller's legacy Agent row (flair#2084).
+  (harper.databases as any).flair = { Agent: { get: async (id: string) => ({ id }) } };
 });
 
 describe("flair#1896 — /HealthDetail federation.instance reports every Instance row, never a pick", () => {

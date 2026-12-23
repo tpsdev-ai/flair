@@ -18,6 +18,7 @@ import { join, resolve } from "node:path";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { launchdLabel, launchdPlistPath } from "../../src/cli.ts";
 import { buildPublicHealthBody } from "../../resources/search-readiness.ts";
+import { readProcessStartTimeMs } from "../../src/lib/process-start-time.ts";
 
 const repoRoot = resolve(import.meta.dirname, "..", "..");
 
@@ -30,6 +31,17 @@ function publish(file, content) {
   fs.renameSync(tmp, file);
 }
 `;
+
+/**
+ * The pid's start time as `flair stop` reads it. The sidecar records it rather
+ * than the time the test writes the sidecar, which on a slow runner can be
+ * more than stop's 2000 ms tolerance after the stub started (flair#3447).
+ */
+function realStartTimeMs(pid: number): number {
+  const ms = readProcessStartTimeMs(pid);
+  if (ms === null) throw new Error(`could not read the start time of pid ${pid}`);
+  return ms;
+}
 
 type Fixture = {
   home: string;
@@ -239,7 +251,7 @@ setInterval(() => {}, 1000);
   f.children.push(child);
   const pid = await waitForPidFile(join(f.dataDir, "hdb.pid"));
   publishFile(join(f.dataDir, "flair-daemon.json"), JSON.stringify({
-    pid, startTimeMs: Date.now(), port: f.port, flairVersion: "test",
+    pid, startTimeMs: realStartTimeMs(pid), port: f.port, flairVersion: "test",
   }));
   return pid;
 }
@@ -307,7 +319,7 @@ setInterval(() => {}, 1000);
   await waitForFileContent(join(f.home, "wedged-ready"), "1");
   const pid = await waitForPidFile(join(f.dataDir, "hdb.pid"));
   publishFile(join(f.dataDir, "flair-daemon.json"), JSON.stringify({
-    pid, startTimeMs: Date.now(), port: f.port, flairVersion: "test",
+    pid, startTimeMs: realStartTimeMs(pid), port: f.port, flairVersion: "test",
   }));
   return pid;
 }

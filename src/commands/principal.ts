@@ -33,10 +33,11 @@ import { defaultKeysDir,
 import { ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
 import { writeConfirmed } from "../lib/instance-identity-row.js";
-import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, resolveTargetInstanceId, AGENT_HOME_IMMUTABLE_ERROR, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR } from "../lib/agent-home.js";
+import { agentHomeEndpoint, planAgentHomeWrite, readStoredAgentHome, readStoredAgentRow, resolveTargetInstanceId, AGENT_HOME_IMMUTABLE_ERROR, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, type StoredAgentHomeRead } from "../lib/agent-home.js";
 import { fetchErrorLabel, redactUrl } from "./federation.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
+import { invalidAgentKindMessage, isActingPrincipalKind } from "../lib/principal-kind.js";
 import { isPrincipalDeactivated } from "../lib/principal-status.js";
 import {
   linkPrincipalMapping,
@@ -281,6 +282,12 @@ export function register(program: Command): void {
         console.error(`Error: ${invalidAgentIdMessage(id)}`);
         process.exit(1);
       }
+      // flair#2084 — the kind is "agent" or "human", checked before any key
+      // file is written or any insert is attempted.
+      if (!isActingPrincipalKind(opts.kind ?? "agent")) {
+        console.error(`Error: ${invalidAgentKindMessage(opts.kind)}`);
+        process.exit(1);
+      }
       // flair#2474 — pair the ops port and the HTTP port. `principal add` reads
       // the stored home through the ops API and sends its guarded write-back to
       // the Agent RESOURCE on the HTTP port; resolving the two INDEPENDENTLY
@@ -323,31 +330,10 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
-      // Generate Ed25519 keypair (agents always get one; humans get one for instance-attestation)
-      const privPath = privKeyPath(id, keysDir);
-      const pubPath = pubKeyPath(id, keysDir);
-      let pubKeyB64url: string;
-
-      try {
-        ensureAgentKeysDir(keysDir);
-        const keyFile = readOrCreateAgentKey(privPath, () => {
-          const kp = nacl.sign.keyPair();
-          return Buffer.from(kp.secretKey.slice(0, 32));
-        });
-        const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
-        pubKeyB64url = b64url(kp.publicKey);
-        if (keyFile.created) {
-          writeFileSync(pubPath, Buffer.from(kp.publicKey));
-          console.log(`Keypair written: ${privPath}`);
-        } else {
-          console.log(`Reusing existing key: ${privPath}`);
-        }
-      } catch (err: unknown) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
-      }
-
-      // Insert via operations API with Principal fields
+      // flair#3452 — the stored row is read and classified BEFORE any key file
+      // is written: a row whose stored kind may not act is refused before a key
+      // is generated or a row inserted, so this command leaves no fresh keypair
+      // behind. An unreadable read refuses too: no evidence is not "no row".
       const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
 
       // flair#2433 / flair#2473 — the HOME ASSIGNMENT on a create is THIS
@@ -368,10 +354,45 @@ export function register(program: Command): void {
       // ops port above (flair#2474).
       const httpUrl = `http://127.0.0.1:${target.httpPort}/`;
       const home = await resolveTargetInstanceId(agentHomeEndpoint(opsPort, adminUser, adminPass));
-      const existingHome = await readStoredAgentHome({ opsUrl, authHeader: auth, id });
+      const storedRow = await readStoredAgentRow({ opsUrl, authHeader: auth, id });
+      if (storedRow.state === "unreadable") {
+        console.error(`Error: could not read agent '${id}' before writing it (${storedRow.reason}); no key or row was written.`);
+        process.exit(1);
+      }
+      if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
+        console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); no key or row was written.`);
+        process.exit(1);
+      }
+      const existingHome: StoredAgentHomeRead = storedRow.state === "absent"
+        ? { state: "absent" }
+        : { state: "found", home: typeof storedRow.row.originatorInstanceId === "string" && storedRow.row.originatorInstanceId.length > 0 ? storedRow.row.originatorInstanceId : null };
       const homePlan = planAgentHomeWrite(existingHome, home, id);
       if (homePlan.refuse) {
         console.error(`Error: ${homePlan.message}`);
+        process.exit(1);
+      }
+
+      // Reuse an existing seed or create one for either kind and derive its public key.
+      const privPath = privKeyPath(id, keysDir);
+      const pubPath = pubKeyPath(id, keysDir);
+      let pubKeyB64url: string;
+
+      try {
+        ensureAgentKeysDir(keysDir);
+        const keyFile = readOrCreateAgentKey(privPath, () => {
+          const kp = nacl.sign.keyPair();
+          return Buffer.from(kp.secretKey.slice(0, 32));
+        });
+        const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(keyFile.bytes));
+        pubKeyB64url = b64url(kp.publicKey);
+        if (keyFile.created) {
+          writeFileSync(pubPath, Buffer.from(kp.publicKey));
+          console.log(`Keypair written: ${privPath}`);
+        } else {
+          console.log(`Reusing existing key: ${privPath}`);
+        }
+      } catch (err: unknown) {
+        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
         process.exit(1);
       }
 
@@ -454,6 +475,9 @@ export function register(program: Command): void {
           const body = (await writeBackRes.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
           if (body?.error === AGENT_HOME_IMMUTABLE_ERROR) {
             console.error(`Error: ${typeof body.message === "string" && body.message.length > 0 ? body.message : AGENT_HOME_IMMUTABLE_ERROR}`);
+          } else if (body?.error === "surface_principal_dormant" || body?.error === "principal_policy_invalid") {
+            // flair#2084 — the resource refused the write-back: the stored principal's kind may not act.
+            console.error(`Error: principal '${id}' was not changed (${body.error}): ${typeof body.message === "string" ? body.message : ""}`);
           } else if (body?.error === AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR) {
             console.error(
               `Error: the write-back for principal '${id}' was refused: could not confirm a stored agent row, so it was not changed and not re-created. Re-run 'flair principal add ${id}' to create it afresh.`,
@@ -640,6 +664,21 @@ export function register(program: Command): void {
       }
 
       const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;
+      // flair#3452 — classify the STORED row before the first durable change.
+      // An unreadable read refuses: an unknown row is not an eligible one.
+      const storedRow = await readStoredAgentRow({ opsUrl: `http://127.0.0.1:${opsPort}/`, authHeader: auth, id });
+      if (storedRow.state === "unreadable") {
+        console.error(`Error: could not read principal '${id}' before promoting it (${storedRow.reason}); the trust tier was not changed.`);
+        process.exit(1);
+      }
+      if (storedRow.state === "absent") {
+        console.error(`Error: no principal '${id}' exists; the trust tier was not changed.`);
+        process.exit(1);
+      }
+      if (storedRow.state === "found" && storedRow.kindRefusal !== null) {
+        console.error(`Error: principal '${id}' has a stored kind that may not act (${storedRow.kindRefusal}); the trust tier was not changed.`);
+        process.exit(1);
+      }
       const res = await fetch(`http://127.0.0.1:${opsPort}/`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: auth },

@@ -33,7 +33,8 @@ async function deletePointerRowOrThrow(memoryId: string, ctx: any): Promise<void
   }
   await table.delete(memoryId, ctx);
 }
-import { annotatedCallerIsAdmin } from "./agent-auth.js";
+import { allowVerified, annotatedCallerIsAdmin, resolveAgentAuth } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { noteMemoryUpsert, noteMemoryDelete } from "./bm25-index-service.js";
 import { stripUndeclaredMemoryAttributes } from "./memory-declared-attributes.js";
 import { withOwnedTransaction } from "./request-transaction.js";
@@ -111,10 +112,8 @@ function parseRequestedAgent(body: unknown): RequestedAgent {
 
 export class MemoryMaintenance extends Resource {
   /** POST requires auth — either an agent acting on its own memories, or admin. */
-  allowCreate(): boolean {
-    const ctx = (this as any).getContext?.();
-    const request = ctx?.request ?? ctx;
-    return !!(request?.tpsAgent || request?.tpsAgentIsAdmin);
+  allowCreate() {
+    return allowVerified((this as any).getContext?.());
   }
 
   async post(data: any) {
@@ -123,9 +122,14 @@ export class MemoryMaintenance extends Resource {
 
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
+    // The caller's principal policy, before its admin flag is taken: a direct
+    // in-process call reaches post without allowCreate.
+    const verdict = await policyDecisionOrAnswer(resolveAgentAuth(ctx));
+    if (verdict instanceof Response) return verdict;
     const actorId: string | undefined = request?.tpsAgent;
-    const callerIsAdmin: boolean = request?.tpsAgentIsAdmin === true
-      || (await annotatedCallerIsAdmin(request));
+    const callerIsAdmin = request?.tpsAgentIsAdmin === true
+      || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));
+    if (callerIsAdmin instanceof Response) return callerIsAdmin;
 
     // Scope rules:
     //   - Admin can pass agentId to maintain a specific agent (or omit the
@@ -135,17 +139,17 @@ export class MemoryMaintenance extends Resource {
     //   - Non-admin agents are scoped to their own memories — a body agentId
     //     either matches the authenticated agent or is ignored.
     const requestedAgent = parseRequestedAgent(body);
-    if (callerIsAdmin && requestedAgent.kind === "invalid") {
+    if (callerIsAdmin === true && requestedAgent.kind === "invalid") {
       return new Response(JSON.stringify({ error: INVALID_AGENT_ID_ERROR, remedy: INVALID_AGENT_ID_REMEDY }), {
         status: 400,
         headers: { "content-type": "application/json" },
       });
     }
-    const targetAgent: string | undefined = callerIsAdmin
+    const targetAgent: string | undefined = callerIsAdmin === true
       ? (requestedAgent.kind === "named" ? requestedAgent.agentId : undefined)
       : actorId;
 
-    if (!targetAgent && !callerIsAdmin) {
+    if (!targetAgent && callerIsAdmin !== true) {
       return new Response(JSON.stringify({ error: "agentId required" }), {
         status: 400,
         headers: { "content-type": "application/json" },
@@ -219,7 +223,7 @@ export class MemoryMaintenance extends Resource {
                     memoryInstanceToken: stored.instanceToken ?? null,
                     durability: stored.durability ?? null,
                     actor: actorId ?? null,
-                    sourceClass: callerIsAdmin ? "admin" : "agent",
+                    sourceClass: callerIsAdmin === true ? "admin" : "agent",
                   }, c);
                   // Test-only: the delete is staged and the lock is still held.
                   const staged = txnPausePoint("maintenance-expiry-staged");
@@ -531,3 +535,7 @@ export class MemoryMaintenance extends Resource {
     };
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(MemoryMaintenance);

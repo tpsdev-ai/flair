@@ -1420,6 +1420,7 @@ const UNRESOLVED_SITES = new Map<string, { detail: string; reason: string }>([
   ["resources/instruction-version-record.ts:280:10", { detail: "unresolvable Response status", reason: "jsonResponse forwards its status parameter; its call sites are checked for static statuses" }],
   ["resources/record-owner-guard.ts:220:10", { detail: "unresolvable refusal body", reason: "message interpolates the table name; the owner-scoped write middleware raises it, not the Soul row write" }],
   ["resources/record-owner-guard.ts:231:10", { detail: "unresolvable refusal body", reason: "message interpolates the table name; the owner-scoped write middleware raises it, not the Soul row write" }],
+  ["resources/principal-policy.ts:282:10", { detail: "unresolvable Response status", reason: "the status is the principal-policy refusal's own statusCode; test/unit-isolated/principal-policy.test.ts checks each refusal's code and status, and the full REST answer of a failed read" }],
 ]);
 
 /**
@@ -1431,6 +1432,10 @@ const UNRESOLVED_SITES = new Map<string, { detail: string; reason: string }>([
  * `file:name` matches the closure's own naming.
  */
 const OPAQUE_FUNCTIONS = new Map<string, string>([
+  ["resources/agent-auth.ts:readAgentRow", "forwards agentId into (databases as any).flair.Agent.get, which the inventory does not resolve"],
+  ["resources/principal-policy.ts:classifyPrincipalRecord", "forwards record into Array.isArray, which the inventory does not resolve"],
+  ["resources/principal-policy.ts:principalPolicyLogLine", "forwards principalId into JSON.stringify, which the inventory does not resolve"],
+  ["resources/principal-policy.ts:requirePrincipalPolicy", "forwards opts into Object.prototype.hasOwnProperty.call, which the inventory does not resolve"],
   ["resources/Soul.ts:enforceWriteAuth", "forwards data into Array.isArray, which the inventory does not resolve"],
   ["resources/Soul.ts:Soul.post", "forwards content into this.validate, which the inventory does not resolve"],
   ["resources/Soul.ts:Soul.patch", "forwards content into this.validate, which the inventory does not resolve"],
@@ -1500,6 +1505,8 @@ const OPAQUE_FUNCTIONS = new Map<string, string>([
   ["resources/host-source.ts:parseHostSource", "forwards stored into JSON.parse, which the inventory does not resolve"],
   ["resources/host-source-visibility.ts:renderHostSourceUrl", "forwards url into URL, which the inventory does not resolve"],
   ["resources/host-pointer/registry.ts:restorePointerRowIfAbsent", "forwards row into currentHostPointerAdapter().putPointerRow, which the inventory does not resolve"],
+  ["src/lib/principal-kind.ts:isActingPrincipalKind", "forwards kind into ACTING_PRINCIPAL_KINDS.includes, which the inventory does not resolve"],
+  ["src/lib/principal-kind.ts:describeAgentKind", "forwards kind into Array.isArray, which the inventory does not resolve"],
 ]);
 
 function siteIn(source: ts.SourceFile, text: string): string {

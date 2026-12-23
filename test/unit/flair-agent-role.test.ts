@@ -2,11 +2,13 @@ import { describe, it, expect, mock, beforeEach, afterEach } from "bun:test";
 import { ensureFlairAgentRole } from "../../src/cli";
 import {
   FLAIR_AGENT_PERMISSION,
+  agentAccountRefusalLine,
   alignFlairAgentRole,
   describeFlairAgentAccountProblems,
   ensureFlairAgentAccount,
   flairAgentAccountProblems,
   flairAgentAccountRemedy,
+  isProvisionedAgentAccount,
   readFlairAgentAccountProblems,
 } from "../../src/lib/flair-agent-role";
 
@@ -526,6 +528,88 @@ describe("ensureFlairAgentAccount — provisions the role and the user", () => {
     };
     await expect(ensureFlairAgentAccount(inert)).rejects.toThrow(`after provisioning, the ${AGENT_USER} user is inactive`);
     expect(alters).toBe(2);
+  });
+});
+
+describe("agentAccountRefusalLine — the operator line for each state", () => {
+  const canonical = {
+    active: true,
+    username: AGENT_USER,
+    role: { role: ROLE_NAME, permission: structuredClone(FLAIR_AGENT_PERMISSION) },
+  };
+
+  it("absent names the doctor check and the restart that creates the account", () => {
+    expect(agentAccountRefusalLine(null, null)).toBe(
+      "an agent request was refused: the flair-agent account is absent. Remedy: flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent); fix them, then flair restart creates the account at start",
+    );
+  });
+
+  it("a throwing lookup that is not Harper's inactive rejection is lookup failed with its message", () => {
+    expect(agentAccountRefusalLine({ username: AGENT_USER }, new Error("database connection inactive"))).toBe(
+      "an agent request was refused: the flair-agent account is lookup failed. Remedy: the end of this line shows a shortened first line of the thrown message, or the returned username value; a fresh signed request that reaches this check looks the account up again, and flair doctor checks the role and user and reports any problems it finds when it can read the operations API Lookup result: database connection inactive",
+    );
+  });
+
+  it("Harper's inactive-user rejection is the inactive line, with no lookup result", () => {
+    const line = agentAccountRefusalLine(null, Object.assign(new Error("Cannot complete request: User is inactive"), { statusCode: 401 }));
+    expect(line).toBe(
+      "an agent request was refused: the flair-agent account is inactive. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent)",
+    );
+    expect(line).not.toContain(" Lookup result:");
+  });
+
+  it("a lookup that returns another user names that user", () => {
+    expect(agentAccountRefusalLine({ active: true, username: "someone-else", role: { role: ROLE_NAME } }, null)).toBe(
+      "an agent request was refused: the flair-agent account is lookup failed. Remedy: the end of this line shows a shortened first line of the thrown message, or the returned username value; a fresh signed request that reaches this check looks the account up again, and flair doctor checks the role and user and reports any problems it finds when it can read the operations API Lookup result: returned user someone-else",
+    );
+  });
+
+  it("keeps the lookup message's first line only", () => {
+    const line = agentAccountRefusalLine({ username: AGENT_USER }, new Error("first line\nsecond line"));
+    expect(line).toContain("Lookup result: first line");
+    expect(line).not.toContain("second line");
+  });
+
+  it("inactive names the restart and the doctor check that follows it", () => {
+    expect(agentAccountRefusalLine({ ...canonical, active: false }, null)).toBe(
+      "an agent request was refused: the flair-agent account is inactive. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent)",
+    );
+  });
+
+  it("other role names the restart and the doctor check that follows it", () => {
+    expect(agentAccountRefusalLine({ ...canonical, role: { role: "another_role", permission: {} } }, null)).toBe(
+      "an agent request was refused: the flair-agent account is other role. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent)",
+    );
+  });
+
+  it("other grants names the restart and the doctor check that follows it", () => {
+    expect(agentAccountRefusalLine(canonical, null)).toBe(
+      "an agent request was refused: the flair-agent account is other grants. Remedy: flair restart (sets the account up again at start); if this state remains after the restart, flair doctor checks the role and user and reports any problems it finds when it can read the operations API (for example, more than one role named flair_agent)",
+    );
+  });
+});
+
+describe("isProvisionedAgentAccount — the remaining system grant branches", () => {
+  const withSystem = (system: unknown) => ({
+    active: true,
+    username: AGENT_USER,
+    role: { role: ROLE_NAME, permission: { ...structuredClone(FLAIR_AGENT_PERMISSION), system } },
+  });
+
+  it("false for a table grant with update true", () => {
+    expect(isProvisionedAgentAccount(withSystem({ tables: { User: { update: true } } }))).toBe(false);
+  });
+
+  it("false for a table grant with delete true", () => {
+    expect(isProvisionedAgentAccount(withSystem({ tables: { User: { delete: true } } }))).toBe(false);
+  });
+
+  it("false for an unknown key inside a table entry", () => {
+    expect(isProvisionedAgentAccount(withSystem({ tables: { User: { read: false, write: false } } }))).toBe(false);
+  });
+
+  it("false for system with no tables", () => {
+    expect(isProvisionedAgentAccount(withSystem({}))).toBe(false);
   });
 });
 

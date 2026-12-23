@@ -14,7 +14,7 @@ mock.module("node:os", () => ({ ...os, homedir: () => home }));
 mock.module("harper", () => {
   const noop = () => {};
   return new Proxy({
-    Resource: class {}, databases: { flair: { Memory: emptyTable, Relationship: emptyTable } },
+    Resource: class {}, databases: { flair: { Memory: emptyTable, Relationship: emptyTable, Agent: { get: async (id: string) => ({ id }) } } },
     server: { getUser: async () => null },
     logger: { info: noop, warn: noop, error: noop, debug: noop, trace: noop },
   }, { get: (t: any, p: string) => p in t ? t[p] : noop });

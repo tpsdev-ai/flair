@@ -23,6 +23,7 @@
  * Cross-agent restore is a 1.1+ feature.
  */
 import { encodeRecordId } from "../lib/record-id-path.js";
+import { addressesDeclaredMemoryAttribute } from "../lib/memory-attribute-address.js";
 import { suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
 import { ApiHttpError, ApiRequestOutcomeUnknown } from "../lib/auth-resolve.js";
 import {
@@ -537,6 +538,26 @@ export async function applySnapshot(opts: RestoreOpts): Promise<RestoreResult> {
           + `which the Soul scope-field rule refuses; no target rows were deleted or written. ${remedies.join(" ")}`,
       );
     }
+    result.status = "failed";
+    rmSync(tmp, { recursive: true, force: true });
+    return result;
+  }
+
+  // 4c. Attribute-address preflight (flair#3435), before any DELETE: refuse
+  // when a live Memory row this run would delete, or a snapshot Memory row it
+  // would write, has an id or `supersedes` reference that addresses a declared
+  // Memory attribute. The write paths refuse such a value, so the replay could
+  // not restore the row.
+  const refusedAddress = [
+    ...currentMem.map((m) => m?.id),
+    ...currentMem.map((m) => m?.supersedes),
+    ...memories.map((m) => m?.id),
+    ...memories.map((m) => m?.supersedes),
+  ].find((value) => addressesDeclaredMemoryAttribute(value));
+  if (refusedAddress !== undefined) {
+    errors.push(
+      "memory-attribute-preflight: a live or snapshot Memory id or supersedes reference addresses a declared Memory attribute; no target rows were deleted or written.",
+    );
     result.status = "failed";
     rmSync(tmp, { recursive: true, force: true });
     return result;

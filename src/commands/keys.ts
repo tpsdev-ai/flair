@@ -1,6 +1,6 @@
 import { Command } from "commander";
-import { existsSync, chmodSync, lstatSync, mkdirSync, renameSync, readdirSync, type Stats } from "node:fs";
-import { join } from "node:path";
+import { existsSync, chmodSync, lstatSync, mkdirSync, realpathSync, renameSync, readdirSync, type Stats } from "node:fs";
+import { basename, dirname, join, sep } from "node:path";
 import * as render from "../render.js";
 import { scanKeyDir } from "../lib/key-dir.js";
 import { loadEd25519PrivateKeyFromFile } from "../mcp-client-assertion.js";
@@ -335,7 +335,106 @@ function tightenArchivedKey(
   }
 }
 
+/** Resolve the keys directory `prune --apply` scans and moves from.
+ *  Strips trailing separators and `/.` components from the written path, then
+ *  resolves the parent: the result keeps the directory's own name (so a
+ *  symlinked keys directory stays visible as one) but has no symlinked
+ *  parent. A remaining `.` or a terminal `..` is refused rather than resolved. */
+export function resolvePruneKeysDir(written: string): string {
+  let writtenPath = written;
+  for (;;) {
+    if (writtenPath.length > 1 && writtenPath.endsWith(sep)) {
+      writtenPath = writtenPath.slice(0, -1);
+      continue;
+    }
+    if (writtenPath.length >= 2 && writtenPath.endsWith(`${sep}.`)) {
+      writtenPath = writtenPath.slice(0, -2) || sep;
+      continue;
+    }
+    break;
+  }
+  if (writtenPath === "" || writtenPath === ".") {
+    throw new Error(`${written} is the working directory, not a keys directory; pass the keys directory's path; nothing was moved`);
+  }
+  if (basename(writtenPath) === "..") {
+    throw new Error(`${written} ends in .., which this command will not resolve; pass the keys directory's path; nothing was moved`);
+  }
+  let realParent: string;
+  try {
+    realParent = realpathSync(dirname(writtenPath));
+  } catch (error) {
+    throw new Error(`${written}: could not resolve the real path of its parent (${(error as Error).message}); nothing was moved`, { cause: error });
+  }
+  return join(realParent, basename(writtenPath));
+}
+
+/** Refuse a keys directory before `prune --apply` moves anything into it.
+ *  Called with the resolved path from resolvePruneKeysDir. These are POSIX
+ *  ownership and mode-bit checks: a symlink, a non-directory, a directory the
+ *  current user does not own, or one with a group or other write bit is
+ *  refused, and so is every ancestor on that real path that neither the
+ *  current user nor root owns, or that has a group or other write bit without
+ *  the sticky bit. */
+function assertKeysDirWritable(keysDir: string, lstat: (path: string) => Stats): void {
+  const uid = currentUid();
+  if (uid === undefined) {
+    throw new Error(
+      `${keysDir}: cannot establish that the keys directory is owned by the current user because process.getuid is unavailable on this platform; nothing was moved — re-run without --apply to report stale keys without archiving them`,
+    );
+  }
+  const refuse = (dir: string, rule: string, remedy: string): never => {
+    throw new Error(`${dir} ${rule}; ${remedy}, so nothing was moved`);
+  };
+  let stats: Stats;
+  try {
+    stats = lstat(keysDir);
+  } catch (error) {
+    throw new Error(`${keysDir} could not be checked (${(error as Error).message}); nothing was moved`, { cause: error });
+  }
+  if (stats.isSymbolicLink()) {
+    refuse(keysDir, "is a symlink and prune --apply will not write through it", "pass the real directory with --keys-dir");
+  }
+  if (!stats.isDirectory()) {
+    refuse(keysDir, "is not a directory", "point --keys-dir at a real directory");
+  }
+  if (stats.uid !== uid) {
+    refuse(keysDir, "is not owned by the current user", "point --keys-dir at a directory this user owns");
+  }
+  if ((stats.mode & 0o022) !== 0) {
+    refuse(keysDir, `has a group or other write bit (mode ${modeText(stats)})`, `run \`chmod go-w ${shellWord(keysDir)}\``);
+  }
+  let ancestor: string;
+  try {
+    ancestor = realpathSync(dirname(keysDir));
+  } catch (error) {
+    throw new Error(`${keysDir}: could not resolve the real path of its parent (${(error as Error).message}); nothing was moved`, { cause: error });
+  }
+  for (;;) {
+    let st: Stats;
+    try {
+      st = lstat(ancestor);
+    } catch (error) {
+      throw new Error(`${ancestor} could not be checked (${(error as Error).message}); nothing was moved`, { cause: error });
+    }
+    if (st.uid !== uid && st.uid !== 0) {
+      refuse(ancestor, "is an ancestor of the keys directory and is not owned by the current user or root", "choose a keys directory under a parent this user owns");
+    }
+    if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+      refuse(
+        ancestor,
+        `is an ancestor of the keys directory, has a group or other write bit (mode ${modeText(st)}) and has no sticky bit`,
+        `run \`chmod go-w ${shellWord(ancestor)}\` or choose a keys directory under an owner-only parent`,
+      );
+    }
+    if (ancestor === "/") break;
+    ancestor = dirname(ancestor);
+  }
+}
+
 /** Archive prunable agent keys; node-shaped files without .pub stay in place.
+ *  Its checks and moves use the resolved keys directory from
+ *  resolvePruneKeysDir: when the keys directory is reached through a symlinked
+ *  parent, eligible key files are archived beneath its resolved path.
  *  The post-move check tests the archive path's type, not object identity.
  *  The source path can change after pre-move/absence checks; the archive path
  *  can change between move and check or after the check, before the key moves. */
@@ -347,20 +446,26 @@ export function applyKeyPrune(
   chmod: (path: string, mode: number) => void = chmodSync,
   lstat: (path: string) => Stats = lstatSync,
 ): KeysPruneOutcome {
+  const canonical = resolvePruneKeysDir(keysDir);
+  if (canonical !== keysDir) {
+    throw new Error(`the keys directory resolves to ${canonical}, not ${keysDir}; nothing was moved`);
+  }
   const prunable = entries.filter((e) => {
-    const nodeShaped = isNodeKeyId(e.name.replace(/\.key$/, ""), keysDir);
+    const nodeShaped = isNodeKeyId(e.name.replace(/\.key$/, ""), canonical);
     return !nodeShaped && (e.class === "stale" || e.class === "invalid");
   });
   const moved: KeysPruneMove[] = [];
   const skipped: KeysPruneSkip[] = [];
   if (prunable.length === 0) return { moved, skipped };
 
-  const destDir = join(keysDir, PRUNED_DIR_NAME, dateStamp);
-  // Checked and created before the first attempted move, owner-only.
+  const destDir = join(canonical, PRUNED_DIR_NAME, dateStamp);
+  // The keys directory is checked once, before the first move; the archive
+  // components are checked and created before the first attempted move.
+  assertKeysDirWritable(canonical, lstat);
   let existing: Set<string> | undefined;
   const archiveNames = (): Set<string> => {
     if (!existing) {
-      ensureArchiveComponent(join(keysDir, PRUNED_DIR_NAME), chmod);
+      ensureArchiveComponent(join(canonical, PRUNED_DIR_NAME), chmod);
       ensureArchiveComponent(destDir, chmod);
       existing = new Set(readdirSync(destDir));
     }
@@ -368,7 +473,7 @@ export function applyKeyPrune(
   };
 
   for (const e of prunable) {
-    const fromOwner = join(keysDir, `${e.name}${SEED_OWNER_SUFFIX}`);
+    const fromOwner = join(canonical, `${e.name}${SEED_OWNER_SUFFIX}`);
     const ownerKind = sidecarPathKind(fromOwner);
     if (ownerKind.kind === "refused" || ownerKind.kind === "unreadable") {
       const why = ownerKind.kind === "refused"
@@ -385,7 +490,7 @@ export function applyKeyPrune(
     const names = archiveNames();
     const destName = resolveCollisionSafeName(names, e.name);
     names.add(destName);
-    const from = join(keysDir, e.name);
+    const from = join(canonical, e.name);
     const to = join(destDir, destName);
     const destOwnerName = resolveCollisionSafeName(names, `${destName}${SEED_OWNER_SUFFIX}`);
     const toOwner = join(destDir, destOwnerName);
@@ -557,8 +662,17 @@ export function register(program: Command): void {
     .option("--instance <url>", "Flair instance to check registration against (else FLAIR_TARGET/FLAIR_URL/config)")
     .option("--port <port>", "Harper HTTP port (used when --instance/FLAIR_URL/FLAIR_TARGET are not set)")
     .action(async (opts) => {
-      const keysDir: string = opts.keysDir ?? process.env.FLAIR_KEY_DIR ?? defaultKeysDir();
+      let keysDir: string = opts.keysDir ?? process.env.FLAIR_KEY_DIR ?? defaultKeysDir();
       const apply = !!opts.apply;
+      if (apply) {
+        try {
+          keysDir = resolvePruneKeysDir(keysDir);
+        } catch (err) {
+          console.error(`  ${render.icons.error} ${(err as Error).message}`);
+          console.log("");
+          process.exit(1);
+        }
+      }
       const baseUrl = resolveBaseUrl({ target: opts.instance, port: opts.port });
       const readInstanceIds = makeReadInstanceIds({
         baseUrl, port: opts.port, resolveHttpPort, resolveOpsPort,

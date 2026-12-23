@@ -21,6 +21,9 @@ class Instance extends Base {}
 class Peer extends Base {}
 
 const databasesMock = { flair: { Relationship, Instance, Peer } as Record<string, typeof Base> };
+// The principal policy reads the caller's Agent row; these callers are unregistered.
+// Not enumerable, so the registry the guard walks at load is unchanged.
+Object.defineProperty(databasesMock.flair, "Agent", { value: { get: async () => null }, enumerable: false });
 
 mock.module("harper", () => ({ server: { http: () => {}, getUser: async () => null }, databases: databasesMock, Resource: class {} }));
 

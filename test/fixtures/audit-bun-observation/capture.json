@@ -1,9 +1,9 @@
 {
-  "revision": "4cfc85c1cf2e11642b98f3cb6f278cc8b58f9f36",
-  "startedAt": "2026-12-07T18:14:51Z",
-  "finishedAt": "2026-12-07T18:14:56Z",
+  "revision": "4d6242d8ef6da9c4b48753ceb3057ebc38ed2e6a",
+  "startedAt": "2026-12-18T18:52:16Z",
+  "finishedAt": "2026-12-18T18:52:25Z",
   "bun": "1.4.5",
-  "platform": "darwin-arm64",
+  "platform": "linux-x64",
   "environment": "a git archive of the revision; HOME, TMPDIR and BUN_INSTALL_CACHE_DIR inside the capture directory; PATH=/usr/bin:/bin",
   "commands": [
     "bun install --frozen-lockfile --ignore-scripts",
@@ -17,10 +17,10 @@
     "stderr": ""
   },
   "sha256": {
-    "bun.lock": "fc28269bbd0813a62c7abe8b019340296c8a379268cc357a31ca88e3ef5088fb",
-    "bun-audit-stdout.json": "70ae9d47ca408dbcd00d0edcde5af5c54c2c3bce7aa05b810d3ee724be185f8a",
+    "bun.lock": "4d13d0f5d1cdb2e03ec962899aacf944d74ba42e8d12489e15564f5f90207895",
+    "bun-audit-stdout.json": "227c39f195fe462d0d6c5a7727c788e25c31440fc656d0695fe7af3349dc153d",
     "manifests": {
-      "package.json": "b4e0753b80b55f611d81d8153795b6dbb343f755b8661cf0f852634ec8ee566f",
+      "package.json": "fbd7d358195f4b7c15cd16968737744b431430dced97dfce958d843d03cf058c",
       "packages/adk-flair-js/package.json": "0d961314de864b34a0da40c5ec32482793060f5349df1ee21ed6e441aa8abdd3",
       "packages/cursor-flair/package.json": "c4b281375958864e61fce64483abf1ec1bd168ab69c3cbd18a067793102a85cc",
       "packages/cursor-wake-runner/package.json": "afd4d257455c5cf6cf6b847c5141b8d7c712d1e81de6da99e906c8e6fab035ad",
@@ -35,18 +35,6 @@
     }
   },
   "advisories": [
-    {
-      "ghsa": "GHSA-8pvw-jcv7-9cmj",
-      "package": "@fastify/static",
-      "severity": "moderate",
-      "range": "<=10.1.1"
-    },
-    {
-      "ghsa": "GHSA-83w8-p2f5-377r",
-      "package": "@fastify/static",
-      "severity": "high",
-      "range": "<=10.1.0"
-    },
     {
       "ghsa": "GHSA-3g3m-2fjr-6pw4",
       "package": "glob",
@@ -76,24 +64,6 @@
       "package": "minimatch",
       "severity": "moderate",
       "range": ">=7.4.0 <=11.0.7"
-    },
-    {
-      "ghsa": "GHSA-hqr4-qq8f-hg3x",
-      "package": "stream-json",
-      "severity": "moderate",
-      "range": "<=3.5.0"
-    },
-    {
-      "ghsa": "GHSA-mjw6-4jj6-33hc",
-      "package": "stream-json",
-      "severity": "moderate",
-      "range": "<3.6.0"
-    },
-    {
-      "ghsa": "GHSA-528h-pc64-c93x",
-      "package": "stream-json",
-      "severity": "moderate",
-      "range": "<=3.4.0"
     },
     {
       "ghsa": "GHSA-25mm-r35j-6hgm",
@@ -234,16 +204,34 @@
       "range": "<8.0.0"
     },
     {
-      "ghsa": "GHSA-rv73-9c8w-jp4c",
-      "package": "validate.js",
-      "severity": "moderate",
-      "range": "<=0.13.1"
-    },
-    {
       "ghsa": "GHSA-mrhx-c7xc-m3w5",
       "package": "zod",
       "severity": "high",
       "range": "<4.6.6"
+    },
+    {
+      "ghsa": "GHSA-hqr4-qq8f-hg3x",
+      "package": "stream-json",
+      "severity": "moderate",
+      "range": "<=3.5.0"
+    },
+    {
+      "ghsa": "GHSA-mjw6-4jj6-33hc",
+      "package": "stream-json",
+      "severity": "moderate",
+      "range": "<3.6.0"
+    },
+    {
+      "ghsa": "GHSA-528h-pc64-c93x",
+      "package": "stream-json",
+      "severity": "moderate",
+      "range": "<=3.4.0"
+    },
+    {
+      "ghsa": "GHSA-rv73-9c8w-jp4c",
+      "package": "validate.js",
+      "severity": "moderate",
+      "range": "<=0.13.1"
     }
   ]
 }

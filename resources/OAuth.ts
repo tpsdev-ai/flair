@@ -945,3 +945,7 @@ export class OAuthRevoke extends Resource {
     return {};
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(OAuthAuthorize, OAuthMetadata, OAuthRegister, OAuthRevoke, OAuthToken);

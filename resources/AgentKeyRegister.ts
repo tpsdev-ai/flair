@@ -35,6 +35,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveAgentAuth } from "./agent-auth.js";
 import { withKeyLock } from "./key-lock.js";
+import { agentLockKey } from "./agent-write-lock.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { CommittedRowChanged, confirmCommittedRow, verifyCommittedFields } from "./write-back.js";
 import { txnPausePoint } from "./txn-pause-point.js";
@@ -44,6 +45,8 @@ import { AGENT_ID_STRING_REMEDY, isValidAgentId, invalidAgentIdMessage, isUnsafe
 import { localInstanceId } from "./instance-identity.js";
 import { maybeFaultOrgEventRow } from "./org-event-write-fault.js";
 import { validateServerRow } from "./server-row-validation.js";
+import { storedAgentKindRefusal } from "../src/lib/principal-kind.js";
+import { PRINCIPAL_POLICY_INVALID_MESSAGE, SURFACE_PRINCIPAL_DORMANT_MESSAGE } from "./principal-policy.js";
 import {
   AGENT_KEY_REGISTERED_EVENT,
   AGENT_KEY_NOT_PENDING,
@@ -58,8 +61,6 @@ import {
   keyFingerprint,
 } from "../src/lib/agent-key-register.js";
 
-/** The lock namespace for one agent's registration. */
-const LOCK_NAMESPACE = "flair-agent-key-register";
 /** Attempts and spacing of the per-agent lock, mirroring the pairing claim. */
 const LOCK_ATTEMPTS = 40;
 const LOCK_WAIT_MS = 25;
@@ -143,7 +144,7 @@ export class AgentKeyRegister extends Resource {
     try {
       outcome = await withKeyLock(
         table.primaryStore,
-        [LOCK_NAMESPACE, agentId],
+        agentLockKey(agentId),
         () =>
           withOwnedTransaction(ctx, async (c: unknown) => {
             // Fresh read inside the owned transaction.
@@ -152,6 +153,11 @@ export class AgentKeyRegister extends Resource {
             if (isForeignAgentHome(stored, selfInstanceId) || isSyncOriginatedAgentRow(stored)) return { kind: "not-local" as const };
             if (isPrincipalDeactivated(stored)) return { kind: "inactive" as const };
             if (stored.publicKey !== PENDING_PUBLIC_KEY) return { kind: "not-pending" as const };
+            // flair#3452 — a fresh stored row whose kind may not act is refused
+            // before anything is staged; the confirmation below still compares
+            // the committed row against its original contents.
+            const kindRefusal = storedAgentKindRefusal((stored as { kind?: unknown }).kind);
+            if (kindRefusal !== null) return { kind: "principal-refused" as const, code: kindRefusal };
             const basis = { ...stored };
 
             // Test-only: inert unless the fault-injection env opt-in is set and
@@ -241,6 +247,9 @@ export class AgentKeyRegister extends Resource {
     if (value.kind === "not-pending") {
       return jsonRefusal(409, AGENT_KEY_NOT_PENDING, "the stored public key is not exactly pending; use the key-rotation path to replace an existing key");
     }
+    if (value.kind === "principal-refused") {
+      return jsonRefusal(403, value.code, value.code === "surface_principal_dormant" ? SURFACE_PRINCIPAL_DORMANT_MESSAGE : PRINCIPAL_POLICY_INVALID_MESSAGE);
+    }
 
     // value.kind === "registered": read the committed key back and report the
     // result ONLY when it is equal to the key that was registered.
@@ -281,3 +290,7 @@ export class AgentKeyRegister extends Resource {
     );
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(AgentKeyRegister);

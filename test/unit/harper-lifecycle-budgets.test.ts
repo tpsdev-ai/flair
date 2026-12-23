@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import ts from "typescript";
 import {
+  HARPER_START_BUDGET_MS,
   HARPER_STARTUP_BUDGET_MS,
   HarperStopTimeoutError,
   RAISED_READINESS_CAP_MS,
@@ -387,5 +388,17 @@ describe("flair#2568: Harper lifecycle hooks", () => {
 
   test("no hook budgeted with HARPER_STOP_BUDGET_MS calls stopHarper/stopHarpers at more than one site or in a loop", () => {
     expect(stopBudgetHooksWithSequentialStops()).toEqual([]);
+  });
+
+  test("the preserveHistory integration test budgets its Harper-starting beforeAll with HARPER_START_BUDGET_MS", () => {
+    const hooks = hookCalls().filter((h) =>
+      h.where.startsWith("test/integration/preserve-history-authority-fields-3397.test.ts:"),
+    );
+    const starts = hooks.filter((h) => h.where.endsWith(" beforeAll") && callsTo(h.callback, new Set(["startHarper"])).length > 0);
+    expect(starts.map((h) => h.where)).toHaveLength(1);
+    const timeout = starts[0].timeout;
+    expect(timeout !== undefined && ts.isIdentifier(timeout) ? timeout.text : "<no identifier timeout>").toBe(
+      "HARPER_START_BUDGET_MS",
+    );
   });
 });

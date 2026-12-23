@@ -116,7 +116,7 @@ const CLASSIFICATIONS: Array<{ file: string; via: WriterVia; needle: string; kin
   // both the token spread and the hash call.
   { file: "resources/Memory.ts", via: "direct-update", needle: "update(id, reembedUpdate, owned)", kind: "echo" },
   { file: "resources/Memory.ts", via: "direct-put", needle: "flair.Memory.put(content, c)", kind: "trusted-stamp" },
-  { file: "resources/Memory.ts", via: "direct-put", needle: "flair.Memory.put(reindexRow, c)", kind: "admin-restate" },
+  { file: "resources/Memory.ts", via: "direct-put", needle: "flair.Memory.put(rebuilt.row, c)", kind: "admin-restate" },
   { file: "resources/Memory.ts", via: "patchRecord", needle: "reflectPatch", kind: "single-field" },
   { file: "resources/MemoryMaintenance.ts", via: "direct-update", needle: "archivePatch, c", kind: "echo" },
   { file: "resources/usage-recording.ts", via: "write-back", needle: 'label: "usage-recording"', kind: "trusted-stamp" },

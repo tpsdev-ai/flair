@@ -128,7 +128,7 @@ export interface ResolvedAgent {
  * so `resolveAgentAuth` takes the `tpsAgent` annotation branch — a verified
  * agent, never anonymous, never a header re-verify.
  */
-function delegationContext(agent: ResolvedAgent): any {
+function delegationContext(agent: ResolvedAgent, tracePath?: "mcp" | "skill"): any {
   // Shape single-sourced from resources/in-process.ts — the same context an
   // embedding Harper app builds to act as one of its agents — plus the
   // `x-tps-agent` header shim the delegated handlers' own header-reading paths
@@ -140,6 +140,7 @@ function delegationContext(agent: ResolvedAgent): any {
   // a token that resolved to no principal must fail the tool call, never fall
   // through to flair's unfiltered `internal` verdict.
   const ctx = agent.isAdmin ? adminContext(agent.agentId) : agentContext(agent.agentId);
+  if (tracePath) ctx.request.tpsTracePath = tracePath;
   ctx.request.headers = {
     get: (k: string) => (k.toLowerCase() === "x-tps-agent" ? agent.agentId : undefined),
   };
@@ -275,7 +276,7 @@ function redactedWriteEcho(response: any): any {
 
 async function memorySearch(agent: ResolvedAgent, args: any) {
   const Cls = await handler("SemanticSearch");
-  const h = new Cls(undefined, delegationContext(agent));
+  const h = new Cls(undefined, delegationContext(agent, "mcp"));
   const body: Record<string, unknown> = { q: args?.query, limit: args?.limit ?? 5 };
   // flair#744 slice 1 — opt-in inline trust block per result. Forwarded ONLY
   // when requested so a plain search delegates a byte-identical body.
@@ -465,7 +466,7 @@ function projectSkillCard(r: any): Record<string, unknown> {
  */
 async function skillSearch(agent: ResolvedAgent, args: any) {
   const Cls = await handler("SemanticSearch");
-  const h = new Cls(undefined, delegationContext(agent));
+  const h = new Cls(undefined, delegationContext(agent, "skill"));
   const res = await unwrap(await h.post({
     q: args?.task,
     tag: SKILL_TAG,

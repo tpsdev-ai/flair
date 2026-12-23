@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { startHarper, stopHarper, HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { nodeBin } from "../helpers/node-runtime";
 import { grantMcpClient } from "../../src/cli.ts";
+import { isDeleteCall } from "../helpers/mcp-rollback-deletes.ts";
 
 const ISSUER = "https://agent-a.example.test";
 const CLIENT = "client-a";
@@ -201,11 +202,11 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     writeFileSync(occupied, "occupied");
     const failingManifest = join(occupied, "mcp-clients.json");
 
-    const seen: Array<{ operation: string; status: number }> = [];
+    const seen: Array<{ operation: string; status: number; sql?: string }> = [];
     const recordingFetch = (async (url: any, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
       const res = await fetch(url, init);
-      seen.push({ operation: body.operation, status: res.status });
+      seen.push({ operation: body.operation, status: res.status, sql: body.sql });
       return res;
     }) as typeof fetch;
 
@@ -228,8 +229,8 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     }
 
     expect(thrown).toBeDefined();
-    expect(seen.find((s) => s.operation === "insert")).toEqual({ operation: "insert", status: 200 });
-    expect(seen.find((s) => s.operation === "delete")).toEqual({ operation: "delete", status: 200 });
+    expect(seen.find((s) => s.operation === "insert")).toMatchObject({ operation: "insert", status: 200 });
+    expect(seen.find((s) => s.operation === "sql" && /^\s*DELETE\s/i.test(String(s.sql ?? "")))?.status).toBe(200);
     expect(thrown!.message).toContain("was deleted");
     expect(thrown!.message).toContain("its key files were removed");
     expect(existsSync(join(keysDir, `${client}.key`))).toBe(false);
@@ -302,7 +303,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
         return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
       }
       if (body.operation === "insert") return new Response("insert failed", { status: 500 });
-      if (body.operation === "delete") {
+      if (isDeleteCall(body)) {
         deletes.push(body);
         return fetch(url, init);
       }
@@ -365,7 +366,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
         // insert, which Harper answers 2xx with the id skipped (row exists).
         return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
       }
-      if (body.operation === "delete") deletes.push(body);
+      if (isDeleteCall(body)) deletes.push(body);
       const res = await fetch(url, init);
       if (body.operation === "insert") insertBody = await res.clone().json().catch(() => null);
       return res;
@@ -396,6 +397,74 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
     expect(existsSync(join(keysDir, `${client}.pub`))).toBe(true);
     expect(await readAgent(client)).toEqual(before);
+  }, 60_000);
+
+  test("(o) a row whose stored public key differs when Harper selects it survives with its key and the keys are kept", async () => {
+    const client = "client-key-swap";
+    const occupied = join(rootDir, "manifest-parent-swap");
+    writeFileSync(occupied, "occupied");
+    const failingManifest = join(occupied, "mcp-clients.json");
+    const NEW_KEY = "replacement-public-key";
+    // Recorded after the request completes: the forwarded delete's actual HTTP
+    // status and a parsed clone of its body.
+    const deletes: Array<{ sql: string; status: number; body: unknown }> = [];
+    const swapThenForward = (async (url: any, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (body.operation === "sql" && isDeleteCall(body)) {
+        // The row's public key changes before this delete reaches the server.
+        const updated = await ops({
+          operation: "sql",
+          sql: `UPDATE flair.Agent SET publicKey = '${NEW_KEY}' WHERE id = '${client}'`,
+        });
+        expect(updated).not.toBeNull();
+      }
+      const res = await fetch(url, init);
+      if (isDeleteCall(body)) {
+        // A parse failure stays a failure: this observer substitutes nothing.
+        const parsed: unknown = await res.clone().json();
+        deletes.push({ sql: String(body.sql ?? ""), status: res.status, body: parsed });
+      }
+      return res;
+    }) as typeof fetch;
+
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient(
+        {
+          name: client,
+          keysDir,
+          manifestPath: failingManifest,
+          issuer: ISSUER,
+          opsPortOrUrl: harper.opsURL,
+          adminUser: harper.admin.username,
+          adminPass: harper.admin.password,
+        },
+        { fetchImpl: swapThenForward },
+      );
+    } catch (error) {
+      thrown = error as Error;
+    }
+
+    expect(thrown).toBeDefined();
+    const rows = await readAgent(client);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].publicKey).toBe(NEW_KEY);
+    expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
+    expect(existsSync(join(keysDir, `${client}.pub`))).toBe(true);
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].status).toBe(200);
+    const deleteBody = deletes[0].body as Record<string, unknown> | null;
+    expect(deleteBody).not.toBeNull();
+    expect(Array.isArray(deleteBody!.deleted_hashes)).toBe(true);
+    expect(deleteBody!.deleted_hashes).toEqual([]);
+    expect(Array.isArray(deleteBody!.skipped_hashes)).toBe(true);
+    expect(deleteBody!.skipped_hashes).toEqual([]);
+    expect(Object.keys(deleteBody!)).not.toContain("error");
+    const insertedKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
+    expect(deletes[0].sql).toContain(`id = '${client}'`);
+    expect(deletes[0].sql).toContain(`publicKey = '${insertedKey}'`);
+    expect(thrown!.message).toContain("deletion was not acknowledged");
+    expect(thrown!.message).toContain("reconciliation is needed");
   }, 60_000);
 
   test("(m) the `FLAIR_URL`-bound `flair agent show --json` command reads the grant's instance, not the default one", async () => {

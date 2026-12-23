@@ -46,15 +46,18 @@ describe("ordinary DELETE pointer compensation commit guard", () => {
     const txn = new DatabaseTransaction();
     txn.timestamp = 1;
     txn.retries = 0;
+    // With its timestamp preselected, the 5.3.6 fixture could reuse `txn` as the
+    // handle. This fixture supplies the native clock accessors needed by 5.4.6.
+    const nativeTxn = { getTimestamp: () => txn.timestamp, setTimestamp: (value: number) => { txn.timestamp = value; } };
     const save = DatabaseTransaction.prototype.save as any;
     const reads = spyOn(guard.store, "getEntry");
     try {
-      save.call(txn, guard, txn, false);
+      save.call(txn, guard, nativeTxn, false);
       expect(reads).not.toHaveBeenCalled();
       const replacement = { ...pointer, memoryInstanceToken: "replacement-token" };
       harnessState.pointerStore.set(pointer.memoryId, replacement);
       txn.retries = 1;
-      expect(() => save.call(txn, guard, txn, true)).toThrow(PointerAlreadyStoredError);
+      expect(() => save.call(txn, guard, nativeTxn, true)).toThrow(PointerAlreadyStoredError);
       expect(harnessState.pointerStore.get(pointer.memoryId)).toEqual(replacement);
     } finally {
       reads.mockRestore();

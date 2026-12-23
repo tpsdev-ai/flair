@@ -32,6 +32,14 @@ function operations() {
       ids.forEach((id: string) => committed.add(id));
       return Response.json({ inserted_hashes: ids, skipped_hashes: [] });
     }
+    if (body.operation === "sql" && /^\s*DELETE\s/i.test(String(body.sql ?? ""))) {
+      const id = /id = '([^']*)'/i.exec(String(body.sql))?.[1];
+      if (id && committed.delete(id)) {
+        deleted.push(id);
+        return Response.json({ deleted_hashes: [id], skipped_hashes: [] });
+      }
+      return Response.json({ deleted_hashes: [], skipped_hashes: id ? [id] : [] });
+    }
     if (body.operation === "delete") {
       body.ids.forEach((id: string) => { committed.delete(id); deleted.push(id); });
       return Response.json({ deleted_hashes: body.ids, skipped_hashes: [] });

@@ -44,9 +44,11 @@ import {
   disableMcp,
   mcpStatus,
   checkLocalOriginRefusal,
+  issuerOriginRefusal,
   fabricLoopbackRefusal,
   targetOriginRefusal,
   selfVerifyMcpMetadata,
+  showIssuerOrigin,
   cimdAllowedHostsFromFlag,
   claudeAiExcludedNote,
   type EnableMcpResult,
@@ -55,6 +57,7 @@ import {
 } from "../lib/mcp-enable.js";
 import { resolveHome } from "../lib/home.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
+import { isAgentKindInput } from "../lib/principal-kind.js";
 import { AgentKeyPathRefusal } from "../lib/key-dir.js";
 import { agentHomeEndpoint, resolveTargetInstanceId } from "../lib/agent-home.js";
 import { createAgentKeyFile, ensureAgentKeysDir, type KeyFileIdentity } from "../lib/agent-key-file.js";
@@ -321,6 +324,8 @@ export interface McpGrantDeps extends McpManifestFileDeps {
   unlinkKeyFile?: (path: string) => void;
   /** Injectable lstat for the pre-removal identity check (tests only). */
   lstatKeyFile?: (path: string) => Stats;
+  /** Injectable public-key encoder (tests only). */
+  b64url?: (bytes: Uint8Array) => string;
 }
 
 export interface McpGrantResult {
@@ -413,6 +418,30 @@ function preflightMcpGrantKeyPaths(name: string, keysDir: string): { privPath: s
 }
 
 /**
+ * The rollback delete after an acknowledged insert. The statement names this
+ * grant's agent id AND public key, and its predicate selects a row carrying
+ * both when Harper evaluates it. Harper checks that condition when it selects
+ * the row and then removes the row by primary key; a change to the row between
+ * that selection and its removal is not covered.
+ */
+export function grantRollbackDeleteSql(name: string, publicKey: string): string {
+  // Refuse, never escape: both values are interpolated, so each is checked
+  // immediately before use. An accepted agent id contains no character that
+  // can end the quoted SQL literals; the public key must be nonempty and hold
+  // only unpadded base64url characters, so that check is sufficient.
+  if (!isValidAgentId(name)) {
+    throw new Error(`Refusing to build the rollback delete: invalid agent id '${String(name)}'.`);
+  }
+  if (publicKey === "") {
+    throw new Error(`Refusing to build the rollback delete for Agent '${name}': the public key is empty.`);
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(publicKey)) {
+    throw new Error(`Refusing to build the rollback delete for Agent '${name}': the public key has a character outside the unpadded base64url alphabet.`);
+  }
+  return `DELETE FROM flair.Agent WHERE id = '${name}' AND publicKey = '${publicKey}'`;
+}
+
+/**
  * Core, testable `flair mcp grant` orchestration — no process.exit, no
  * console output, so it's directly unit-testable with a mocked fetch and a
  * temp dir (same split as classifyKeysDir/applyKeyPrune above). Throws
@@ -498,7 +527,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   ensureAgentKeysDir(keysDir);
   const kp = generateKeyPair();
   const seed = kp.secretKey.slice(0, 32);
-  const pubKeyB64url = b64url(kp.publicKey);
+  const pubKeyB64url = (deps.b64url ?? b64url)(kp.publicKey);
 
   const createdKeyFiles: Array<{ path: string; dev: number; ino: number }> = [];
   const trackKeyFile = (path: string, identity: KeyFileIdentity) => {
@@ -618,12 +647,25 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       target: grantAdviceTarget(params),
     });
     if (insertState === "acknowledged") {
+      // Built and checked before the request: a refusal is reported through the
+      // kept-keys branch instead of being sent as a delete.
+      let rollbackSql: string;
+      try {
+        rollbackSql = grantRollbackDeleteSql(name, pubKeyB64url);
+      } catch (buildError) {
+        const reason = buildError instanceof Error ? buildError.message : String(buildError);
+        throw new Error(
+          `${message}; the rollback delete was refused (${reason}), so no delete was sent and the key files were kept: ` +
+            `${privPath}, ${pubPath}. ${advice}.`,
+          { cause: error },
+        );
+      }
       let deleted = false;
       try {
         const delRes = await fetchImpl(opsUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: authHeader },
-          body: JSON.stringify({ operation: "delete", database: "flair", table: "Agent", ids: [name] }),
+          body: JSON.stringify({ operation: "sql", sql: rollbackSql }),
         });
         if (delRes.ok) {
           const delBody = await delRes.json().catch(() => null);
@@ -635,7 +677,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       if (!deleted) {
         throw new Error(
           `${message}; Agent '${name}' may exist on the server and its deletion was not acknowledged, ` +
-          `so the key files were kept. ${advice}.`,
+          `so the key files were kept and reconciliation is needed. ${advice}.`,
           { cause: error },
         );
       }
@@ -846,6 +888,31 @@ export function register(program: Command): void {
     .option("--json", "Print machine-readable JSON instead of a human summary")
     .action(async (opts) => {
       const agentId: string = opts.agentId;
+      const envIssuer: string | undefined = defaultMcpIssuer();
+      const issuerOrigin: string | undefined = opts.issuer ?? envIssuer;
+      if (issuerOrigin !== undefined) {
+        const refusal = issuerOriginRefusal(issuerOrigin);
+        if (refusal) {
+          console.error(`Error: ${refusal}`);
+          process.exit(1);
+        }
+      }
+      // The --client-id, --token-endpoint and --resource defaults are derived
+      // from the environment issuer, so a non-origin environment value is
+      // refused even when --issuer is given, unless all three options are
+      // present. An empty value counts as present, as in the `??` defaults
+      // below. When --issuer is absent, the environment issuer remains the
+      // primary issuer checked above.
+      if (
+        envIssuer !== undefined &&
+        (opts.clientId === undefined || opts.tokenEndpoint === undefined || opts.resource === undefined)
+      ) {
+        const refusal = issuerOriginRefusal(envIssuer);
+        if (refusal) {
+          console.error(`Error: ${refusal}`);
+          process.exit(1);
+        }
+      }
       let keyPath: string | null;
       try {
         keyPath = resolveAgentKeyPath(agentId, opts.keysDir);
@@ -892,7 +959,6 @@ export function register(program: Command): void {
         console.error(`Error: ${err?.message ?? err}`);
         process.exit(1);
       }
-      const issuerOrigin: string | undefined = opts.issuer ?? defaultMcpIssuer();
       let audience: ClientAssertionAudience;
       try {
         audience = await resolveClientAssertionAudience({
@@ -987,6 +1053,12 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      const grantIssuerRefusal = issuerOriginRefusal(issuer);
+      if (grantIssuerRefusal) {
+        console.error(`Error: ${grantIssuerRefusal}`);
+        process.exit(1);
+      }
+
       const keysDir: string = opts.keysDir ?? defaultKeysDir();
       try {
         preflightMcpGrantKeyPaths(name, keysDir);
@@ -1001,7 +1073,7 @@ export function register(program: Command): void {
       // instance legitimately can't satisfy).
       const gate = await selfVerifyMcpMetadata(issuer);
       if (!gate.ok) {
-        console.error(`Error: the /mcp OAuth surface isn't answering at ${issuer} (${gate.detail}). Run \`flair mcp enable\` first.`);
+        console.error(`Error: the /mcp OAuth surface isn't answering at ${showIssuerOrigin(issuer)} (${gate.detail}). Run \`flair mcp enable\` first.`);
         process.exit(1);
       }
 
@@ -1101,10 +1173,16 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      const revokeIssuerRefusal = issuerOriginRefusal(issuer);
+      if (revokeIssuerRefusal) {
+        console.error(`Error: ${revokeIssuerRefusal}`);
+        process.exit(1);
+      }
+
       // Workflow gate — see the matching comment on `grant` above.
       const gate = await selfVerifyMcpMetadata(issuer);
       if (!gate.ok) {
-        console.error(`Error: the /mcp OAuth surface isn't answering at ${issuer} (${gate.detail}). Run \`flair mcp enable\` first.`);
+        console.error(`Error: the /mcp OAuth surface isn't answering at ${showIssuerOrigin(issuer)} (${gate.detail}). Run \`flair mcp enable\` first.`);
         process.exit(1);
       }
 
@@ -1211,6 +1289,20 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
+      const issuerRefusal = issuerOriginRefusal(opts.issuer ?? instance);
+      if (issuerRefusal) {
+        const refused: EnableMcpResult = {
+          ok: false,
+          dryRun: Boolean(opts.dryRun),
+          refused: { message: issuerRefusal },
+          steps: [{ step: "issuer-origin-check", ok: false, detail: issuerRefusal }],
+          failedStep: "issuer-origin-check",
+        };
+        if (opts.json) console.log(render.asJSON(refused));
+        else printEnableSteps(refused);
+        process.exit(1);
+      }
+
       const localCheck = checkLocalOriginRefusal(opts.issuer ?? instance);
       if (localCheck.refused) {
         console.error(`${render.icons.error} ${localCheck.message}`);
@@ -1266,7 +1358,11 @@ export function register(program: Command): void {
       let idpClientId: string | undefined = opts.idpClientId;
       let idpClientSecret: string | undefined = opts.idpClientSecret;
       let idpSubject: string | undefined = opts.idpSubject;
-      if (!dryRun && process.stdin.isTTY) {
+      // flair#3452: an unsupported --principal-kind skips the IdP prompts; the
+      // run then reaches enableMcp's own kind check (flair#2084) unless an
+      // option check refuses it first, as on main. --refresh-flag runs return
+      // above, as on main.
+      if (!dryRun && process.stdin.isTTY && isAgentKindInput(opts.principalKind)) {
         if (!idpClientId) idpClientId = await promptText(`${opts.idpProvider} OAuth app client id: `);
         if (!idpClientSecret) idpClientSecret = await promptText(`${opts.idpProvider} OAuth app client secret: `);
         if (!idpSubject) idpSubject = await promptText(`Your expected ${opts.idpProvider} login/sub: `);

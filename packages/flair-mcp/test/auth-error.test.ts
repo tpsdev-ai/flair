@@ -61,3 +61,83 @@ describe("classifyError 401 names key lookup (flair#1271)", () => {
     expect(text).toContain("signed with /home/agent/.flair/keys/grok-cos.key");
   });
 });
+
+/**
+ * flair#3397 — a 403 from the server's authority guard is a refused field,
+ * not a key, signature or registration problem.
+ */
+describe("classifyError reports an authority-guard refusal as a refused field (flair#3397)", () => {
+  const signed = {
+    agentId: "agent-a",
+    home: "/home/agent-a",
+    candidates: [{ path: "/home/agent-a/.flair/keys/agent-a.key", exists: true }],
+    resolvedPath: "/home/agent-a/.flair/keys/agent-a.key",
+    signed: true,
+    authMethod: "ed25519" as const,
+  };
+
+  const basic = {
+    agentId: "agent-a",
+    home: "",
+    candidates: [] as { path: string; exists: boolean }[],
+    resolvedPath: null,
+    signed: false,
+    authMethod: "basic" as const,
+  };
+  /** Every refusal body the server's authority guard emits (Memory, then MemoryCandidate). */
+  const refusals: [string, string][] = [
+    ["promotionStatus", '{"error":"forbidden: promotionStatus is set by the promotion workflow"}'],
+    ["promotedAt", '{"error":"forbidden: promotedAt is set by the promotion workflow"}'],
+    ["promotedBy", '{"error":"forbidden: promotedBy is set by the promotion workflow"}'],
+    ["promotionContentHash", '{"error":"forbidden: promotionContentHash is set by the promotion workflow"}'],
+    ["writeBackWriteId", '{"error":"forbidden: writeBackWriteId is set by write-back"}'],
+    ["promotedRowId", '{"error":"forbidden: promotedRowId is set by the promotion workflow"}'],
+    ["promotedRowInstanceToken", '{"error":"forbidden: promotedRowInstanceToken is set by the promotion workflow"}'],
+  ];
+
+  test("each guard refusal at 403, signed, Basic or with no lookup, is reported as exactly the refused field", () => {
+    for (const [field, body] of refusals) {
+      for (const lookup of [signed, basic, undefined]) {
+        const text = classifyError(new FlairError("PUT", "/Memory/mem-2", 403, body, lookup), "http://127.0.0.1:1");
+        expect(text, `${field} (${lookup?.authMethod ?? "no lookup"})`).toBe(
+          `field_refused: ${body}\nThe server refused a write involving the server-managed field '${field}'.`,
+        );
+      }
+    }
+  });
+
+  test("the same bodies at 401 keep their auth_error text", () => {
+    for (const [field, body] of refusals) {
+      for (const lookup of [signed, basic]) {
+        const text = classifyError(new FlairError("PUT", "/Memory/mem-2", 401, body, lookup), "http://127.0.0.1:1");
+        expect(text, `${field} (${lookup.authMethod})`).toBe(`auth_error: ${body}\n${formatKeyLookup(lookup)}`);
+      }
+    }
+  });
+
+  test("a 403 body the guard does not emit keeps its auth_error text", () => {
+    for (const body of [
+      '{"error":"forbidden: visibility is set by the promotion workflow"}',
+      '{"error":"forbidden: promotedAt is set by write-back"}',
+      '{"message":"forbidden: promotionStatus is set by the promotion workflow"}',
+      "forbidden: promotionStatus is set by the promotion workflow",
+    ]) {
+      for (const lookup of [signed, basic]) {
+        const text = classifyError(new FlairError("PUT", "/Memory/mem-2", 403, body, lookup), "http://127.0.0.1:1");
+        expect(text, `${body} (${lookup.authMethod})`).toBe(`auth_error: ${body}\n${formatKeyLookup(lookup)}`);
+      }
+    }
+  });
+
+  test("a signed 403 with a different body keeps its signature-failure message", () => {
+    const text = classifyError(new FlairError("PUT", "/Memory/mem-2", 403, '{"error":"forbidden"}', signed), "http://127.0.0.1:1");
+    expect(text).toBe(
+      'auth_error: {"error":"forbidden"}\n' +
+      "agent 'agent-a' signed with /home/agent-a/.flair/keys/agent-a.key.\n" +
+      "os.homedir() at lookup: /home/agent-a\n" +
+      "Looked for a key at:\n" +
+      "  /home/agent-a/.flair/keys/agent-a.key (found)\n" +
+      "The server rejected the signature. Confirm the agent is registered (`flair agent add <id>`) and this key matches the Agent record. A daemon restart can also produce this — check `flair status`.",
+    );
+  });
+});

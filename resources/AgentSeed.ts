@@ -44,6 +44,8 @@ import { SKILL_ASSIGNMENT_KEY } from "./skill-provenance.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnFault, txnPausePoint } from "./txn-pause-point.js";
 import { committedShowsFields, withoutHarperManagedFields } from "./write-back.js";
+import { classifyPrincipalRecord, principalPolicyResponse, refusePrincipal } from "./principal-policy.js";
+import { INVALID_AGENT_KIND, invalidAgentKindMessage, isAgentKindInput } from "../src/lib/principal-kind.js";
 
 const DEFAULT_SOUL_KEYS = (agentId: string, displayName: string, role: string, now: string) => ({
   name: displayName,
@@ -114,20 +116,26 @@ export class AgentSeed extends Resource {
     const name = displayName || agentId;
 
     // Validate the entire caller-controlled template before creating any rows.
+    // flair#2084 — it runs inside the transaction below, after the stored
+    // target's decision and the kind input, so neither its refusal nor its
+    // Memory and MemoryCandidate reads precede them.
     const defaults = DEFAULT_SOUL_KEYS(agentId, name, role, now);
     const merged = { ...defaults, ...(soulTemplate || {}) };
-    // flair#2141 S1: a seeded Soul entry carries a value only, so a
-    // skill-assignment (and its optOut metadata) is written through Soul.
-    if (Object.hasOwn(merged, SKILL_ASSIGNMENT_KEY)) {
-      return new Response(JSON.stringify({
-        error: "skill_assignment_not_seedable",
-        message: "soulTemplate cannot carry a skill-assignment; write it through Soul",
-      }), { status: 400, headers: { "content-type": "application/json" } });
-    }
-    for (const value of Object.values(merged)) {
-      const refusal = await refuseSoulWriteContent({ agentId, value: String(value) });
-      if (refusal) return refusal;
-    }
+    const templateRefusal = async (): Promise<Response | null> => {
+      // flair#2141 S1: a seeded Soul entry carries a value only, so a
+      // skill-assignment (and its optOut metadata) is written through Soul.
+      if (Object.hasOwn(merged, SKILL_ASSIGNMENT_KEY)) {
+        return new Response(JSON.stringify({
+          error: "skill_assignment_not_seedable",
+          message: "soulTemplate cannot carry a skill-assignment; write it through Soul",
+        }), { status: 400, headers: { "content-type": "application/json" } });
+      }
+      for (const value of Object.values(merged)) {
+        const refusal = await refuseSoulWriteContent({ agentId, value: String(value) });
+        if (refusal) return refusal;
+      }
+      return null;
+    };
 
     // The seed's writes run in a transaction this call owns, so it can read the
     // committed store after that transaction commits (flair#2645, AgentSeed).
@@ -155,6 +163,23 @@ export class AgentSeed extends Resource {
           message: "the existing agent record could not be read, so the seed was refused",
         }), { status: 500, headers: { "content-type": "application/json" } });
       }
+      // flair#2084 — for an authorized request with a valid Agent ID that
+      // reaches this point, an existing principal whose kind may not act is
+      // not reused: refused (403) before the supplied kind is checked (400),
+      // and both before any Agent, Soul or Memory write. The seed does not
+      // store a supplied kind.
+      const existingClass = existingAgent ? classifyPrincipalRecord(existingAgent) : null;
+      if (existingClass && !existingClass.allowed) {
+        return principalPolicyResponse(refusePrincipal(agentId, "agent-seed", existingClass.reason));
+      }
+      if (!isAgentKindInput(data?.kind)) {
+        return new Response(
+          JSON.stringify({ error: INVALID_AGENT_KIND, message: invalidAgentKindMessage(data.kind) }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      const templateDenial = await templateRefusal();
+      if (templateDenial) return templateDenial;
       let agent = existingAgent;
       if (!existingAgent) {
         // flair#941 — this writes the RAW table, so resources/Agent.ts's post()
@@ -342,3 +367,7 @@ export class AgentSeed extends Resource {
     };
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(AgentSeed);

@@ -203,4 +203,50 @@ describe("flair#3310 — dropped-removal evidence never changes the DELETE outco
       }
     });
   }
+
+  it("answers 409, compensates, and releases the delete lock when getEntry times out", async () => {
+    const lock = memoryLockDouble();
+    let getEntryCalls = 0;
+    let sawHeldLock = false;
+    let rejectLate: ((err: Error) => void) | undefined;
+    (databasesMock.flair.Memory as any).primaryStore = {
+      ...lock,
+      getEntry: (_id: string, opts?: { uncachedRead?: boolean; async?: boolean }) => {
+        getEntryCalls++;
+        if (lock.held.has(JSON.stringify(["memory", "mem-timeout-3334"]))) sawHeldLock = true;
+        if (!opts?.async) return { version: 99 };
+        return new Promise((_resolve, reject) => { rejectLate = reject; });
+      },
+    };
+    const row = seedMemory("mem-timeout-3334");
+    const pointer = seedPointer(row);
+    const removals = installHistoryTable();
+    let attempts = 0;
+    const dropped = spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async (_id: any, ctx: any) => {
+      attempts++;
+      if (ctx?.transaction) ctx.transaction.timestamp = 12345;
+      return true;
+    });
+    try {
+      const res = await memoryWithContext({ request: { tpsAgent: "agent-a" } }).delete(row.id);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe("delete_not_applied");
+      expect(attempts).toBe(3);
+      expect(removals()).toBe(3);
+      expect(getEntryCalls).toBe(3);
+      expect(sawHeldLock).toBe(true);
+      expect(harnessState.deletionStore.size).toBe(0);
+      expect(memoryStore.get(row.id)).toEqual(row);
+      expect(pointerStore.get(row.id)).toEqual(pointer);
+      expect(lock.held.size).toBe(0);
+      expect(warnings.length).toBe(3);
+      for (const line of warnings) {
+        expect(line).toContain("storedVersion=unknown uncached=unreadable");
+      }
+      rejectLate?.(new Error("late store failure"));
+      await new Promise((r) => setTimeout(r, 10));
+    } finally {
+      dropped.mockRestore();
+    }
+  }, 10_000);
 });

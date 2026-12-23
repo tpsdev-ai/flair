@@ -35,3 +35,7 @@ function queryValue(pathInfo: any, name: string): string | null {
   const found = pathInfo.conditions?.find((c: any) => c.attribute === name)?.value;
   return found === undefined || found === null ? null : String(found);
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(TeamDirectory);

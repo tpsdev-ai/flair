@@ -38,10 +38,12 @@
  * test/unit/table-posts.test.ts); the integration test covers an
  * administrator's POST through the guard (Peer).
  *
- * This module has no imports, so it is unit-tested directly
+ * This module imports only resources/principal-policy.ts, which has no
+ * imports, so it is unit-tested directly
  * (test/unit/table-post-policy.test.ts); the dependencies it needs are passed in
  * by resources/table-posts.ts.
  */
+import { isPrincipalPolicyRefusal } from "./principal-policy.js";
 
 /** The caller verdict the guard decides on (resources/agent-auth.ts's AgentAuthVerdict). */
 export type PostCaller =
@@ -130,7 +132,9 @@ export function guardInheritedPosts(
           let caller: PostCaller;
           try {
             caller = await deps.resolveAuth(this.getContext?.());
-          } catch {
+          } catch (err) {
+            // The principal policy's own refusal keeps its status and code (flair#2084).
+            if (isPrincipalPolicyRefusal(err)) throw err;
             throw unverifiedPostCallerRefusal(name);
           }
           const refusal = inheritedPostRefusal(name, caller);

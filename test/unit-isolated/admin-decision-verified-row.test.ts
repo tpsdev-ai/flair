@@ -20,6 +20,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock 
 import { generateKeyPairSync, randomUUID, sign as edSign } from "node:crypto";
 import { createFakeReplayNonceTable, ensureGlobalHarperTransaction } from "../helpers/fake-replay-store.ts";
 import { HarperRequestTarget } from "../helpers/memory-route-registry.ts";
+import { provisionedAgentAccountFor } from "../helpers/flair-agent-account.ts";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 delete (process.env as any).FLAIR_PUBLIC;
@@ -64,7 +65,7 @@ function table() {
 
 let captured: any = null;
 const harperServer: any = {
-  getUser: async () => null,
+  getUser: async (name: string) => provisionedAgentAccountFor(name),
   http: (fn: any) => { captured = fn; },
 };
 mock.module("harper", () => ({
@@ -240,11 +241,11 @@ describe("annotatedCallerIsAdmin: the decision for a handler that reads the tpsA
     expect(agentGets, "each call reads the row").toBe(2);
   });
 
-  it("a configured id is admitted, and a failed read admits only a configured id", async () => {
-    agentGetThrows = true;
-    expect(await annotatedCallerIsAdmin({ tpsAgent: AGENT })).toBe(false);
+  it("a configured id is admitted, and a failed read is the retryable refusal", async () => {
     process.env.FLAIR_ADMIN_AGENTS = AGENT;
     expect(await annotatedCallerIsAdmin({ tpsAgent: AGENT })).toBe(true);
+    agentGetThrows = true;
+    await expect(annotatedCallerIsAdmin({ tpsAgent: AGENT })).rejects.toMatchObject({ code: "principal_policy_unavailable", statusCode: 503 });
   });
 
   it("a request with no tpsAgent is not an admin", async () => {

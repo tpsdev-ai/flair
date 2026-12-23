@@ -17,10 +17,13 @@
 // darwin default of one worker applies only when no count is given).
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
-import { componentWithReplayProbe, PROBE_OUT_REL, type ProbeComponent } from "../helpers/component-with-replay-probe";
+import {
+  componentWithReplayProbe,
+  PROBE_OUT_REL,
+  type ProbeComponent,
+  waitForProbeResult,
+} from "../helpers/component-with-replay-probe";
 
 const WORKERS = 2;
 const PROBE_DEADLINE_MS = 240_000;
@@ -29,26 +32,11 @@ let harper: HarperInstance | undefined;
 let composed: ProbeComponent | undefined;
 let result: any;
 
-async function awaitProbe(inst: HarperInstance): Promise<any> {
-  const out = join(inst.installDir, PROBE_OUT_REL);
-  const deadline = Date.now() + PROBE_DEADLINE_MS;
-  while (Date.now() < deadline) {
-    if (existsSync(join(out, "fatal.json"))) {
-      throw new Error(`replay probe failed: ${readFileSync(join(out, "fatal.json"), "utf8")}`);
-    }
-    if (existsSync(join(out, "done.json"))) return JSON.parse(readFileSync(join(out, "result.json"), "utf8"));
-    if (inst.process && inst.process.exitCode !== null) throw new Error(`Harper exited (${inst.process.exitCode}) before the probe finished`);
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  const tail = (inst.getLog?.() ?? "").split("\n").slice(-60).join("\n");
-  throw new Error(`replay probe did not finish within ${PROBE_DEADLINE_MS / 1000}s. Harper log tail:\n${tail}`);
-}
-
 describe(`replay stores are instance-shared across ${WORKERS} Harper workers (flair#2061)`, () => {
   beforeAll(async () => {
     composed = componentWithReplayProbe();
     harper = await startHarper({ cwd: composed.dir, harperBinDir: composed.sourceRoot, threads: WORKERS });
-    result = await awaitProbe(harper);
+    result = await waitForProbeResult(harper, { out: PROBE_OUT_REL, deadlineMs: PROBE_DEADLINE_MS, label: "replay probe" });
     const histogram = (xs: number[]) => xs.reduce((h: Record<number, number>, n) => ((h[n] = (h[n] ?? 0) + 1), h), {});
     console.log(
       `replay-2061 probe: ${JSON.stringify({

@@ -27,6 +27,7 @@
 
 import { Resource, databases } from "harper";
 import { annotatedCallerIsAdmin, allowAdmin } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { WriteBackConflictError, writeBackCommittedRow, writeBackIdentity } from "./write-back.js";
 
 /** The re-PUT's row was confirmed after its commit, but a later agentId-index
@@ -75,7 +76,9 @@ export class MemoryReindex extends Resource {
     const isBasicAdmin = basicAgent === "admin";
     const isEd25519Admin = Boolean(authAgent) && request?.tpsAgentIsAdmin === true;
 
-    if (!isBasicAdmin && !(isEd25519Admin && (await annotatedCallerIsAdmin(request)))) {
+    const callerIsAdmin = isBasicAdmin || (isEd25519Admin && (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request))));
+    if (callerIsAdmin instanceof Response) return callerIsAdmin;
+    if (callerIsAdmin !== true) {
       return new Response(
         JSON.stringify({ error: "forbidden: admin required" }),
         { status: 403, headers: { "Content-Type": "application/json" } },
@@ -259,3 +262,7 @@ export class MemoryReindex extends Resource {
     };
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(MemoryReindex);

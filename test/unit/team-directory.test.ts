@@ -18,6 +18,8 @@ import { describe, it, expect, beforeEach, mock } from "bun:test";
 let agents = new Map<string, any>();
 let integrations = new Map<string, any>();
 let failAgentStore = false;
+/** Fails only the directory listing (Agent.search); the caller's own row stays readable. */
+let failAgentSearch = false;
 let failIntegrationStore = false;
 
 const Agent = {
@@ -26,7 +28,7 @@ const Agent = {
     return agents.get(id) ?? null;
   },
   search() {
-    if (failAgentStore) throw new Error("agent store down");
+    if (failAgentStore || failAgentSearch) throw new Error("agent store down");
     async function* gen() {
       for (const a of agents.values()) yield a;
     }
@@ -80,6 +82,7 @@ beforeEach(() => {
   agents = new Map();
   integrations = new Map();
   failAgentStore = false;
+  failAgentSearch = false;
   failIntegrationStore = false;
 });
 
@@ -117,10 +120,17 @@ describe("gate — the verified-active-reader gate", () => {
   });
 
   it("a failed Agent read is 503, never an empty success", async () => {
-    failAgentStore = true;
+    addAgent("reader");
+    failAgentSearch = true;
     const res = await resolveTeamDirectory(agentCtx("reader"));
     expect(res instanceof Response).toBe(true);
     expect((res as Response).status).toBe(503);
+  });
+
+  it("a store that cannot read the caller's own row is refused by the principal policy (flair#2084), never an empty success", async () => {
+    addAgent("reader");
+    failAgentStore = true;
+    await expect(resolveTeamDirectory(agentCtx("reader"))).rejects.toMatchObject({ code: "principal_policy_unavailable", statusCode: 503 });
   });
 
   it("a failed Integration read is 503, never a silently-empty directory", async () => {

@@ -12,6 +12,7 @@ export {
   expandHomePrefix,
 } from "./auth.js";
 export type { KeyLookupState, KeyAuthMethod, HomeSources } from "./auth.js";
+export { MEMORY_AUTHORITY_FIELDS, authorityFieldRefused } from "./authority-fields.js";
 export {
   formatAuthorAttribution,
   formatHostSourceCitation,

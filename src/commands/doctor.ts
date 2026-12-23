@@ -1230,11 +1230,11 @@ program
       for (const { dir, code } of modeScan.unreadable) {
         if (keysDirUnreadable && sameKeyDir(dir, keysDir)) continue;
         issues++;
-        console.log(`  ${render.icons.warn} agent key directory ${render.wrap(render.c.dim, dir)} could not be read (${code}) — key file modes not checked`);
+        console.log(`  ${render.icons.warn} agent key directory ${render.wrap(render.c.dim, escapeTerminalText(dir))} could not be read (${code}) — key file modes not checked`);
       }
       for (const finding of modeScan.findings) {
         issues++;
-        console.log(`  ${render.icons.warn} ${render.wrap(render.c.yellow, formatKeyModeFinding(finding))}`);
+        console.log(`  ${render.icons.warn} ${render.wrap(render.c.yellow, escapeTerminalText(formatKeyModeFinding(finding)))}`);
       }
     }
 
@@ -1802,7 +1802,9 @@ program
           // A settings file that exists but cannot be read as a JSON object is
           // not "not wired" — report it and count it as an issue.
           for (const u of piReport.unreadable) {
-            console.log(`  ${render.icons.error} pi: ${escapeTerminalText(u.path)} could not be read as a JSON object; pi wiring in this file was not checked`);
+            const what =
+              u.code === undefined ? "could not be read as a JSON object" : `could not be read (${u.code})`;
+            console.log(`  ${render.icons.error} pi: ${escapeTerminalText(u.path)} ${what}; pi wiring in this file was not checked`);
             issues++;
           }
           const userUnreadable = piReport.unreadable.some((u) => u.path === userSettingsPath);

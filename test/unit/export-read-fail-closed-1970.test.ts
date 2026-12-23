@@ -3,6 +3,7 @@
  * A preload replaces fetch inside the child, so the test exercises the
  * command boundary without requiring a loopback socket.
  */
+import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -137,7 +138,8 @@ describe("flair export: failed reads never create a complete-looking file (#1970
   test("--include-key over an existing 0644 file publishes the new contents at 0600", async () => {
     const keysDir = join(scratch, "keys-3120");
     mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(keysDir, "agent-a.key"), "test-key-material\n", { mode: 0o600 });
+    const seed = Buffer.alloc(32, 0xab);
+    writeFileSync(join(keysDir, "agent-a.key"), seed, { mode: 0o600 });
     const output = join(scratch, "existing-wide.json");
     writeFileSync(output, '{"old":true}\n', { mode: 0o644 });
     chmodSync(output, 0o644);
@@ -151,7 +153,7 @@ describe("flair export: failed reads never create a complete-looking file (#1970
     expect(code).toBe(0);
     const data = JSON.parse(readFileSync(output, "utf8"));
     const st = statSync(output);
-    expect(data.privateKey).toBe("test-key-material");
+    expect(data.privateKey).toBe(seed.toString("base64"));
     expect(st.mode & 0o777).toBe(0o600);
     expect(stdout).toMatch(/Mode\s+600\b/);
     expect(stdout).not.toContain("owner-only");
@@ -236,4 +238,39 @@ describe("flair export: failed reads never create a complete-looking file (#1970
       expect(existsSync(output)).toBe(false);
     }, 25_000);
   }
+
+  test("--include-key normalizes PEM and base64 PKCS8 DER key files to the 32-byte seed and refuses corrupt key files", async () => {
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const pkcs8Der = privateKey.export({ format: "der", type: "pkcs8" });
+    const expectedB64 = Buffer.from(pkcs8Der.subarray(pkcs8Der.length - 32)).toString("base64");
+    const pem = privateKey.export({ format: "pem", type: "pkcs8" });
+
+    for (const [label, contents] of [
+      ["pem", pem],
+      ["pkcs8-b64", pkcs8Der.toString("base64")],
+    ] as const) {
+      const keysDir = join(scratch, `keys-${label}-3138`);
+      mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(keysDir, "agent-a.key"), contents, { mode: 0o600 });
+      const output = join(scratch, `out-${label}-3138.json`);
+      const { code, stderr } = await runCli(
+        ["export", "agent-a", "--url", URL, "--admin-pass", "test-pass-1970", "--output", output, "--include-key", "--keys-dir", keysDir],
+        { MOCK_AGENT_STATUS: "200", MOCK_AGENT_ID: "agent-a" }, scratch,
+      );
+      expect(code, stderr).toBe(0);
+      expect(JSON.parse(readFileSync(output, "utf8")).privateKey).toBe(expectedB64);
+    }
+
+    const badKeysDir = join(scratch, "keys-corrupt-3138");
+    mkdirSync(badKeysDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(badKeysDir, "agent-a.key"), "not-a-valid-key\n", { mode: 0o600 });
+    const badOutput = join(scratch, "out-corrupt-3138.json");
+    const badResult = await runCli(
+      ["export", "agent-a", "--url", URL, "--admin-pass", "test-pass-1970", "--output", badOutput, "--include-key", "--keys-dir", badKeysDir],
+      { MOCK_AGENT_STATUS: "200", MOCK_AGENT_ID: "agent-a" }, scratch,
+    );
+    expect(badResult.code).not.toBe(0);
+    expect(badResult.stderr).toContain("could not read key file");
+    expect(existsSync(badOutput)).toBe(false);
+  }, 45_000);
 });

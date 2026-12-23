@@ -54,6 +54,8 @@ describe("Harper development install defaults (flair#3331)", () => {
     // Read from the installed package: a new development default shows up here.
     expect(devDefaults.threads_debug).toBe(true);
     expect(uncoveredDevDefaults(devDefaults)).toEqual([]);
+    // Flair does not manage Harper's applications directory: the install value stays.
+    expect(flattenedKeys(MANAGED_HARPER_CONFIG)).not.toContain("applications_allowedDirectory");
   });
 
   test("a development default outside both sets is reported", () => {

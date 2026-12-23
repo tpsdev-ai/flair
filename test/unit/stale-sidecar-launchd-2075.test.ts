@@ -48,6 +48,7 @@ env.setProperty('ROOTPATH', process.env.ROOTPATH);
 run.addExitListeners();
 const exit = process.exit.bind(process);
 process.exit = () => {
+  process.emit('exit', 0);
   publishSignal(process.env.REMOVED, String(!fs.existsSync(process.env.PIDFILE)));
   ${mode === "delayed" ? "setTimeout(() => exit(0), 350);" : ""}
 };

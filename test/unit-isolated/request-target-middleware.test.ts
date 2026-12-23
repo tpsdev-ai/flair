@@ -22,6 +22,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakeReplayNonceTable, ensureGlobalHarperTransaction } from "../helpers/fake-replay-store.ts";
 import { HarperRequestTarget, memoryRouteRegistry } from "../helpers/memory-route-registry.ts";
+import { provisionedAgentAccountFor } from "../helpers/flair-agent-account.ts";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 delete (process.env as any).FLAIR_PUBLIC;
@@ -67,7 +68,7 @@ function table(name: string) {
 let captured: any = null;
 // The mocked `server`; a case may give it a live-route registry (`resources`).
 const harperServer: any = {
-  getUser: async () => null,
+  getUser: async (name: string) => provisionedAgentAccountFor(name),
   http: (fn: any) => { captured = fn; },
 };
 mock.module("harper", () => ({

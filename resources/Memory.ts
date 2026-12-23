@@ -5,9 +5,11 @@ import * as harper from "harper";
 import { randomUUID } from "node:crypto";
 import { isOperatorSeedPut, redactMemoryWrite, redactSkillWrite, storedMemoryText, suppliedMemoryTextFields, suppliedStoredTextFields, type StoredMemoryText, type StoredTextField } from "./memory-redaction.js";
 import { REDACTION_RULES, buildFromAllowlist, storageResult, withheldWriteResult, writeResultResponse, type FieldRules } from "./memory-write-response.js";
+import { DELETE_APPLY_ATTEMPTS, logDroppedRemoval } from "./memory-delete-diagnostics.js";
 import { isDeepStrictEqual } from "node:util";
 import { patchRecord, withDetachedTxn } from "./table-helpers.js";
 import { annotatedCallerIsAdmin, resolveAgentAuth, type AgentAuthVerdict } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { guardAuthorityFields } from "./authority-field-guard.js";
 import { isForbiddenOwnerMutation } from "./record-owner-guard.js";
 import { guardOwnerFieldImmutable } from "./owner-field-guard.js";
@@ -33,7 +35,7 @@ import { putPointerRow, deletePointerRowViaTable, restorePointerRowIfAbsent, Poi
 import { DECLARED_MEMORY_ATTRIBUTES, stripUndeclaredMemoryAttributes, stripServerStampedFields } from "./memory-declared-attributes.js";
 import { composesCallerWrite, isJoinableTransaction, withOwnedTransaction, withSharedWriteTransaction } from "./request-transaction.js";
 import { PredecessorVisibilityChanged, applyGrantedVisibility, committedVisibilityDiffers, predecessorVisibilityChangedRefusal } from "./grant-visibility.js";
-import { CommittedRowChanged, GrantedCloseRevoked, confirmCommittedRow, grantedCloseRevokedRefusal, sameStoredRow, storedRowChangedRefusal, verifyCommittedFields, withoutHarperManagedFields, writeGrantHeld } from "./write-back.js";
+import { CommittedRowChanged, GrantedCloseRevoked, confirmCommittedRow, grantedCloseRevokedRefusal, sameFullStoredRow, sameStoredRow, storedRowChangedRefusal, verifyCommittedFields, withoutHarperManagedFields, writeGrantHeld } from "./write-back.js";
 import { PAUSE_LIMIT_MS, txnFault, txnPausePoint } from "./txn-pause-point.js";
 import {
   markMemoryWriteOutcomeUnknown,
@@ -92,7 +94,7 @@ import { applyPromotionBinding } from "./promotion-binding.js";
 import type { PointerRow } from "./host-source-visibility.js";
 import { refuseStaleClientWrite, stripClientVersionPassthrough } from "./client-version-gate.js";
 import { refuseReservedSeedWrite, reservedSeedWriteDenial, reservedSeedSubjectDenial, isReservedSeedId, writeTargetIds } from "./seed-reservation.js";
-import { refuseContentSuffixId, resolveMemoryReferenceId, supersedesTargetMissing, supersedesTargetUnreadable } from "./memory-id-guard.js";
+import { refuseContentSuffixId, refuseMemoryAttributeAddress, refuseSupersedesAttributeAddress, resolveMemoryReferenceId, supersedesTargetMissing, supersedesTargetUnreadable, memoryAttributeSuffixDenial } from "./memory-id-guard.js";
 import { guardObjectBody } from "./object-body-guard.js";
 
 /** flair#1940 A1' — a named 400 for an invalid host pointer (reject, never
@@ -429,6 +431,18 @@ function memoryIdRequiredResponse(): Response {
 }
 
 /**
+ * flair#3457: Harper's collection PUT resolves each element's resource with
+ * `{ async: true }` and collects every element's return value into the batch's
+ * 200 array. An element resource tagged here throws its refusal instead, so the
+ * batch answers that refusal's own status and body.
+ */
+const COLLECTION_ELEMENT_PUT: unique symbol = Symbol("collection-element-put");
+
+function throwIfRefused(result: any): void {
+  if (result instanceof Response && !result.ok) throw result;
+}
+
+/**
  * The durable fields a PUT's post-commit read must still find at the value the
  * write declared (flair#2478). A field the write did not declare is not compared
  * — the stored value stands for it. `archived` is not compared: the maintenance
@@ -504,8 +518,7 @@ async function verifyWrittenRow(
   return { row };
 }
 
-/** Attempts of an ordinary, non-skill Memory DELETE whose removal did not land. */
-const DELETE_APPLY_ATTEMPTS = 3;
+// DELETE_APPLY_ATTEMPTS and logDroppedRemoval live in ./memory-delete-diagnostics.js.
 
 /**
  * flair#2632 — 409 when an ordinary, non-skill Memory DELETE exhausts its
@@ -528,38 +541,6 @@ function deleteCompensationFailure(message: string): Response {
     JSON.stringify({ error: "delete_compensation_failed", message }),
     { status: 500, headers: { "content-type": "application/json" } },
   );
-}
-
-/**
- * Attempts to log the diagnostic evidence a dropped removal carries for the next occurrence:
- * the attempt transaction's timestamp, the stored entry's version and whether
- * an uncached read of the id still finds the row. Diagnostics only — it decides
- * nothing and a failed read must not change the delete's outcome.
- */
-async function logDroppedRemoval(id: string, attempt: number, txnTime: number | null): Promise<void> {
-  let storedVersion: number | null = null;
-  let uncached = "unreadable";
-  const store = (databases as any).flair?.Memory?.primaryStore;
-  if (typeof store?.getEntry === "function") {
-    try {
-      // PrimaryRocksDatabase.getEntry with uncachedRead reads the store directly;
-      // Memory.get(id, {}) is a fresh CONTEXT and can still answer from the cache.
-      const entry = await store.getEntry(id, { uncachedRead: true });
-      const version = entry?.version;
-      storedVersion = typeof version === "number" && Number.isFinite(version) ? version : null;
-      uncached = entry ? "present" : "absent";
-    } catch {
-      // keep the unknown values; the deletion proceeds as it would without this line.
-    }
-  }
-  const logger = (harper as { logger?: { warn?: (message: string) => void } }).logger;
-  const line = `Memory delete not applied: id=${id} attempt=${attempt}/${DELETE_APPLY_ATTEMPTS} ` +
-    `txnTime=${txnTime ?? "unknown"} storedVersion=${storedVersion ?? "unknown"} uncached=${uncached}`;
-  try {
-    logger?.warn?.(line);
-  } catch {
-    // a throwing logger must not stop the delete.
-  }
 }
 
 function sameDeleteTarget(
@@ -1058,7 +1039,17 @@ function reindexDrift(content: any, existing: Record<string, any>): string | nul
     if (!Object.prototype.hasOwnProperty.call(content, field)) continue;
     const submitted = content[field];
     const stored = existing[field];
+    // flair#3435: check each submitted protected field reached by this loop for
+    // own presence on the stored row before comparing its value. Otherwise the
+    // `meta` and `metadata` comparisons would accept `null` for an absent field.
+    // On ordinary Harper rows, an omitted `meta` or `metadata` keeps the stored
+    // JSON value or its absence.
+    if (!Object.prototype.hasOwnProperty.call(existing, field)) return field;
     if (submitted === stored) continue;
+    if (field === "meta") {
+      if (sameDeclaredField(stored ?? null, submitted ?? null)) continue;
+      return field;
+    }
     if ((field === "metadata" || Array.isArray(submitted)) && JSON.stringify(submitted ?? null) === JSON.stringify(stored ?? null)) continue;
     return field;
   }
@@ -1403,11 +1394,18 @@ interface SupersedeClose {
  * on the body. Every later use — the skill body's predecessor read, the
  * reserved-id check, the authorization read, the stored reference and the
  * close — then names the same row. A non-string is left for the shape check.
+ * flair#3435: a reference that addresses a declared Memory attribute at the
+ * string as sent or any of up to four single decodes is refused with
+ * `memory_id_attribute_suffix` and nothing is
+ * written (the resolver returns undefined for it).
  */
-function canonicalizeSupersedes(content: any): void {
+function canonicalizeSupersedes(content: any): Response | null {
   if (content && typeof content === "object" && typeof content.supersedes === "string") {
-    content.supersedes = resolveMemoryReferenceId(content.supersedes);
+    const resolved = resolveMemoryReferenceId(content.supersedes);
+    if (resolved === undefined) return memoryAttributeSuffixDenial("supersedes");
+    content.supersedes = resolved;
   }
+  return null;
 }
 
 /** The patch a supersede's close applies to its predecessor. */
@@ -1615,6 +1613,12 @@ async function writeSkillCreateOrUpdate(
     : explicitSuccessor || !storedRow
       ? String(content.id ?? `${content.agentId}-${randomUUID()}`)
       : `${content.agentId}-${randomUUID()}`;
+  // flair#3435: a body id Harper coerces to a string (an array such as
+  // ["x.meta"]) passes the per-field predicate as an array. `successorId` is
+  // the string this write actually persists, so both id reservations apply to
+  // it before any skill row or version is written.
+  const successorIdDenial = refuseContentSuffixId([successorId]) ?? refuseMemoryAttributeAddress([successorId]);
+  if (successorIdDenial) return successorIdDenial;
   const subjectId = deriveSkillSubjectId({ newPhysicalId: successorId, storedHead: storedRow, predecessor: explicitPredecessor });
   // flair#2139 S2 — the reservation covers the whole logical lineage: a write
   // whose subject is the seed's requires the operator source, not only one that
@@ -2330,6 +2334,38 @@ export class Memory extends (databases as any).flair.Memory {
   allowRead() { return memoryAuthGate.call(this); }
 
   /**
+   * flair#3435: a collection PUT to `/Memory/` enters here; check every
+   * element's id — the `.content` reservation first, then declared-attribute
+   * addressing — and every element's `supersedes`. Bare `/Memory` goes to
+   * put() with the whole array instead.
+   */
+  static getResource(target: any, request: any, options?: any): any {
+    const admitted = super.getResource(target, request, options);
+    // flair#3457: Harper's collection PUT loop resolves each element with
+    // `{ async: true }` and no method, for the PUT request. A Memory lookup
+    // with exactly those arguments is tagged; every other lookup falls
+    // through to the handling below unchanged.
+    const collectionPut = typeof request?.method === "string" && request.method.toUpperCase() === "PUT";
+    if (this === Memory && options?.async === true && options?.method === undefined && collectionPut)
+      return Promise.resolve(admitted).then((resource: any) => {
+        if (resource && (typeof resource === "object" || typeof resource === "function"))
+          resource[COLLECTION_ELEMENT_PUT] = true;
+        return resource;
+      });
+    if (this !== Memory || options?.method !== "put" || options?.isCollection !== true) return admitted;
+    return Promise.resolve(admitted).then(async (resource: any) => {
+      const body = await request?.data;
+      if (Array.isArray(body)) {
+        // flair#3435: the ids are computed once.
+        const ids = body.map((record) => (record && typeof record === "object" ? (record as { id?: unknown }).id : undefined));
+        const denial = refuseContentSuffixId(ids) ?? refuseMemoryAttributeAddress(ids) ?? refuseSupersedesAttributeAddress(body);
+        if (denial) throw denial;
+      }
+      return resource;
+    });
+  }
+
+  /**
    * Override get() to apply Memory's open-within-org scope to by-id reads,
    * as search() does for collection reads. For a verified non-admin agent,
    * a missing record and one outside its read scope both return 404; this
@@ -2526,11 +2562,12 @@ export class Memory extends (databases as any).flair.Memory {
     // a concurrent commit can land in between (flair#3170).
     const targetReadPause = txnPausePoint("memory-post-target-read");
     if (targetReadPause) await targetReadPause;
-    // flair#2307: resolve the `supersedes` reference to its canonical id once,
-    // before lock selection (some POSTs take no lock), so the predecessor read,
-    // the close and any lock taken name that id (a selector or encoded
-    // spelling resolves to it).
-    canonicalizeSupersedes(content);
+    // flair#2307: resolve the `supersedes` reference to its canonical id, so
+    // the predecessor read, the close and any lock taken name that id (an
+    // encoded spelling resolves to it). flair#3435: an ambiguous
+    // reference is refused with memory_id_attribute_suffix.
+    const supersedesDenial = canonicalizeSupersedes(content);
+    if (supersedesDenial) return supersedesDenial;
     // flair#2858: release an ordinary superseding POST's predecessor lock
     // before processing its queued citations.
     const afterRelease: Array<() => Promise<void>> = [];
@@ -2584,6 +2621,8 @@ export class Memory extends (databases as any).flair.Memory {
     if (seedDenial) return seedDenial;
     const contentSuffixDenial = refuseContentSuffixId(writeTargetIds(this, content), context);
     if (contentSuffixDenial) return contentSuffixDenial;
+    const attributeAddressDenial = refuseMemoryAttributeAddress(writeTargetIds(this, content), context);
+    if (attributeAddressDenial) return attributeAddressDenial;
     const authorityDenial = await guardAuthorityFields(() => super.get(), content, "Memory");
     if (authorityDenial) return authorityDenial;
     // Rate limiting — use authenticated agent ID, not client-supplied body field
@@ -2629,6 +2668,15 @@ export class Memory extends (databases as any).flair.Memory {
     if (content && typeof content === "object" && content.id == null &&
       (typeof postUrlTargetId === "string" || typeof postUrlTargetId === "number")) {
       content.id = postUrlTargetId;
+    }
+    // flair#3435: Harper stores a non-string body id (an array such as
+    // ["x.meta"]) under its string form, and the writeTargetIds checks above
+    // saw the raw value. Both id reservations apply to the key this create
+    // persists, as the skill branch applies them to `successorId`.
+    if (content && typeof content === "object" && content.id != null) {
+      const persistedId = [String(content.id)];
+      const persistedIdDenial = refuseContentSuffixId(persistedId, context) ?? refuseMemoryAttributeAddress(persistedId, context);
+      if (persistedIdDenial) return persistedIdDenial;
     }
     const postSnapshot = content.id ? await (databases as any).flair.Memory.get(content.id) : null;
     // The in-place predicate the skill plan uses, a reserved seed id named by
@@ -3136,6 +3184,10 @@ export class Memory extends (databases as any).flair.Memory {
     if (seedDenial) return seedDenial;
     const contentSuffixDenial = refuseContentSuffixId(writeTargetIds(this, content), query);
     if (contentSuffixDenial) return contentSuffixDenial;
+    const attributeAddressDenial = refuseMemoryAttributeAddress(writeTargetIds(this, content), query);
+    if (attributeAddressDenial) return attributeAddressDenial;
+    const supersedesDenial = refuseSupersedesAttributeAddress([content]);
+    if (supersedesDenial) return supersedesDenial;
     // flair#1383 — patch() routes past put(), so it needs its own refuse.
     {
       const stale = refuseStaleClientWrite((this as any).getContext?.()?.request, content);
@@ -3513,31 +3565,39 @@ export class Memory extends (databases as any).flair.Memory {
    * refused 503 `memory_lock_unavailable`. See resources/memory-write-lock.ts.
    */
   async put(content: any, query?: any) {
-    // Resolve a selector/encoded `supersedes` spelling once, before the lock
-    // plan reads the predecessor (flair#2950); putLocked keeps the same id.
-    canonicalizeSupersedes(content);
-    const ids = putLockIds(this, content);
-    if (ids.length === 0) return memoryIdRequiredResponse();
-    // Citation-on-write, queued by putLocked, runs after this lock is released:
-    // it tries each cited id's lock, and the target id's lock is not held then.
-    const afterRelease: Array<() => Promise<void>> = [];
-    // One acquisition of the ids this verb can name before its authoritative
-    // read. A skill write that names an id it does not hold returns it from
-    // putLocked, and putSkillLocked re-acquires with it (flair#2950).
-    const uncloneable = uncloneableWriteBodyResponse(content);
-    if (uncloneable) return uncloneable;
-    const pristine = replayWriteBody(content);
-    const outcome = await withMemoryWriteLock(memoryWriteLockStore(), ids, async (held) => {
-      const result = await this.putLocked(content, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held) });
-      await this.afterPutBody();
-      return result;
-    }, { phase: "put" });
-    if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
-    const extend = skillLockExtension(outcome.value);
-    if (extend) return this.putSkillLocked(pristine, query, afterRelease, this.skillLockIds(ids, outcome.value));
-    await this.drainAfterRelease(afterRelease);
-    const then = skillThen(outcome.value);
-    return then ? await then() : outcome.value;
+    const write = async (): Promise<any> => {
+      // Resolve a selector/encoded `supersedes` spelling once, before the lock
+      // plan reads the predecessor (flair#2950); putLocked keeps the same id.
+      // flair#3435: an ambiguous reference is refused with
+      // memory_id_attribute_suffix.
+      const supersedesDenial = canonicalizeSupersedes(content);
+      if (supersedesDenial) return supersedesDenial;
+      const ids = putLockIds(this, content);
+      if (ids.length === 0) return memoryIdRequiredResponse();
+      // Citation-on-write, queued by putLocked, runs after this lock is released:
+      // it tries each cited id's lock, and the target id's lock is not held then.
+      const afterRelease: Array<() => Promise<void>> = [];
+      // One acquisition of the ids this verb can name before its authoritative
+      // read. A skill write that names an id it does not hold returns it from
+      // putLocked, and putSkillLocked re-acquires with it (flair#2950).
+      const uncloneable = uncloneableWriteBodyResponse(content);
+      if (uncloneable) return uncloneable;
+      const pristine = replayWriteBody(content);
+      const outcome = await withMemoryWriteLock(memoryWriteLockStore(), ids, async (held) => {
+        const result = await this.putLocked(content, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held) });
+        await this.afterPutBody();
+        return result;
+      }, { phase: "put" });
+      if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
+      const extend = skillLockExtension(outcome.value);
+      if (extend) return this.putSkillLocked(pristine, query, afterRelease, this.skillLockIds(ids, outcome.value));
+      await this.drainAfterRelease(afterRelease);
+      const then = skillThen(outcome.value);
+      return then ? await then() : outcome.value;
+    };
+    const result = await write();
+    if ((this as any)[COLLECTION_ELEMENT_PUT] === true) throwIfRefused(result);
+    return result;
   }
 
   /** A skill PUT that needs an id it did not hold retries under one acquisition
@@ -3596,6 +3656,10 @@ export class Memory extends (databases as any).flair.Memory {
     if (seedDenial) return seedDenial;
     const contentSuffixDenial = refuseContentSuffixId(writeTargetIds(this, content), query);
     if (contentSuffixDenial) return contentSuffixDenial;
+    const attributeAddressDenial = refuseMemoryAttributeAddress(writeTargetIds(this, content), query);
+    if (attributeAddressDenial) return attributeAddressDenial;
+    const supersedesDenial = Array.isArray(content) ? refuseSupersedesAttributeAddress(content) : null;
+    if (supersedesDenial) return supersedesDenial;
     // Reindex bypass: an admin-only escape hatch that re-PUTs declared and named
     // retained fields (no updatedAt bump, no embedding regen, no safety rescan)
     // so Harper repopulates secondary indices. The row is built by
@@ -3609,7 +3673,9 @@ export class Memory extends (databases as any).flair.Memory {
       const ctx = (this as any).getContext?.();
       const request = ctx?.request ?? ctx;
       const actorId = request?.tpsAgent;
-      if (actorId && !(await annotatedCallerIsAdmin(request))) {
+      const reindexAdmin = actorId ? await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)) : true;
+      if (reindexAdmin instanceof Response) return reindexAdmin;
+      if (reindexAdmin !== true) {
         return new Response(JSON.stringify({ error: "reindex_admin_only" }), {
           status: 403,
           headers: { "Content-Type": "application/json" },
@@ -3633,28 +3699,44 @@ export class Memory extends (databases as any).flair.Memory {
       const resolvedReindex = await resolveStoredRow(this, "Memory", content, () => super.get());
       if (resolvedReindex.denial) return resolvedReindex.denial;
       const reindexExisting = resolvedReindex.row;
-      const built = buildReindexRow(content, reindexExisting);
+      // The URL-bound target id is the fallback for a body that omits the id
+      // when the stored row itself has none; the stored id is carried first.
+      const reindexTargetId = (this as any).getId?.();
+      // Once the initial validation below and the first transactional
+      // comparison succeed, the body is built into a row again from the row this
+      // write's transaction reads (flair#3476). Each build gets its own copy, so
+      // neither sees the other's stamps. The id is carried only when the body
+      // OMITS it, and then the STORED row's id is carried when present (a stored
+      // id may differ in form from the address that reaches it; flair#3482),
+      // else the URL target id: an explicit `null` keeps that value, so a request
+      // that otherwise passes validation is refused by the protected-field
+      // validation, as on main.
+      const reindexBody: any = { ...content };
+      if (!Object.hasOwn(reindexBody, "id")) {
+        const fallbackId = (typeof reindexTargetId === "string" || typeof reindexTargetId === "number") ? reindexTargetId : undefined;
+        const carriedId = reindexExisting?.id ?? fallbackId;
+        if (carriedId !== undefined) reindexBody.id = carriedId;
+      }
+      const built = buildReindexRow({ ...reindexBody }, reindexExisting);
       if (!("row" in built)) {
         return new Response(
           JSON.stringify({ error: built.error, message: built.message }),
           { status: built.status, headers: { "content-type": "application/json" } },
         );
       }
-      const reindexRow = built.row;
-      // The URL-bound target id is the row this re-PUT lands on; stamp it when
-      // the body omits it (the same carry the ordinary put path performs).
-      const reindexTargetId = (this as any).getId?.();
-      if (reindexRow && typeof reindexRow === "object" && reindexRow.id == null &&
-        (typeof reindexTargetId === "string" || typeof reindexTargetId === "number")) {
-        reindexRow.id = reindexTargetId;
-      }
+      let reindexRow: any = built.row;
       // flair#2450: the re-PUT writes over the row read as `reindexExisting`.
-      // Inside the write's transaction, confirm the COMMITTED row is still that
-      // one — before the row is staged, and again before the commit
-      // (confirmCommittedRow: the transaction is aborted and the staged row
-      // discarded). A missing row or an identity change seen by either read is
-      // refused with the named 409 stored_row_changed. Both reads use an explicit
-      // fresh context, never a contextless one (see resources/write-back.ts).
+      // Inside the write's transaction, confirm the row this transaction reads is
+      // still that one — before the row is built and staged, and again before the
+      // commit (confirmCommittedRow: the transaction is aborted and the staged
+      // row discarded). A missing row or a stored-field difference seen by
+      // either pre-commit check is refused with the named 409 stored_row_changed;
+      // flair#3476 compares every stored field, not only identity. The rebuild
+      // read joins this transaction (`c`); the final confirmation uses an
+      // explicit fresh context, never a contextless one (see
+      // resources/write-back.ts). This re-PUT's final confirmation and its
+      // commit are separate operations, so a change after the final
+      // confirmation is not covered.
       // flair#2656: the re-PUT owns its transaction even when the request
       // carries one (it writes one row and no pointer), so its commit has
       // settled when withOwnedTransaction returns and the read-back below runs
@@ -3666,15 +3748,34 @@ export class Memory extends (databases as any).flair.Memory {
         reindexed = await withOwnedTransaction(ctx, async (c) => {
           const confirmPause = txnPausePoint("memory-reindex");
           if (confirmPause) await confirmPause;
-          const confirmed = await (databases as any).flair.Memory.get(reindexExisting!.id, {});
-          if (!confirmed || !sameStoredRow(confirmed, reindexExisting)) return storedRowChangedRefusal("Memory");
-          const r: any = storageResult(await (databases as any).flair.Memory.put(reindexRow, c));
+          // flair#3476: the re-PUT is built from the row read inside this
+          // transaction's callback, as the batch reindex builds through
+          // writeBackCommittedRow, and any stored field that differs from the
+          // row this request was validated against (sameFullStoredRow —
+          // identity, meta, metadata, everything) refuses the write. Before
+          // flair#3476 it was built from the read taken before this transaction
+          // and overwrote a concurrent `meta` or `metadata` change. The read
+          // joins this transaction (`c`), so it is ordered with the write it
+          // shapes.
+          const confirmed = await (databases as any).flair.Memory.get(reindexExisting!.id, c);
+          if (!sameFullStoredRow(confirmed, reindexExisting)) return storedRowChangedRefusal("Memory");
+          const rebuilt = buildReindexRow({ ...reindexBody }, confirmed);
+          if (!("row" in rebuilt)) {
+            return new Response(
+              JSON.stringify({ error: rebuilt.error, message: rebuilt.message }),
+              { status: rebuilt.status, headers: { "content-type": "application/json" } },
+            );
+          }
+          // The row this re-PUT writes is the one built from `confirmed`; the
+          // post-commit read-back and the embedding-stamp note use it.
+          reindexRow = rebuilt.row;
+          const r: any = storageResult(await (databases as any).flair.Memory.put(rebuilt.row, c));
           if (r instanceof Response) return r;
           // Test-only: holds the staged re-PUT before its commit, so a delete, a
           // purge or a same-id replace can commit in that window.
           const stagedPause = txnPausePoint("memory-reindex-staged");
           if (stagedPause) await stagedPause;
-          await confirmCommittedRow((databases as any).flair.Memory, reindexExisting!.id, (committed) => sameStoredRow(committed, reindexExisting));
+          await confirmCommittedRow((databases as any).flair.Memory, reindexExisting!.id, (committed) => sameFullStoredRow(committed, confirmed));
           // Test-only: holds the re-PUT after its final pre-commit confirmation,
           // before its transaction commits.
           const confirmedPause = txnPausePoint("memory-reindex-confirmed");
@@ -3709,9 +3810,9 @@ export class Memory extends (databases as any).flair.Memory {
         reindexRow,
         withoutHarperManagedFields(reindexRow),
       );
-      if (committedVerdict === "unreadable") return writeOutcomeUnknownFor(reindexRow.id);
+      if (committedVerdict === "unreadable") return writeOutcomeUnknownFor(reindexTargetId ?? reindexRow.id);
       if (committedVerdict !== "shown") return storedRowChangedRefusal("Memory");
-      noteMemoryUpsert(content);
+      noteMemoryUpsert(reindexRow);
       return rowWriteResponse(reindexed, reindexRow?.id, 0);
     }
     // flair#2441 + flair#2478 slice 1: a test-only pause of this PUT before its
@@ -3789,7 +3890,14 @@ export class Memory extends (databases as any).flair.Memory {
         // first names the same fields.
         const suppliedText = suppliedStoredTextFields(content);
 
-        canonicalizeSupersedes(content);
+        // flair#3435: a checked PUT enters here without public put(), which is
+        // where the ordinary verb resolves `supersedes`; resolve it once here
+        // for that path. The ordinary verb has already resolved it, so this
+        // second decode is skipped (a once-decoded id is not decoded again).
+        if (locked) {
+          const checkedSupersedesDenial = canonicalizeSupersedes(content);
+          if (checkedSupersedesDenial) return checkedSupersedesDenial;
+        }
         // flair#2573: an empty `embedding` in the body is an omitted one (see post()).
         if (isEmptyEmbedding(content?.embedding)) delete content.embedding;
         const requestedPayload = { ...content };
@@ -4319,6 +4427,13 @@ export class Memory extends (databases as any).flair.Memory {
       [id, ...writeTargetIds(this, id && typeof id === "object" ? id : undefined)], id,
     );
     if (contentSuffixDenial) return contentSuffixDenial;
+    // flair#3435: an id that addresses a declared Memory attribute is refused
+    // for every caller, Basic administrators included. A non-owner on a plain
+    // id keeps its 403.
+    const attributeAddressDenial = refuseMemoryAttributeAddress(
+      [id, ...writeTargetIds(this, id && typeof id === "object" ? id : undefined)], id,
+    );
+    if (attributeAddressDenial) return attributeAddressDenial;
     return null;
   }
 
@@ -4434,11 +4549,16 @@ export class Memory extends (databases as any).flair.Memory {
         break;
       }
       // Still stored: the removal was dropped while this attempt's history and
-      // pointer writes landed. Record diagnostic evidence before undoing them,
-      // then undo.
-      await logDroppedRemoval(targetId, attempt, attemptTxnTime);
+      // pointer writes landed. Undo them before recording diagnostic evidence so
+      // this attempt's cleanup and any `delete_compensation_failed` refusal do
+      // not wait on diagnostics (the final `409 delete_not_applied` still runs
+      // after the last attempt's diagnostics).
       const compensation = await compensateDroppedRemoval(targetId, historyId, pointerBefore, ctx);
       if (compensation) return compensation;
+      await logDroppedRemoval(targetId, attempt, attemptTxnTime, {
+        primaryStore: (databases as any).flair?.Memory?.primaryStore,
+        logger: (harper as { logger?: { warn?: (message: string) => void } }).logger,
+      });
       if (attempt < DELETE_APPLY_ATTEMPTS) {
         // Test-only: holds a delete whose removal did not land between attempts.
         const retry = txnPausePoint("memory-delete-retry");

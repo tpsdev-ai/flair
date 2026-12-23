@@ -129,3 +129,7 @@ export class AdminMemoryCandidates extends Resource {
     return new Response(JSON.stringify({ candidates, hasMore }), { status: 200, headers: JSON_HEADERS });
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(AdminMemoryCandidates);

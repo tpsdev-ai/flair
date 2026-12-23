@@ -1,10 +1,12 @@
+import { MEMORY_AUTHORITY_FIELDS, MEMORY_CANDIDATE_AUTHORITY_FIELDS, authorityFieldRefusalBody } from "../packages/flair-client/src/authority-fields.js";
+
 /** Workflow verdicts can only be stamped by their trusted raw-table paths.
  * Keep unchanged echoes compatible with full-row clients, and preserve omitted
  * stamps on PUT; omission must not erase a verdict. A Memory content change
  * drops Memory's stamps; other tables keep theirs. No admin/body bypass. */
 export const AUTHORITY_FIELDS = {
-  Memory: ["promotionStatus", "promotedAt", "promotedBy", "promotionContentHash", "writeBackWriteId"],
-  MemoryCandidate: ["promotedRowId", "promotedRowInstanceToken"],
+  Memory: MEMORY_AUTHORITY_FIELDS,
+  MemoryCandidate: MEMORY_CANDIDATE_AUTHORITY_FIELDS,
 } as const;
 
 export async function guardAuthorityFields(
@@ -15,7 +17,7 @@ export async function guardAuthorityFields(
   const existing = await getExisting() as Record<string, unknown> | undefined;
   for (const field of AUTHORITY_FIELDS[table]) {
     if (Object.hasOwn(content, field) && content[field] !== existing?.[field]) {
-      return new Response(JSON.stringify({ error: `forbidden: ${field} is set by ${field === "writeBackWriteId" ? "write-back" : "the promotion workflow"}` }), {
+      return new Response(authorityFieldRefusalBody(field), {
         status: 403, headers: { "content-type": "application/json" },
       });
     }

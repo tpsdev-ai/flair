@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "bases": {
-    "table.static": "_readTxnForContext _recordRelocate _updateResource addAttributes admittingCoordinator{get} assertFullTextRecordField assertFullTextSelection assertSchemaMutable cleanup clear closeMaintenance coerceId completeFullTextIndexRetirements connect delete deleteHistory dropTable enableAuditing evict evictionMS{get} expirationMS{get} fullTextFields{get,set} getAuditSize getHistory getHistoryOfRecord getNewId getRecordCount getResidency getResidencyRecord getResource getSize getStorageStats getStructureCounts hasCurrentFullTextIndexRetirements isCaching{get} isFullTextSearchEntryCurrent lock lockCoordinator{get} operation publish put removeAttributes resumeMaintenance setComputedAttribute setDecideAttribute setEmbedAttribute setResidency setResidencyById setTTLExpiration shouldRevalidateEvents{get} sourcedFrom subscribe subscribeOnThisThread transformEntryForSelect transformToOrderedSelect updatedAttributes writeLockControlEntry writeReloadMarker",
+    "table.static": "_adoptCatalogExpiration _armCleanupScan _assertNestedReadAccess _authorizeRelatedSelection _authorizeSelectedRelationships _copyUnlistedAttributes _inReadAdmission _prepareQueryConditions _prepareRelationshipSelection _proveReadableInFull _readDenial _readTxnForContext _readableInFull _referencesRelationship _setResidencyPolicy _storeReplica _txnForContext _updateResource addAttributes admittingCoordinator{get} assertFullTextRecordField assertFullTextSelection assertSchemaMutable cleanup clear closeMaintenance coerceId completeFullTextIndexRetirements connect delete deleteHistory dropTable enableAuditing evict evictionMS{get} expirationMS{get} fullTextFields{get,set} getAuditSize getHistory getHistoryOfRecord getNewId getRecordCount getRecordResidency getReplicaStats getResidency getResidencyRecord getResidencySlot getResource getSize getStorageStats getStructureCounts hasCurrentFullTextIndexRetirements hasRelationships{get} isCaching{get} isFullTextSearchEntryCurrent lock lockCoordinator{get} operation publish put removeAttributes requiresApplicationCodeToReplicate residency{get} resumeMaintenance setComputedAttribute setDecideAttribute setEmbedAttribute setResidency setResidencyById setTTLExpiration shouldRevalidateEvents{get} sourcedFrom stripAttributeValues subscribe subscribeOnThisThread transformEntryForSelect transformToOrderedSelect unresolvedComputedIndexes updatedAttributes writeLockControlEntry writeReloadMarker",
     "Set.prototype": "add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys size{get} symmetricDifference union values",
     "Resource.prototype": "addTo allowCreate allowDelete allowRead allowUpdate connect doesExist getContext getCurrentUser getId invalidate isCollection{get} post subscribe subtractFrom",
     "Resource.static": "coerceId connect=assigned copy=assigned create delete=assigned get=assigned getNewId getResource invalidate=assigned isCollection move=assigned parsePath parseQuery patch=assigned post=assigned publish=assigned put=assigned query=assigned search=assigned subscribe=assigned update=assigned withSchema"
@@ -16,7 +16,7 @@
         "dist/resources/A2AAdapter.js#A2AAdapter"
       ],
       "static": [
-        "A2AAdapter connect=assigned",
+        "A2AAdapter connect=assigned subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -75,7 +75,7 @@
         "dist/resources/Admin.js#Admin"
       ],
       "static": [
-        "Admin",
+        "Admin subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -94,7 +94,7 @@
         "dist/resources/AdminConnectors.js#AdminConnectors"
       ],
       "static": [
-        "AdminConnectors",
+        "AdminConnectors subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -113,7 +113,7 @@
         "dist/resources/AdminDashboard.js#AdminDashboard"
       ],
       "static": [
-        "AdminDashboard",
+        "AdminDashboard subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -132,7 +132,7 @@
         "dist/resources/AdminIdp.js#AdminIdp"
       ],
       "static": [
-        "AdminIdp",
+        "AdminIdp subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -151,7 +151,7 @@
         "dist/resources/AdminInstance.js#AdminInstance"
       ],
       "static": [
-        "AdminInstance",
+        "AdminInstance subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -170,7 +170,7 @@
         "dist/resources/AdminMemory.js#AdminMemory"
       ],
       "static": [
-        "AdminMemory",
+        "AdminMemory subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -189,7 +189,7 @@
         "dist/resources/AdminMemoryCandidates.js#AdminMemoryCandidates"
       ],
       "static": [
-        "AdminMemoryCandidates",
+        "AdminMemoryCandidates subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -208,7 +208,7 @@
         "dist/resources/AdminPrincipals.js#AdminPrincipals"
       ],
       "static": [
-        "AdminPrincipals",
+        "AdminPrincipals subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -299,7 +299,7 @@
         "dist/resources/AgentCard.js#AgentCard"
       ],
       "static": [
-        "AgentCard",
+        "AgentCard subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -318,7 +318,7 @@
         "dist/resources/AgentKeyRegister.js#AgentKeyRegister"
       ],
       "static": [
-        "AgentKeyRegister",
+        "AgentKeyRegister subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -402,7 +402,7 @@
         "dist/resources/AgentReadPosition.js#AgentReadPosition"
       ],
       "static": [
-        "AgentReadPosition",
+        "AgentReadPosition subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -421,7 +421,7 @@
         "dist/resources/AgentSeed.js#AgentSeed"
       ],
       "static": [
-        "AgentSeed",
+        "AgentSeed subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -463,7 +463,7 @@
         "dist/resources/AttentionQuery.js#AttentionQuery"
       ],
       "static": [
-        "AttentionQuery",
+        "AttentionQuery subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -482,7 +482,7 @@
         "dist/resources/AutoPromoteCandidates.js#AutoPromoteCandidates"
       ],
       "static": [
-        "AutoPromoteCandidates",
+        "AutoPromoteCandidates subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -501,7 +501,7 @@
         "dist/resources/MemoryBootstrap.js#BootstrapMemories"
       ],
       "static": [
-        "BootstrapMemories",
+        "BootstrapMemories subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -540,7 +540,7 @@
         "dist/resources/MemoryConsolidate.js#ConsolidateMemories"
       ],
       "static": [
-        "ConsolidateMemories",
+        "ConsolidateMemories subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -637,7 +637,7 @@
         "dist/resources/Federation.js#FederationInstance"
       ],
       "static": [
-        "FederationInstance",
+        "FederationInstance subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -656,7 +656,7 @@
         "dist/resources/Federation.js#FederationPair"
       ],
       "static": [
-        "FederationPair",
+        "FederationPair subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -675,7 +675,7 @@
         "dist/resources/Federation.js#FederationPeers"
       ],
       "static": [
-        "FederationPeers",
+        "FederationPeers subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -694,7 +694,7 @@
         "dist/resources/Federation.js#FederationRetries"
       ],
       "static": [
-        "FederationRetries",
+        "FederationRetries subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -736,7 +736,7 @@
         "dist/resources/Federation.js#FederationSync"
       ],
       "static": [
-        "FederationSync",
+        "FederationSync subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -755,7 +755,7 @@
         "dist/resources/MemoryFeed.js#FeedMemories"
       ],
       "static": [
-        "FeedMemories",
+        "FeedMemories subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -792,7 +792,7 @@
         "dist/resources/SoulFeed.js#FeedSouls"
       ],
       "static": [
-        "FeedSouls",
+        "FeedSouls subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -811,7 +811,7 @@
         "dist/resources/health.js#Health"
       ],
       "static": [
-        "Health",
+        "Health subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -830,7 +830,7 @@
         "dist/resources/health.js#HealthDetail"
       ],
       "static": [
-        "HealthDetail",
+        "HealthDetail subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1006,7 +1006,7 @@
         "dist/resources/MCPClientMetadata.js#MCPClientMetadata"
       ],
       "static": [
-        "MCPClientMetadata",
+        "MCPClientMetadata subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1025,13 +1025,13 @@
         "dist/resources/Memory.js#Memory"
       ],
       "static": [
-        "Memory",
+        "Memory getResource",
         "Memory @table.static",
         "Resource @Resource.static"
       ],
       "prototype": [
         "Memory afterPutBody allowRead delete deleteLocked deleteRefusalBeforeRead drainAfterRelease get patch patchLocked post postLocked put putLocked putSkillLocked search skillLockIds",
-        "Memory _loadRecord _safetyFlags{get,set} _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate archived{get,set} archivedAt{get,set} archivedBy{get,set} content{get,set} contentHash{get,set} create createdAt{get,set} delete deleteProperty derivedFrom{get,set} doesExist durability{get,set} embeddedContentHash{get,set} embedding{get,set} embeddingModel{get,set} ensureLoaded entities{get,set} expiresAt{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} instanceToken{get,set} invalidate lastReflected{get,set} lastRetrieved{get,set} lock metadata{get,set} originatorInstanceId{get,set} parentId{get,set} patch post promotedAt{get,set} promotedBy{get,set} promotionContentHash{get,set} promotionStatus{get,set} provenance{get,set} publish put retrievalCount{get,set} save search sessionId{get,set} set setRecord skillSubjectId{get,set} source{get,set} subject{get,set} subscribe subtractFrom summary{get,set} supersedes{get,set} tags{get,set} toJSON trigger{get,set} type{get,set} unlock update updatedAt{get,set} usageCount{get,set} validFrom{get,set} validTo{get,set} validate visibility{get,set} writeBackWriteId{get,set}",
+        "Memory _loadRecord _originatorInstanceId{get,set} _safetyFlags{get,set} _setChanges _syncedAt{get,set} _syncedFrom{get,set} _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo agentId{get,set} allowCreate allowDelete allowRead allowUpdate archived{get,set} archivedAt{get,set} archivedBy{get,set} content{get,set} contentHash{get,set} create createdAt{get,set} delete deleteProperty derivedFrom{get,set} doesExist durability{get,set} embeddedContentHash{get,set} embedding{get,set} embeddingModel{get,set} ensureLoaded entities{get,set} expiresAt{get,set} get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} instanceToken{get,set} invalidate kind{get,set} lastReflected{get,set} lastRetrieved{get,set} lock meta{get,set} metadata{get,set} originatorInstanceId{get,set} parentId{get,set} patch post promotedAt{get,set} promotedBy{get,set} promotionContentHash{get,set} promotionStatus{get,set} provenance{get,set} publish put retrievalCount{get,set} save search sessionId{get,set} set setRecord skillSubjectId{get,set} source{get,set} subject{get,set} subscribe subtractFrom summary{get,set} supersedes{get,set} tags{get,set} toJSON trigger{get,set} type{get,set} unlock update updatedAt{get,set} usageCount{get,set} validFrom{get,set} validTo{get,set} validate visibility{get,set} writeBackWriteId{get,set}",
         "Resource @Resource.prototype",
         "(anonymous)"
       ],
@@ -1102,7 +1102,7 @@
         "dist/resources/MemoryArchive.js#MemoryArchive"
       ],
       "static": [
-        "MemoryArchive",
+        "MemoryArchive subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1144,7 +1144,7 @@
         "dist/resources/MemoryDedupStats.js#MemoryDedupStats"
       ],
       "static": [
-        "MemoryDedupStats",
+        "MemoryDedupStats subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1264,7 +1264,7 @@
         "dist/resources/MemoryMaintenance.js#MemoryMaintenance"
       ],
       "static": [
-        "MemoryMaintenance",
+        "MemoryMaintenance subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1302,7 +1302,7 @@
         "dist/resources/MemoryPurge.js#MemoryPurge"
       ],
       "static": [
-        "MemoryPurge",
+        "MemoryPurge subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1321,7 +1321,7 @@
         "dist/resources/MemoryReindex.js#MemoryReindex"
       ],
       "static": [
-        "MemoryReindex",
+        "MemoryReindex subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1386,7 +1386,7 @@
         "dist/resources/Message.js#MessageAck"
       ],
       "static": [
-        "MessageAck",
+        "MessageAck subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1405,7 +1405,7 @@
         "dist/resources/Message.js#MessageDeadLetter"
       ],
       "static": [
-        "MessageDeadLetter",
+        "MessageDeadLetter subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1424,7 +1424,7 @@
         "dist/resources/Message.js#MessageInbox"
       ],
       "static": [
-        "MessageInbox",
+        "MessageInbox subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1443,7 +1443,7 @@
         "dist/resources/Message.js#MessageSweep"
       ],
       "static": [
-        "MessageSweep",
+        "MessageSweep subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1462,7 +1462,7 @@
         "dist/resources/OAuth.js#OAuthAuthorize"
       ],
       "static": [
-        "OAuthAuthorize",
+        "OAuthAuthorize subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1504,7 +1504,7 @@
         "dist/resources/OAuth.js#OAuthMetadata"
       ],
       "static": [
-        "OAuthMetadata",
+        "OAuthMetadata subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1523,7 +1523,7 @@
         "dist/resources/OAuth.js#OAuthRegister"
       ],
       "static": [
-        "OAuthRegister",
+        "OAuthRegister subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1542,7 +1542,7 @@
         "dist/resources/OAuth.js#OAuthRevoke"
       ],
       "static": [
-        "OAuthRevoke",
+        "OAuthRevoke subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1561,7 +1561,7 @@
         "dist/resources/OAuth.js#OAuthToken"
       ],
       "static": [
-        "OAuthToken",
+        "OAuthToken subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1603,7 +1603,7 @@
         "dist/resources/OrgEventCatchup.js#OrgEventCatchup"
       ],
       "static": [
-        "OrgEventCatchup",
+        "OrgEventCatchup subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1622,7 +1622,7 @@
         "dist/resources/OrgEventMaintenance.js#OrgEventMaintenance"
       ],
       "static": [
-        "OrgEventMaintenance",
+        "OrgEventMaintenance subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1764,7 +1764,7 @@
         "dist/resources/PromoteMemoryCandidate.js#PromoteMemoryCandidate"
       ],
       "static": [
-        "PromoteMemoryCandidate",
+        "PromoteMemoryCandidate subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1831,7 +1831,7 @@
         "dist/resources/RecordUsage.js#RecordUsage"
       ],
       "static": [
-        "RecordUsage",
+        "RecordUsage subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1850,7 +1850,7 @@
         "dist/resources/MemoryReflect.js#ReflectMemories"
       ],
       "static": [
-        "ReflectMemories",
+        "ReflectMemories subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1908,7 +1908,7 @@
         "dist/resources/SemanticSearch.js#SemanticSearch"
       ],
       "static": [
-        "SemanticSearch",
+        "SemanticSearch subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -1947,7 +1947,7 @@
         "dist/resources/SkillScan.js#SkillScan"
       ],
       "static": [
-        "SkillScan",
+        "SkillScan subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -2038,7 +2038,7 @@
         "dist/resources/TeamDirectory.js#TeamDirectory"
       ],
       "static": [
-        "TeamDirectory",
+        "TeamDirectory subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -2057,7 +2057,7 @@
         "dist/resources/WorkspaceLatest.js#WorkspaceLatest"
       ],
       "static": [
-        "WorkspaceLatest",
+        "WorkspaceLatest subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -2152,7 +2152,7 @@
       ],
       "static": [
         "a2a",
-        "A2AAdapter connect=assigned",
+        "A2AAdapter connect=assigned subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -2219,6 +2219,7 @@
         "handlers": [
           "flair-auth-middleware",
           "flair-multi-worker-guard",
+          "flair-principal-policy",
           "jsResource"
         ]
       },
@@ -2533,6 +2534,7 @@
         "RETRY_BOUNDS",
         "RETRY_RESOLUTIONS"
       ],
+      "dist/resources/feed-delivery.js": [],
       "dist/resources/flair-agent-role-boot.js": [],
       "dist/resources/grant-visibility.js": [],
       "dist/resources/harper-routing.js": [],
@@ -2555,6 +2557,7 @@
       ],
       "dist/resources/internal-authority.js": [],
       "dist/resources/key-lock.js": [],
+      "dist/resources/agent-write-lock.js": [],
       "dist/resources/mcp-client-metadata-fields.js": [],
       "dist/resources/mcp-handler.js": [],
       "dist/resources/mcp-oauth-env-guard.js": [],
@@ -2566,6 +2569,7 @@
       "dist/resources/memory-bootstrap-lib.js": [],
       "dist/resources/memory-consolidate-lib.js": [],
       "dist/resources/memory-declared-attributes.js": [],
+      "dist/resources/memory-delete-diagnostics.js": [],
       "dist/resources/memory-deletion-history.js": [],
       "dist/resources/memory-durability.js": [],
       "dist/resources/memory-embed-hash.js": [],
@@ -2586,6 +2590,7 @@
       "dist/resources/models-dir.js": [],
       "dist/resources/multi-worker-guard.js": [],
       "dist/resources/oauth-discovery.js": [],
+      "dist/resources/oauth-subscribe-admission.js": [],
       "dist/resources/oauth-wellknown.js": [],
       "dist/resources/object-body-guard.js": [],
       "dist/resources/org-event-catchup-lib.js": [],
@@ -2602,6 +2607,7 @@
       "dist/resources/presence-receipt.js": [
         "PRESENCE_ACTIVITIES"
       ],
+      "dist/resources/principal-policy.js": [],
       "dist/resources/promotion-binding.js": [],
       "dist/resources/promotion-stamp.js": [],
       "dist/resources/protocol-context.js": [],
@@ -2618,6 +2624,7 @@
       "dist/resources/request-transaction.js": [],
       "dist/resources/scoring.js": [],
       "dist/resources/search-readiness.js": [],
+      "dist/resources/search-trace.js": [],
       "dist/resources/seed-ids.js": [],
       "dist/resources/seed-reservation.js": [],
       "dist/resources/semantic-retrieval-core.js": [],
@@ -2631,6 +2638,8 @@
       "dist/resources/skill-write.js": [],
       "dist/resources/sort-comparators.js": [],
       "dist/resources/soul-write-policy.js": [],
+      "dist/resources/subscribe-admission-policy.js": [],
+      "dist/resources/subscribe-admission.js": [],
       "dist/resources/table-helpers.js": [],
       "dist/resources/table-patch-policy.js": [],
       "dist/resources/table-patches.js": [],
@@ -2669,7 +2678,7 @@
       "resources": {
         "oauth": {
           "category": "non-class",
-          "value": "object (anonymous)",
+          "value": "object Object",
           "route": "static",
           "source": "component @harperfast/oauth",
           "suppliers": [],
@@ -2677,7 +2686,9 @@
           "prototype": [
             "(anonymous) get=assigned"
           ],
-          "exportTypes": { "mcp": false },
+          "exportTypes": {
+            "mcp": false
+          },
           "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
         }
       },
@@ -2690,6 +2701,7 @@
               "flair-multi-worker-guard",
               "flair-auth-middleware",
               "authentication",
+              "flair-principal-policy",
               "rest",
               "@harperfast/oauth"
             ]
@@ -2752,7 +2764,7 @@
             "component @harperfast/oauth#OAuthResource"
           ],
           "static": [
-            "OAuthResource buildProviderInfoResponse buildProviderListResponse buildTokenStatusResponse checkDebugAccess configure forbiddenResponse getHookManager getProviders isDebugOnlyRoute notFoundResponse parseRoute reset",
+            "OAuthResource buildProviderInfoResponse buildProviderListResponse buildTokenStatusResponse checkDebugAccess configure forbiddenResponse getHookManager getProviders isDebugOnlyRoute notFoundResponse parseRoute reset subscribe=assigned",
             "Resource @Resource.static"
           ],
           "prototype": [
@@ -2760,7 +2772,9 @@
             "Resource @Resource.prototype",
             "(anonymous)"
           ],
-          "exportTypes": { "mcp": false },
+          "exportTypes": {
+            "mcp": false
+          },
           "deferred": "an OAuth resource whose actions the protocol surface census observes; its output forms are deferred to the output-form coverage checks"
         }
       },
@@ -2773,6 +2787,7 @@
               "flair-multi-worker-guard",
               "flair-auth-middleware",
               "authentication",
+              "flair-principal-policy",
               "rest",
               "@harperfast/oauth"
             ]

@@ -478,6 +478,19 @@ describe("the archive shape matches what flair backup writes", () => {
     expect(refusal(bare).ok).toBe(true);
     expect(refusal(backup(undefined, { note: "extra" })).ok).toBe(true);
   });
+
+  test("a Memory row's meta accepts an object and a string, and each round-trips unchanged", () => {
+    const restored = (meta: unknown): unknown => {
+      const result = parseRestoreArchive(bytes(backup([memory("m-1", { meta })])));
+      if (!result.ok) throw new Error(`expected the archive to parse: ${result.code} ${result.reason}`);
+      const selection = validateRestoreSelection(result.archive);
+      expect(selection.ok).toBe(true);
+      return (result.archive.memories[0] as Row).meta;
+    };
+    const objectMeta = { seq: 1, processUUID: "00000000-0000-4000-8000-000000003040" };
+    expect(restored(objectMeta)).toEqual(objectMeta);
+    expect(restored("a string, not an object")).toBe("a string, not an object");
+  });
 });
 
 // ─── Selection ───────────────────────────────────────────────────────────────
@@ -772,5 +785,45 @@ describe("validateRestoreSelection is all-or-nothing", () => {
     const archive = { version: 1, agents: [], souls: [], memories: [memory("m-1"), memory("m-1", { content: "other" })] } as unknown as RestoreArchive;
     expect(validateRestoreSelection(archive)).toMatchObject({ ok: false, failures: [{ id: "m-1", code: "duplicate-id" }] });
     expect(validateRestoreSelection(archive, ["m-1"])).toMatchObject({ ok: false, failures: [{ id: "m-1", code: "duplicate-id" }] });
+  });
+});
+
+// ─── flair#3435: references that address a declared attribute ───────────────
+
+describe("a restored successor's supersedes reference that addresses a declared attribute is refused", () => {
+  test("a declared-attribute reference fails the row as invalid-row on supersedes", () => {
+    expectOnlyFailure(memory("m-1", { supersedes: "m-2.meta" }), "invalid-row", "supersedes");
+    expectOnlyFailure(memory("m-1", { supersedes: "m-2%252Emeta" }), "invalid-row", "supersedes");
+  });
+
+  test("an encoded attribute suffix in the row id fails admission as invalid-row on id", () => {
+    expectOnlyFailure(memory("m-2%2Emeta"), "invalid-row", "id");
+    expectOnlyFailure(memory("m-2%252Emeta"), "invalid-row", "id");
+  });
+
+  test("an undeclared dotted reference stays admissible (control)", () => {
+    expect(rowFailures(memory("m-1", { supersedes: "m-2.legacy" }))).toEqual([]);
+    expect(rowFailures(memory("m-1", { supersedes: "m-2" }))).toEqual([]);
+  });
+
+  test("one bad late entry refuses the whole selection", () => {
+    const archive = rawBackup([memory("m-1"), memory("m-2"), memory("m-3", { supersedes: "m-3.meta" })]);
+    const result = validateRestoreSelection(archive);
+    expect(result).toMatchObject({ ok: false, code: "entries-refused" });
+    if (!result.ok) {
+      expect(result.failures).toEqual([{ id: "m-3", code: "invalid-row", reason: expect.any(String), field: "supersedes" }]);
+    }
+  });
+});
+
+describe("flair#3435: archive admission refuses an ambiguous supersedes reference", () => {
+  test("a declared-attribute reference on a late row refuses the archive", () => {
+    const result = parseRestoreArchive(bytes(backup([memory("m-2"), memory("m-1", { supersedes: "m-2.meta" })])));
+    expect(result).toMatchObject({ ok: false, code: "invalid-row", location: "/memories/1/supersedes" });
+    if (!result.ok) expect(result.reason).toContain("supersedes reference addresses a declared Memory attribute");
+  });
+
+  test("an undeclared dotted reference still parses (control)", () => {
+    expect(parseRestoreArchive(bytes(backup([memory("m-2"), memory("m-1", { supersedes: "m-2.legacy" })]))).ok).toBe(true);
   });
 });

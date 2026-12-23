@@ -65,7 +65,8 @@ import { txnPausePoint } from "./txn-pause-point.js";
 
 import { randomUUID } from "node:crypto";
 import { Resource, databases, logger } from "harper";
-import { annotatedCallerIsAdmin, allowVerified } from "./agent-auth.js";
+import { annotatedCallerIsAdmin, allowVerified, resolveAgentAuth } from "./agent-auth.js";
+import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { resolveReflectActor } from "./memory-reflect-lib.js";
 import { agentContext } from "./in-process.js";
 import {
@@ -275,11 +276,16 @@ export class AutoPromoteCandidates extends Resource {
     // ── Identity / actor resolution (own candidates only, unless admin) ────────
     const ctx = (this as any).getContext?.();
     const request = ctx?.request ?? ctx;
+    // The caller's principal policy, before its admin flag is taken: a direct
+    // in-process call reaches post without allowCreate.
+    const verdict = await policyDecisionOrAnswer(resolveAgentAuth(ctx));
+    if (verdict instanceof Response) return verdict;
     const actorId: string | undefined = request?.tpsAgent;
-    const callerIsAdmin: boolean =
-      request?.tpsAgentIsAdmin === true || (await annotatedCallerIsAdmin(request));
+    const callerIsAdmin =
+      request?.tpsAgentIsAdmin === true || (await policyDecisionOrAnswer(annotatedCallerIsAdmin(request)));
+    if (callerIsAdmin instanceof Response) return callerIsAdmin;
 
-    const actorResolution = resolveReflectActor({ bodyAgentId, actorId, callerIsAdmin });
+    const actorResolution = resolveReflectActor({ bodyAgentId, actorId, callerIsAdmin: callerIsAdmin === true });
     if (actorResolution.error) {
       return new Response(JSON.stringify(actorResolution.error.body), { status: actorResolution.error.status });
     }
@@ -593,3 +599,7 @@ export class AutoPromoteCandidates extends Resource {
     };
   }
 }
+
+// flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
+import { admitResourceSubscriptions } from "./subscribe-admission.js";
+admitResourceSubscriptions(AutoPromoteCandidates);

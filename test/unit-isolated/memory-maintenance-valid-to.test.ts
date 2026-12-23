@@ -96,7 +96,11 @@ mock.module("harper", () => ({
     delete: deletePointer,
   } } },
 }));
-mock.module("../../resources/agent-auth.js", () => ({ annotatedCallerIsAdmin: async () => false }));
+mock.module("../../resources/agent-auth.js", () => ({
+  annotatedCallerIsAdmin: async () => false,
+  allowVerified: async () => true,
+  resolveAgentAuth: async () => ({ kind: "agent", agentId: AGENT, isAdmin: false }),
+}));
 mock.module("../../resources/bm25-index-service.js", () => ({
   noteMemoryUpsert, noteMemoryDelete,
   bm25IndexInRetrievalPath: () => false,
@@ -112,7 +116,7 @@ async function maintainRaw(data: { dryRun?: boolean; agentId?: string } = {}, ad
   const resource = new MemoryMaintenance();
   const ctx = { request: { tpsAgent: AGENT, tpsAgentIsAdmin: admin }, transaction: requestTransaction };
   resource.getContext = () => ctx;
-  expect(resource.allowCreate()).toBe(true);
+  expect(await resource.allowCreate()).toBe(true);
   const result = await resource.post(data);
   expect(ctx.transaction).toBe(requestTransaction);
   expect(requestTransaction.open).toBe(1);

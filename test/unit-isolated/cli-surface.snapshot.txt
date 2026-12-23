@@ -2941,7 +2941,7 @@ flair presence set
   usage: [options]
   options:
     --activity <activity>
-      description: Activity type (coding|reviewing|planning|debugging|idle)
+      description: Activity type (coding|reviewing|planning|debugging|waiting|idle)
       attr: activity
     --task <text>
       description: Short description of what you're working on
@@ -6618,7 +6618,7 @@ Set your agent's current activity and task (POST /Presence)
 
 Options:
   --activity <activity>  Activity type
-                         (coding|reviewing|planning|debugging|idle)
+                         (coding|reviewing|planning|debugging|waiting|idle)
   --task <text>          Short description of what you're working on
   --agent <id>           Agent ID (env: FLAIR_AGENT_ID)
   --port <port>          Harper HTTP port

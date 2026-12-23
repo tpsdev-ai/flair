@@ -1232,6 +1232,72 @@ describe("wait-for-harper.mjs", () => {
     expect(smoke?.env?.HARPER_START_BUDGET_S).toBe("300");
   });
 
+  test("the image cache step runs between tag resolution and docker run in both workflows, and the action's steps match", () => {
+    interface Step {
+      id?: string;
+      if?: unknown;
+      uses?: string;
+      run?: string;
+      shell?: string;
+      env?: Record<string, string>;
+      with?: Record<string, string>;
+    }
+    interface Workflow {
+      jobs: Record<string, { steps?: Step[] }>;
+    }
+    const read = (path: string) => loadYaml(readFileSync(join(REPO, ".github", "workflows", path), "utf8")) as Workflow;
+    const ACTION = "./.github/actions/harper-image";
+
+    for (const [file, job] of [
+      ["test.yml", "test-integration"],
+      ["smoke.yml", "smoke"],
+    ] as const) {
+      const steps = read(file).jobs[job]?.steps ?? [];
+      const actionAt = steps.flatMap((step, at) => (step.uses === ACTION ? [at] : []));
+      expect(actionAt.length).toBe(1);
+      const action = steps[actionAt[0] ?? -1];
+      expect(action?.if).toBeUndefined();
+      expect(action?.with?.tag).toBe("${{ steps.harper-image.outputs.tag }}");
+
+      const tagAt = steps.findIndex((step) => step.id === "harper-image");
+      const runAt = steps.findIndex((step) => step.run?.includes("docker run") === true);
+      expect(tagAt).toBeGreaterThanOrEqual(0);
+      expect(runAt).toBeGreaterThan(tagAt);
+      expect(actionAt[0] ?? -1).toBeGreaterThan(tagAt);
+      expect(actionAt[0] ?? -1).toBeLessThan(runAt);
+    }
+
+    // The action's steps, names aside, exactly: the pinned cache step, then the
+    // load step on a hit and the single pull-and-save step on a miss, both run by
+    // bash with the tag from env.
+    const action = loadYaml(
+      readFileSync(join(REPO, ".github", "actions", "harper-image", "action.yml"), "utf8"),
+    ) as { runs: { using: string; steps: Array<Step & { name?: string }> } };
+    expect(action.runs.using).toBe("composite");
+    expect(action.runs.steps.map(({ name: _name, ...step }) => step)).toEqual([
+      {
+        id: "cache",
+        uses: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+        with: {
+          path: "${{ runner.temp }}/harper-image-${{ inputs.tag }}.tar",
+          key: "harper-image-${{ inputs.tag }}",
+        },
+      },
+      {
+        if: "steps.cache.outputs.cache-hit == 'true'",
+        shell: "bash",
+        env: { TAG: "${{ inputs.tag }}" },
+        run: 'docker load -i "$RUNNER_TEMP/harper-image-$TAG.tar"',
+      },
+      {
+        if: "steps.cache.outputs.cache-hit != 'true'",
+        shell: "bash",
+        env: { TAG: "${{ inputs.tag }}" },
+        run: 'image="harperfast/harper:$TAG"\ndocker pull "$image"\ndocker save -o "$RUNNER_TEMP/harper-image-$TAG.tar" "$image"\n',
+      },
+    ]);
+  });
+
   test("(i) a commented-out or echoed waiter line is not a call", () => {
     const call = `node ${WAITER} \\\n  --container harper-flair \\\n  --url http://localhost:9926/Health`;
     expect(waiterCalls(call).length).toBe(1);

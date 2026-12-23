@@ -237,8 +237,19 @@ addAdminPassOptions(
     if (opts.includeKey) {
       const keyPath = privKeyPath(agentId, opts.keysDir);
       if (existsSync(keyPath)) {
-        privateKey = readFileSync(keyPath, "utf-8").trim();
-        console.log("  Including private key (base64-encoded in export)");
+        const raw = readFileSync(keyPath);
+        if (raw.length === 0) {
+          console.warn(`  Warning: key file is empty at ${keyPath} — skipping key export`);
+        } else {
+          try {
+            const { decodeEd25519SeedBytes } = await import("../lib/agent-export-private-key.js");
+            privateKey = decodeEd25519SeedBytes(raw, keyPath).toString("base64");
+            console.log("  Including private key (base64-encoded in export)");
+          } catch (err: unknown) {
+            console.error(`Error: could not read key file ${keyPath}: ${err instanceof Error ? err.message : String(err)}`);
+            process.exit(1);
+          }
+        }
       } else {
         console.warn(`  Warning: key file not found at ${keyPath} — skipping key export`);
       }

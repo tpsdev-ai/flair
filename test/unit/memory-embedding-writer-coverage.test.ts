@@ -137,6 +137,7 @@ add("hit-tracking", [
   "writer:table.put#1",
   "writer:table.delete#1",
 ], "OTHER_TABLE", "MemoryHitStat ledger and in-memory maps — not a Memory writer.");
+add("auth-middleware", ["writer:request.headers?.delete#1", "writer:request.headers?.delete#2"], "OTHER_TABLE", "Removes a refused principal's Authorization and session Cookie headers from the request on public metadata (flair#2084): a Harper request header, not a Memory writer.");
 add("auth-middleware", ["writer:writeBackCommittedRow#1"], "LOCAL",
   "Embedding backfill: an incremental update of embedding, embeddingModel and embeddedContentHash for a locally computed vector and getModelId() (flair#2470, flair#2573), under the id's per-id Memory write lock: one non-waiting acquisition per attempt, after that attempt's vector is computed; a retry acquires it again (flair#2478); noteWriteStamp after the commit.");
 

@@ -383,3 +383,115 @@ describe("non-dry-run flair restore --replace refuses the Soul write rules it co
     expect(await row("Memory", memoryId)).toMatchObject({ agentId: agent, content: "an ordinary note" });
   }, 300_000);
 });
+
+// flair#2084: restore refuses an archived Agent kind other than absent,
+// "agent" or "human" before the command action sends any request, in merge
+// and replace; replace reads
+// each archived Agent's live row before its deletes and stops on a stored kind
+// that may not act, so the live Memory and Soul rows survive.
+describe("flair#2084 — restore refuses an Agent kind that may not act", () => {
+  const run = (archive: string, home: string, ...extra: string[]) =>
+    runCli(["restore", archive, ...extra, "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+
+  /** A legacy Agent with a display name, backed up, then its live display name changed. */
+  async function mergeArchive(agent: string, kind: string): Promise<{ home: string; archive: string }> {
+    const home = tempDir("flair-2084-restore-home-");
+    await seedAgent(agent);
+    await op({ operation: "upsert", table: "Agent", records: [{ id: agent, displayName: "archived display" }] });
+    const archive = await backup(home, `${agent}.json`, agent);
+    rewriteArchive(archive, (parsed) => { parsed.agents[0].kind = kind; });
+    await op({ operation: "upsert", table: "Agent", records: [{ id: agent, displayName: "live display" }] });
+    return { home, archive };
+  }
+
+  test("restore-merge:reject-archived-surface", async () => {
+    const agent = "kind-restore-merge-r";
+    const { home, archive } = await mergeArchive(agent, "surface");
+    const restored = await run(archive, home);
+    expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(1);
+    expect(restored.stderr).toContain(`Agent ${agent} (agent ${agent}): invalid_agent_kind: the supplied Agent kind "surface"`);
+    expect(restored.stdout).not.toContain("Restore complete");
+    const live = await row("Agent", agent);
+    expect(live.displayName, "the refused restore wrote the archived Agent").toBe("live display");
+    expect(live.kind).toBeUndefined();
+  }, 300_000);
+
+  test("restore-merge:write-human", async () => {
+    const agent = "kind-restore-merge-c";
+    const { home, archive } = await mergeArchive(agent, "human");
+    const restored = await run(archive, home);
+    expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(0);
+    expect(restored.stdout).toContain("Restore complete");
+    const live = await row("Agent", agent);
+    expect(live.displayName).toBe("archived display");
+    expect(live.kind).toBe("human");
+  }, 300_000);
+
+  /**
+   * A legacy Agent with one Memory and one Soul, backed up; the live Memory and
+   * Soul then get distinctive content, and the live Agent's stored kind is set
+   * to `liveKind` when given.
+   */
+  async function replaceArchive(agent: string, liveKind?: string): Promise<{ home: string; archive: string; soulId: string; memoryId: string }> {
+    const home = tempDir("flair-2084-restore-home-");
+    const soulId = `${agent}:identity`;
+    const memoryId = `${agent}:note`;
+    await seedAgent(agent);
+    expect(await operatorPut(`/Soul/${encodeURIComponent(soulId)}`, {
+      id: soulId, agentId: agent, key: "identity", value: "the archived soul value", durability: "permanent", createdAt: CREATED_AT,
+    })).toBeLessThan(300);
+    expect(await operatorPut(`/Memory/${encodeURIComponent(memoryId)}`, {
+      id: memoryId, agentId: agent, content: "the archived memory note", durability: "persistent", createdAt: CREATED_AT,
+    })).toBeLessThan(300);
+    const archive = await backup(home, `${agent}.json`, agent);
+    rewriteArchive(archive, (parsed) => {
+      const soul = (parsed.souls as any[]).find((candidate) => String(candidate.id) === soulId);
+      if (!soul) throw new Error(`archive has no Soul ${soulId}`);
+      delete soul.createdAt;
+    });
+    await op({ operation: "upsert", table: "Soul", records: [{ id: soulId, value: `live-only soul ${agent} 7f3a` }] });
+    await op({ operation: "upsert", table: "Memory", records: [{ id: memoryId, content: `live-only memory ${agent} 9c1e` }] });
+    if (liveKind !== undefined) await op({ operation: "upsert", table: "Agent", records: [{ id: agent, kind: liveKind }] });
+    return { home, archive, soulId, memoryId };
+  }
+
+  test("restore-replace:reject-surface-before-delete", async () => {
+    const agent = "kind-restore-replace-r";
+    const { home, archive, soulId, memoryId } = await replaceArchive(agent, "surface");
+    const restored = await run(archive, home, "--replace");
+    expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(1);
+    assertNothingDeleted(restored);
+    expect(restored.stderr).toContain(`Agent ${agent} (agent ${agent}): the live row's stored kind may not act (surface_principal_dormant)`);
+    expect(restored.stderr).toContain("No rows were deleted.");
+    expect((await row("Soul", soulId))?.value, "the live Soul did not survive the refusal").toBe(`live-only soul ${agent} 7f3a`);
+    expect((await row("Memory", memoryId))?.content, "the live Memory did not survive the refusal").toBe(`live-only memory ${agent} 9c1e`);
+    expect((await row("Agent", agent))?.kind).toBe("surface");
+  }, 300_000);
+
+  // A live Agent the archive names but the instance no longer has: the
+  // preflight's 404 continues, the deletes run, and the Agent PUT answers its
+  // own 404 (a PUT updates an existing row), so the restore exits nonzero.
+  test("restore-replace:continue-past-missing-live-agent", async () => {
+    const agent = "kind-restore-replace-gone";
+    const { home, archive } = await replaceArchive(agent);
+    await op({ operation: "delete", table: "Agent", ids: [agent] });
+    const restored = await run(archive, home, "--replace");
+    expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(1);
+    expect(restored.stderr).not.toContain("the replace stopped before any delete");
+    expect(restored.stdout).toContain("Deleting existing data");
+    expect(restored.stderr).toContain("404");
+    expect(await row("Agent", agent)).toBeUndefined();
+  }, 300_000);
+
+  test("restore-replace:write-absent-kind", async () => {
+    const agent = "kind-restore-replace-c";
+    const { home, archive, soulId, memoryId } = await replaceArchive(agent);
+    const restored = await run(archive, home, "--replace");
+    expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(0);
+    expect(restored.stdout).toContain("Deleting existing data");
+    expect(restored.stdout).toContain("Restore complete");
+    expect((await row("Soul", soulId))?.value).toBe("the archived soul value");
+    expect((await row("Memory", memoryId))?.content).toBe("the archived memory note");
+    expect((await row("Agent", agent))?.kind).toBeUndefined();
+  }, 300_000);
+});

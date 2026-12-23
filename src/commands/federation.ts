@@ -1994,7 +1994,7 @@ export function register(program: Command): void {
         const r = await api("GET", "/FederationPeers", undefined, baseUrl ? { baseUrl } : undefined);
         peers = r.peers ?? [];
       } catch (e: any) {
-        results.push({ host: "/FederationPeers", port: null, status: "fail", detail: e.message });
+        results.push({ host: "/FederationPeers", port: null, status: "fail", detail: formatPeerReadError(e) });
       }
 
       for (const p of peers) {
@@ -2652,7 +2652,7 @@ export function register(program: Command): void {
         const r = await api("GET", "/FederationPeers", undefined, baseUrl ? { baseUrl } : undefined);
         peers = r.peers ?? [];
       } catch (e: any) {
-        console.error(`Error fetching peers: ${e.message}`);
+        console.error(`Error fetching peers: ${formatPeerReadError(e)}`);
         process.exit(1);
       }
 

@@ -281,17 +281,53 @@ describe("flair#2139 S2c (2) — protected reindex fields", () => {
     }, 120_000);
   }
 
+  for (const field of ["meta", "metadata"] as const) {
+    test(`a body ${field}:null over a row with no ${field} is refused without changing the stored row`, async () => {
+      const id = nextId(`presence-${field}`);
+      await ops({ operation: "upsert", database: "flair", table: "Memory", records: [{
+        id, agentId: A.id, content: "original", durability: "standard", visibility: "private", createdAt: now(),
+      }] });
+      const stored = await memoryRow(id);
+      expect(Object.hasOwn(stored, field)).toBe(false);
+      const before = structuredClone(stored);
+      const result = await call(ADMIN_AGENT, "PUT", memPath(id), { ...stored, [field]: null, _reindex: true });
+      expect(result.status, result.text).toBe(409);
+      expect(JSON.parse(result.text)).toEqual({
+        error: "reindex_would_change_row",
+        message: `the _reindex re-PUT may not change '${field}'`,
+      });
+      const after = await memoryRow(id);
+      expect(after).toEqual(before);
+      expect(Object.hasOwn(after, field)).toBe(false);
+    }, 120_000);
+  }
+
+  test("a body with no meta over a row with no meta succeeds and adds none", async () => {
+    const id = nextId("presence-control");
+    await ops({ operation: "upsert", database: "flair", table: "Memory", records: [{
+      id, agentId: A.id, content: "original", durability: "standard", visibility: "private", createdAt: now(),
+    }] });
+    const stored = await memoryRow(id);
+    expect(Object.hasOwn(stored, "meta")).toBe(false);
+    const result = await call(ADMIN_AGENT, "PUT", memPath(id), { ...stored, _reindex: true });
+    expect(result.status, result.text).toBeLessThan(300);
+    expect(Object.hasOwn(await memoryRow(id), "meta")).toBe(false);
+  }, 120_000);
+
   for (const kind of ["skill", "plain"]) {
     test(`a same-values ${kind} re-PUT succeeds`, async () => {
       const id = nextId(`${kind}-same-values`);
       await ops({ operation: "upsert", database: "flair", table: "Memory", records: [{
         id, agentId: A.id, content: "original", tags: [kind === "skill" ? "skill" : "note"],
         metadata: JSON.stringify({ source: "original" }), durability: "persistent", visibility: "shared", createdAt: now(),
+        meta: { seq: 1, sessionId: "s", origin: { host: "host-a", pid: 7 } },
         ...(kind === "skill" ? { skillSubjectId: id, trigger: "when original" } : {}),
         archived: true, archivedAt: "2020-01-01T00:00:00.000Z", archivedBy: A.id,
       }] });
       const stored = await memoryRow(id);
-      const result = await call(ADMIN_AGENT, "PUT", memPath(id), { ...stored, _reindex: true });
+      expect(stored.meta).toEqual({ seq: 1, sessionId: "s", origin: { host: "host-a", pid: 7 } });
+      const reorderedMeta = { origin: { pid: 7, host: "host-a" }, sessionId: "s", seq: 1 };
+      const result = await call(ADMIN_AGENT, "PUT", memPath(id), { ...stored, meta: reorderedMeta, _reindex: true });
       expect(result.status, result.text).toBeLessThan(300);
       expect(await memoryRow(id)).toMatchObject(stored);
       expect(await versionsOf(id)).toEqual([]);

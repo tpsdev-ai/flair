@@ -486,6 +486,18 @@ function exemption(added: string, expires: string): Record<string, unknown> {
   };
 }
 
+/** One well-formed dated exemption for a package the fixture does not pin. */
+function ghostExemption(version: string): Record<string, unknown> {
+  return {
+    package: "ghost-dep",
+    version,
+    ghsa: ["GHSA-1234-5678-9abc"],
+    added: "2026-01-01",
+    expires: "2099-01-01",
+    reason: "fixture: names a package the gate does not check",
+  };
+}
+
 /**
  * Run the gate as its own process. Async on purpose: the too-fresh cases serve
  * the child's registry request from this same process, and a synchronous spawn
@@ -1263,6 +1275,64 @@ describe("CLI — a pin through overrides and the dated exemption", () => {
     }
   }, 30_000);
 
+  it("reports an unexpired exemption whose version the registry reports as old as unused", async () => {
+    const root = writeOverrideFixtureRepo(join(scratch, "override-exempt-aged"), { [FIXTURE_DEP]: FIXTURE_VERSION });
+    writeAllowlist(root, [exemption("2026-01-01", "2099-01-01")]);
+    const registry = registryWithTimes({ [FIXTURE_VERSION]: OLD_TIME });
+    try {
+      const { exitCode, output } = await runGate(CLI_SCRIPT, {
+        FLAIR_CHECK_DEP_AGES_ROOT: root,
+        FLAIR_NPM_REGISTRY: registry.url,
+      });
+      expect(output).toContain("Unused bake-time exemption(s)");
+      expect(output).toContain(`${FIXTURE_DEP}@${FIXTURE_VERSION}`);
+      expect(exitCode).toBe(0);
+    } finally {
+      registry.stop();
+    }
+  }, 30_000);
+
+  it("applies an exemption for a fresh version and does not list it as unused", async () => {
+    const root = writeOverrideFixtureRepo(join(scratch, "override-exempt-applied"), { [FIXTURE_DEP]: FIXTURE_VERSION });
+    writeAllowlist(root, [exemption("2026-01-01", "2099-01-01")]);
+    const registry = registryWithTimes({ [FIXTURE_VERSION]: FRESH_TIME });
+    try {
+      const { exitCode, output } = await runGate(CLI_SCRIPT, {
+        FLAIR_CHECK_DEP_AGES_ROOT: root,
+        FLAIR_NPM_REGISTRY: registry.url,
+      });
+      expect(output).toContain(`1 exemption(s) applied: ${FIXTURE_DEP}@${FIXTURE_VERSION}.`);
+      expect(output).not.toContain("Unused bake-time exemption(s)");
+      expect(exitCode).toBe(0);
+    } finally {
+      registry.stop();
+    }
+  }, 30_000);
+
+  it("reports an exemption for a package the gate does not check as unused", async () => {
+    const root = writeOverrideFixtureRepo(join(scratch, "override-exempt-unchecked"), { [FIXTURE_DEP]: FIXTURE_VERSION });
+    writeAllowlist(root, [{
+      package: "ghost-dep",
+      version: "9.9.9",
+      ghsa: ["GHSA-1234-5678-9abc"],
+      added: "2026-01-01",
+      expires: "2099-01-01",
+      reason: "fixture: names a package the gate does not check",
+    }]);
+    const registry = registryWithTimes({ [FIXTURE_VERSION]: OLD_TIME });
+    try {
+      const { exitCode, output } = await runGate(CLI_SCRIPT, {
+        FLAIR_CHECK_DEP_AGES_ROOT: root,
+        FLAIR_NPM_REGISTRY: registry.url,
+      });
+      expect(output).toContain("or is no longer checked");
+      expect(output).toContain("ghost-dep@9.9.9");
+      expect(exitCode).toBe(0);
+    } finally {
+      registry.stop();
+    }
+  }, 30_000);
+
   it("exits 2 on an expired exemption, making no registry request", async () => {
     const root = writeOverrideFixtureRepo(join(scratch, "override-expired"), { [FIXTURE_DEP]: FIXTURE_VERSION });
     writeAllowlist(root, [exemption("2020-01-01", "2020-01-02")]);
@@ -1346,6 +1416,85 @@ describe("CLI — a pin through overrides and the dated exemption", () => {
     } finally {
       registry.stop();
     }
+  }, 30_000);
+});
+
+describe("CLI — unused exemptions are reported only after every fail-closed exit", () => {
+  it("names an unused exemption when no dependency is checked, and asks no registry", async () => {
+    const root = writeOverrideFixtureRepo(join(scratch, "unused-empty-scan"), {});
+    writeAllowlist(root, [ghostExemption("9.9.9")]);
+    // A live registry: the discriminating assertion is that nothing asked it.
+    const registry = freshRegistry();
+    try {
+      const { exitCode, output } = await runGate(CLI_SCRIPT, {
+        FLAIR_CHECK_DEP_AGES_ROOT: root,
+        FLAIR_NPM_REGISTRY: registry.url,
+      });
+      expect(output).toContain("No external dependency versions to check");
+      expect(output).toContain("Unused bake-time exemption(s)");
+      expect(output).toContain("ghost-dep@9.9.9");
+      expect(registry.requests).toEqual([]);
+      expect(exitCode).toBe(0);
+    } finally {
+      registry.stop();
+    }
+  }, 30_000);
+
+  it("lists an applied exemption neither as unused nor by a same-name other version", async () => {
+    const root = writeOverrideFixtureRepo(join(scratch, "unused-mixed"), { [FIXTURE_DEP]: FIXTURE_VERSION });
+    writeAllowlist(root, [
+      exemption("2026-01-01", "2099-01-01"),
+      { ...exemption("2026-01-01", "2099-01-01"), version: "0.9.0" },
+      ghostExemption("1.0.0"),
+    ]);
+    const registry = registryWithTimes({ [FIXTURE_VERSION]: FRESH_TIME });
+    try {
+      const { exitCode, output } = await runGate(CLI_SCRIPT, {
+        FLAIR_CHECK_DEP_AGES_ROOT: root,
+        FLAIR_NPM_REGISTRY: registry.url,
+      });
+      expect(output).toContain(`1 exemption(s) applied: ${FIXTURE_DEP}@${FIXTURE_VERSION}.`);
+      expect(output).toContain("Unused bake-time exemption(s)");
+      const unused = output.slice(output.indexOf("Unused bake-time exemption(s)"));
+      const listed = unused
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("fixture-dep@") || line.startsWith("ghost-dep@"))
+        .map((line) => line.split(" ")[0]);
+      expect(listed.sort()).toEqual([`${FIXTURE_DEP}@0.9.0`, "ghost-dep@1.0.0"]);
+      expect(exitCode).toBe(0);
+    } finally {
+      registry.stop();
+    }
+  }, 30_000);
+
+  it("reports no unused exemption when a fresh pin fails the policy", async () => {
+    const root = writeOverrideFixtureRepo(join(scratch, "unused-fresh-fail"), { [FIXTURE_DEP]: FIXTURE_VERSION });
+    writeAllowlist(root, [ghostExemption("1.0.0")]);
+    const registry = registryWithTimes({ [FIXTURE_VERSION]: FRESH_TIME });
+    try {
+      const { exitCode, output } = await runGate(CLI_SCRIPT, {
+        FLAIR_CHECK_DEP_AGES_ROOT: root,
+        FLAIR_NPM_REGISTRY: registry.url,
+      });
+      expect(output).toContain("Dependency versions younger than the bake-time policy");
+      expect(output).not.toContain("Unused bake-time exemption(s)");
+      expect(exitCode).toBe(1);
+    } finally {
+      registry.stop();
+    }
+  }, 30_000);
+
+  it("reports no unused exemption when an allowlisted dep's fetch fails", async () => {
+    const root = writeOverrideFixtureRepo(join(scratch, "unused-fetch-fail"), { [FIXTURE_DEP]: FIXTURE_VERSION });
+    writeAllowlist(root, [exemption("2026-01-01", "2099-01-01")]);
+    const { exitCode, output } = await runGate(CLI_SCRIPT, {
+      FLAIR_CHECK_DEP_AGES_ROOT: root,
+      FLAIR_NPM_REGISTRY: "http://127.0.0.1:1",
+    });
+    expect(output).toContain("Failed to fetch publish times");
+    expect(output).not.toContain("Unused bake-time exemption(s)");
+    expect(exitCode).toBe(2);
   }, 30_000);
 });
 

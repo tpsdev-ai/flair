@@ -32,10 +32,12 @@
  * test/integration/patch-updates-existing-rows.test.ts enumerates every table in
  * the database at runtime and fails if a non-admin PATCH creates a row in any.
  *
- * This module has no imports, so it is unit-tested directly
+ * This module imports only resources/principal-policy.ts, which has no
+ * imports, so it is unit-tested directly
  * (test/unit/table-patch-policy.test.ts); the dependencies it needs are passed
  * in by resources/table-patches.ts.
  */
+import { isPrincipalPolicyRefusal } from "./principal-policy.js";
 
 /** The caller verdict the guard decides on (resources/agent-auth.ts's AgentAuthVerdict). */
 export type PatchCaller =
@@ -111,7 +113,9 @@ export function guardTablePatches(
           let caller: PatchCaller;
           try {
             caller = await deps.resolveAuth(this.getContext?.());
-          } catch {
+          } catch (err) {
+            // The principal policy's own refusal keeps its status and code (flair#2084).
+            if (isPrincipalPolicyRefusal(err)) throw err;
             throw unverifiedPatchCallerRefusal(name);
           }
           const refusal = patchCreateRefusal(name, caller);

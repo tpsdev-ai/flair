@@ -26,6 +26,8 @@ import {
 } from "../lib/instance-credential-send.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
+import { describeAgentKind } from "../lib/principal-kind.js";
+import { decodeEd25519SeedBytes, decodeExportedPrivateKey } from "../lib/agent-export-private-key.js";
 import { SOUL_SCOPE_FIELDS_REFUSAL, suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
 import * as render from "../render.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -198,9 +200,9 @@ addAdminPassOptions(
   .action(async (importPath, opts) => {
     const baseUrl: string = opts.url ?? `http://127.0.0.1:${resolveHttpPort(opts)}`;
     const opsPort = resolveOpsPort(opts);
-    // Resolve where the Agent record is seeded. The Agent goes through the ops
-    // API (the REST surface has no Agent POST handler), so a remote --url import
-    // must NOT silently seed on localhost (#514 — split import). Precedence:
+    // Resolve where the Agent record is seeded. The Agent is seeded through the
+    // ops API, so a remote --url import must NOT silently seed on localhost
+    // (#514 — split import). Precedence:
     //   1. --ops-target / FLAIR_OPS_TARGET → use directly
     //   2. --url given → derive ops URL from it (port-1 convention)
     //   3. neither → localhost opsPort (preserves local default)
@@ -236,6 +238,25 @@ addAdminPassOptions(
       console.error(`Error: ${invalidAgentIdMessage(agentId)}`);
       process.exit(1);
     }
+    // flair#2084 — import registers an agent principal: an exported kind other
+    // than absent or "agent" is refused here, before any key is prepared.
+    const exportedKind: unknown = data.agent?.kind;
+    if (exportedKind !== undefined && exportedKind !== "agent") {
+      console.error(
+        `Error: agent '${agentId}' was exported with kind ${describeAgentKind(exportedKind)}; import registers only an agent principal (kind absent or "agent"), ` +
+        `and importing a human principal's export is not supported. Nothing was imported. ` +
+        `\`flair principal add --kind human -- ${agentId}\` registers a human principal without importing the export's data.`,
+      );
+      process.exit(1);
+    }
+
+    let importedPrivateKey: Uint8Array | undefined;
+    try {
+      importedPrivateKey = decodeExportedPrivateKey(data.privateKey);
+    } catch (err: unknown) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
 
     console.log(`Importing agent '${agentId}'...`);
 
@@ -244,30 +265,33 @@ addAdminPassOptions(
     const privPath = privKeyPath(agentId, keysDir);
 
     let keyFile: AgentKeyFileContents;
+    let keySeedBytes: Buffer;
     try {
       ensureAgentKeysDir(keysDir);
       keyFile = readOrCreateAgentKey(privPath, () => {
-        if (data.privateKey) return data.privateKey;
+        if (importedPrivateKey) return importedPrivateKey;
         const kp = nacl.sign.keyPair();
         return Buffer.from(kp.secretKey.slice(0, 32));
       });
+      try {
+        keySeedBytes = decodeEd25519SeedBytes(keyFile.bytes, privPath);
+      } catch (decodeErr: unknown) {
+        const detail = decodeErr instanceof Error ? decodeErr.message : String(decodeErr);
+        throw new Error(`existing private key file ${privPath} is not a valid Ed25519 key (${detail})`, { cause: decodeErr });
+      }
     } catch (err: unknown) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
     }
 
     if (keyFile.created) {
-      console.log(data.privateKey ? `  Key restored: ${privPath}` : `  New key generated: ${privPath}`);
+      console.log(importedPrivateKey ? `  Key restored: ${privPath}` : `  New key generated: ${privPath}`);
     } else {
       console.log(`  Using existing key: ${privPath}`);
     }
 
     // Read public key for registration
-    const seed = Buffer.from(keyFile.bytes);
-    const decodedSeed = seed.length === 32 ? seed : Buffer.from(seed.toString("utf-8").trim(), "base64");
-    const pubKey = decodedSeed.length === 32
-      ? nacl.sign.keyPair.fromSeed(new Uint8Array(decodedSeed)).publicKey
-      : nacl.sign.keyPair.fromSeed(new Uint8Array(decodedSeed.subarray(0, 32))).publicKey;
+    const pubKey = nacl.sign.keyPair.fromSeed(new Uint8Array(keySeedBytes)).publicKey;
     const pubKeyB64url = b64url(pubKey);
 
     // The admin password goes only through this command's credential guard,

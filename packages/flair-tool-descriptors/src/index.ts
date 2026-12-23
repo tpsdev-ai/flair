@@ -805,6 +805,28 @@ export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     },
     "outputShape": "Invariant acknowledgement { recorded:true } — byte-identical regardless of how many ids counted (no id enumeration, Sherlock)."
   },
+  {
+    "name": "presence_set",
+    "description": "Set this agent's presence activity and a short task immediately, without waiting for the heartbeat interval. A `waiting` activity marks a pending wait on a person; the task carries what is needed, up to 200 UTF-16 code units.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "activity": {
+          "type": "string",
+          "enum": ["coding", "reviewing", "planning", "debugging", "waiting", "idle"],
+          "description": "The activity to report."
+        },
+        "task": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "What the agent is working on or waiting for (max 200 UTF-16 code units)."
+        }
+      },
+      "required": ["activity"]
+    },
+    "outputShape": "Acknowledgement { activity, currentTask } for the stored presence write.",
+    "native": false
+  },
 ] as const satisfies readonly ToolDescriptor[];
 
 export const NATIVE_TOOL_DESCRIPTORS: readonly ToolDescriptor[] =

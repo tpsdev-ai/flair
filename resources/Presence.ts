@@ -43,6 +43,7 @@ import { agentRecordIsAdmin } from "./agent-admin.js";
 import { WINDOW_MS, importEd25519Key, b64ToArrayBuffer, parseTpsEd25519Header } from "./ed25519-auth.js";
 import { isKnownAgentReplay, claimAgentNonce } from "./replay-store.js";
 import { currentInstanceId } from "./instance-identity.js";
+import { requirePrincipalPolicy, principalPolicyResponse } from "./principal-policy.js";
 import { applyOriginatorInstanceIdWith, resolveStoredRow } from "./originator-instance.js";
 // The receipt validator shares the POST heartbeat's activity vocabulary and
 // currentTask cap; aliased to this file's existing names.
@@ -605,6 +606,11 @@ export class Presence extends (databases as any).flair.Presence {
     let agentId: string;
 
     if (middlewareAgent) {
+      // The principal policy for the annotated caller (an in-process context
+      // included), read now; an id with no stored record keeps the asserted
+      // verdict, as resolveAgentAuth does.
+      const policy = await requirePrincipalPolicy(String(middlewareAgent), (id) => (databases as any).flair.Agent.get(id, {}), { missing: "allow", layer: "presence-annotated" });
+      if (!policy.ok) return principalPolicyResponse(policy.refusal);
       agentId = middlewareAgent;
     } else {
       const parsed = parseTpsEd25519Header(authHeader);
@@ -669,6 +675,11 @@ export class Presence extends (databases as any).flair.Presence {
           { status: 401, headers: { "Content-Type": "application/json" } },
         );
       }
+
+      // The principal policy, on the row the signature was just verified
+      // against, before the nonce is recorded.
+      const policy = await requirePrincipalPolicy(headerAgentId, (id) => (databases as any).flair.Agent.get(id, {}), { missing: "deny", record: agent, layer: "presence-fallback" });
+      if (!policy.ok) return principalPolicyResponse(policy.refusal);
 
       // Record the nonce instance-wide now that the signature has verified, and
       // before the heartbeat is written. A replay or an unusable store refuses.

@@ -1,0 +1,2 @@
+- **Principal promotion, addition, key rotation and pending key registration reject unsupported stored principal kinds.** ([#3458](https://github.com/tpsdev-ai/flair/pull/3458))
+  `flair principal promote`, `flair principal add` and `flair agent rotate-key` accept `agent`, `human` or an absent kind. For otherwise eligible pending keys, `POST /AgentKeyRegister` returns HTTP 403 for an unsupported stored kind.

@@ -121,9 +121,10 @@ export class MqttClient {
    * the upgrade to Harper's MQTT handler; `protocol` reports what the server
    * negotiated.
    */
-  static async open(url: string, authorization?: string, ms = 5_000): Promise<{ client: MqttClient; opened: boolean }> {
-    const headers: Record<string, string> = {};
-    if (authorization) headers.Authorization = authorization;
+  static async open(url: string, authorization?: string | Record<string, string>, ms = 5_000): Promise<{ client: MqttClient; opened: boolean }> {
+    // A string is the Authorization header; a record is the upgrade request's headers as given (e.g. a session Cookie).
+    const headers: Record<string, string> = typeof authorization === "object" ? { ...authorization } : {};
+    if (typeof authorization === "string" && authorization) headers.Authorization = authorization;
     // Bun's WebSocket takes protocols and headers in one options object.
     const ws = new WebSocket(url, { protocols: ["mqtt"], headers } as any);
     ws.binaryType = "arraybuffer";
@@ -262,8 +263,10 @@ export class MqttClient {
     password?: string;
     will?: { topic: string; payload: unknown; qos?: 0 | 1; retain?: boolean };
     ms?: number;
+    /** false opens (or resumes) a durable session the server persists under the client id. Default true (clean start). */
+    clean?: boolean;
   }): Promise<MqttOutcome<number>> {
-    let flags = 0x02; // clean start
+    let flags = opts.clean === false ? 0 : 0x02; // clean start
     if (opts.username !== undefined) flags |= 0x80;
     if (opts.password !== undefined) flags |= 0x40;
     const will: number[] = [];
@@ -297,6 +300,38 @@ export class MqttClient {
       (b) => {
         const props = readVarint(b, 2)!;
         return [...b.slice(props.next + props.value)];
+      },
+      ms,
+    );
+    this.send(packet(0x82, body));
+    return answer;
+  }
+
+  /** Send one SUBSCRIBE and wait for SUBACK: its reason codes and its reason string property (0x1F), if any. */
+  subscribeDetailed(filters: string[], qos: 0 | 1 = 0, ms = 5_000): Promise<MqttOutcome<{ codes: number[]; reason?: string }>> {
+    const id = this.nextPacketId++;
+    const body = [id >> 8, id & 0xff, 0];
+    for (const f of filters) body.push(...mqttString(f), qos);
+    const answer = this.await(
+      (type, b) => type === 9 && ((b[0] << 8) | b[1]) === id,
+      (b) => {
+        const props = readVarint(b, 2)!;
+        let reason: string | undefined;
+        let at = props.next;
+        const end = props.next + props.value;
+        while (at < end) {
+          const prop = b[at++];
+          if (prop === 0x1f) {
+            const len = (b[at] << 8) | b[at + 1];
+            reason = dec.decode(b.slice(at + 2, at + 2 + len));
+            at += 2 + len;
+          } else if (prop === 0x26) {
+            for (let k = 0; k < 2; k++) at += 2 + ((b[at] << 8) | b[at + 1]);
+          } else {
+            break; // a property this client does not read
+          }
+        }
+        return { codes: [...b.slice(end)], reason };
       },
       ms,
     );

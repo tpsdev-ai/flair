@@ -2,9 +2,9 @@ import { spawn, execFileSync, ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import type { AddressInfo, Server } from "node:net";
 import { mkdtemp, rm, cp, mkdir, writeFile } from "node:fs/promises";
-import { existsSync, rmSync, readdirSync, readFileSync, appendFileSync, statSync } from "node:fs";
+import { existsSync, rmSync, readdirSync, readFileSync, realpathSync, appendFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   classifyOrphanHarperKill,
@@ -404,6 +404,92 @@ const NODE_BIN = process.env.NODE_BIN ?? "node";
 // `@harperfast/harper` layout is still probed as a fallback because the compat
 // lanes (test/compat/*) point `harperBinDir` at an install root produced by an
 // OLDER published flair, which declared the scoped name.
+/** Env: the default install root holding `node_modules/harper` (flair#3489). */
+export const HARPER_BIN_DIR_ENV = "FLAIR_TEST_HARPER_BIN_DIR";
+/** Env: the exact harper package version a lane expects (flair#3489). */
+export const HARPER_EXPECT_VERSION_ENV = "FLAIR_TEST_EXPECT_HARPER_VERSION";
+
+/** The package names whose `dist/bin/harper.js` the lifecycle runs (see harperBinPath). */
+const HARPER_PACKAGE_NAMES = new Set(["harper", "@harperfast/harper", "@harperfast/harper-pro"]);
+
+/**
+ * The harper manifest that owns the binary at `harperBin`: the package root
+ * three levels above the binary's real path (`<root>/dist/bin/harper.js`),
+ * whose package.json must name a harper package. A missing binary, or a
+ * manifest of any other package (such as an ancestor flair checkout), is a
+ * refusal reason, never a version.
+ */
+export function owningHarperManifest(harperBin: string): { version: string } | { refusal: string } {
+  let real: string;
+  try {
+    real = realpathSync(harperBin);
+  } catch {
+    return { refusal: `harper binary not found at ${harperBin}` };
+  }
+  const root = dirname(dirname(dirname(real)));
+  let pkg: { name?: unknown; version?: unknown };
+  try {
+    pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  } catch {
+    return { refusal: `no readable package.json owns the harper binary at ${real}` };
+  }
+  if (typeof pkg?.name !== "string" || !HARPER_PACKAGE_NAMES.has(pkg.name)) {
+    return { refusal: `the package owning ${real} is ${JSON.stringify(pkg?.name)}, not a harper package` };
+  }
+  if (typeof pkg.version !== "string" || pkg.version.length === 0) {
+    return { refusal: `the harper manifest at ${root} has no version` };
+  }
+  return { version: pkg.version };
+}
+
+/** The version from {@link owningHarperManifest}, or null when it refuses. */
+export function resolvedHarperVersion(harperBin: string): string | null {
+  const owner = owningHarperManifest(harperBin);
+  return "version" in owner ? owner.version : null;
+}
+
+/**
+ * Two-version lanes (flair#3489). With neither env set this does nothing.
+ * Otherwise `FLAIR_TEST_EXPECT_HARPER_VERSION` must be non-empty, a set
+ * `FLAIR_TEST_HARPER_BIN_DIR` must be non-empty, external-server mode is
+ * refused (its version cannot be checked), and the harper manifest owning
+ * `harperBin` must declare exactly the expected version. startHarper passes
+ * the absolute path it checks here to both of its spawns. `externalHttpURL` is
+ * the same import-time snapshot startHarper dispatches on.
+ */
+export function assertHarperVersionExpectation(
+  harperBin: string,
+  env: NodeJS.ProcessEnv = process.env,
+  externalHttpURL: string | undefined = HARPER_HTTP_URL,
+): void {
+  const expected = env[HARPER_EXPECT_VERSION_ENV];
+  const binDir = env[HARPER_BIN_DIR_ENV];
+  if (expected === undefined && binDir === undefined) return;
+  if (expected === undefined) {
+    throw new Error(`[harper-lifecycle] ${HARPER_EXPECT_VERSION_ENV} is missing while ${HARPER_BIN_DIR_ENV} is set`);
+  }
+  if (expected.length === 0) {
+    throw new Error(`[harper-lifecycle] ${HARPER_EXPECT_VERSION_ENV} is set but empty`);
+  }
+  if (binDir !== undefined && binDir.length === 0) {
+    throw new Error(`[harper-lifecycle] ${HARPER_BIN_DIR_ENV} is empty while ${HARPER_EXPECT_VERSION_ENV}=${expected} is set`);
+  }
+  if (externalHttpURL) {
+    throw new Error(
+      `[harper-lifecycle] refused external-server mode (HARPER_HTTP_URL is set) while ${HARPER_EXPECT_VERSION_ENV}=${expected} is set: the external server's harper version cannot be checked`,
+    );
+  }
+  const owner = owningHarperManifest(harperBin);
+  if ("refusal" in owner) {
+    throw new Error(`[harper-lifecycle] ${HARPER_EXPECT_VERSION_ENV}=${expected}: ${owner.refusal}`);
+  }
+  if (owner.version !== expected) {
+    throw new Error(
+      `[harper-lifecycle] harper version mismatch: ${HARPER_EXPECT_VERSION_ENV}=${expected}, resolved harper package is ${owner.version}`,
+    );
+  }
+}
+
 function harperBinPath(harperBinDir: string): string {
   const candidates = [
     join(harperBinDir, "node_modules", "harper", "dist", "bin", "harper.js"),
@@ -1292,8 +1378,11 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     );
   }
   const cwd = opts.cwd ?? process.cwd();
-  const harperBinDir = opts.harperBinDir ?? cwd;
-  const HARPER_BIN = harperBinPath(harperBinDir);
+  const harperBinDir = opts.harperBinDir ?? process.env[HARPER_BIN_DIR_ENV] ?? cwd;
+  // One absolute path, resolved against this process's cwd: the version check
+  // reads it and both spawns run it, though the spawns' cwd is `cwd`.
+  const HARPER_BIN = resolvePath(harperBinPath(harperBinDir));
+  assertHarperVersionExpectation(HARPER_BIN);
 
   // ── External mode: connect to Docker service ─────────────────────────────
   if (HARPER_HTTP_URL) {
@@ -1368,6 +1457,11 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
   delete parentEnv.GITHUB_TOKEN;
   delete parentEnv.NPM_TOKEN;
 
+  const modelsDirRemoved =
+    opts.serverEnv !== undefined &&
+    Object.prototype.hasOwnProperty.call(opts.serverEnv, "FLAIR_MODELS_DIR") &&
+    opts.serverEnv.FLAIR_MODELS_DIR === undefined;
+
   const baseEnv: Record<string, string> = {
     ...parentEnv,
     ROOTPATH: installDir,
@@ -1377,8 +1471,9 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     // resources/embeddings-provider.ts:resolveModelsDir). Without this, the fix's
     // new default — <ROOTPATH>/models, i.e. the fresh temp installDir — would
     // re-download the ~80MB model on every startHarper (HuggingFace 429-prone,
-    // #463/#465). A pre-existing parent FLAIR_MODELS_DIR still wins.
-    FLAIR_MODELS_DIR: parentEnv.FLAIR_MODELS_DIR ?? join(process.cwd(), "models"),
+    // #463/#465). A pre-existing parent FLAIR_MODELS_DIR still wins, unless
+    // the suite's `serverEnv` removed FLAIR_MODELS_DIR via `undefined`.
+    ...(modelsDirRemoved ? {} : { FLAIR_MODELS_DIR: parentEnv.FLAIR_MODELS_DIR ?? join(process.cwd(), "models") }),
     DEFAULTS_MODE: "dev",
     HDB_ADMIN_USERNAME: "admin",
     HDB_ADMIN_PASSWORD: "test123",
@@ -1596,6 +1691,42 @@ export interface StopHarperOptions {
    * path.
    */
   timeoutMs?: number;
+  /**
+   * @internal Test hook to override log archiving in unit tests without fs mocks.
+   */
+  archiveLogs?: (installDir: string, destination: string | undefined, output?: string, outputFile?: string) => Promise<void>;
+}
+
+/**
+ * Maximum time reserved out of `stopHarper`'s budget for removing a removable
+ * `installDir`: removable directories get `min(5000, floor(budgetMs / 2))` ms
+ * and kept directories get none. An overrunning log-archive copy can keep
+ * running in the background.
+ */
+export const HARPER_STOP_REMOVE_RESERVE_MS = 5_000;
+
+/**
+ * Wait up to `timeoutMs` for a best-effort async diagnostic step. A step that
+ * overruns the wait can keep running in the background; any rejection from
+ * `work` is swallowed.
+ */
+async function runWithinBudget(work: Promise<void>, timeoutMs: number): Promise<void> {
+  work.catch(() => {});
+  if (timeoutMs <= 0) return;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      work,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+    // Best-effort diagnostics only.
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -1634,6 +1765,7 @@ export async function stopHarper(inst: HarperInstance, opts: StopHarperOptions =
 
   const pid = inst.process?.pid;
   const budgetMs = opts.timeoutMs ?? HARPER_STOP_DEADLINE_MS;
+  const deadlineAt = Date.now() + budgetMs;
   // The phase the stop is in when the budget expires — updated between awaits
   // so the timeout error names where it stalled, not just "stopHarper".
   let phase = "terminate";
@@ -1663,7 +1795,15 @@ export async function stopHarper(inst: HarperInstance, opts: StopHarperOptions =
     // one the caller explicitly asked to keep.
     phase = "archive logs";
     if (inst.installDir && inst.ownsInstallDir) {
-      await archiveHarperLogs(inst.installDir, process.env[HARPER_LOG_ARCHIVE_ENV], inst.getLog?.());
+      const archiveFn = opts.archiveLogs ?? archiveHarperLogs;
+      const removeReserveMs = opts.keepInstallDir ? 0 : Math.min(HARPER_STOP_REMOVE_RESERVE_MS, Math.floor(budgetMs / 2));
+      const archiveBudgetMs = Math.max(0, deadlineAt - Date.now() - removeReserveMs);
+      if (archiveBudgetMs > 0) {
+        await runWithinBudget(
+          archiveFn(inst.installDir, process.env[HARPER_LOG_ARCHIVE_ENV], inst.getLog?.()),
+          archiveBudgetMs,
+        );
+      }
     }
     phase = "remove install dir";
     if (inst.installDir && inst.ownsInstallDir && !opts.keepInstallDir) {

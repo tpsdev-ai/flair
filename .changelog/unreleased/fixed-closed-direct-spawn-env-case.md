@@ -1,0 +1,1 @@
+- **Direct `flair start` launches discard inherited `HARPER_DEFAULT_CONFIG`, `HARPER_CONFIG` and `HARPER_SET_CONFIG` regardless of case.** ([#3399](https://github.com/tpsdev-ai/flair/pull/3399))

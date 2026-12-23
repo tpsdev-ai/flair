@@ -111,6 +111,8 @@ const OrgEventBase = {
 const databasesMock = {
   flair: {
     Soul: BaseSoul,
+    // The principal policy reads the caller's Agent row; these callers are unregistered.
+    Agent: { get: async () => null },
     OrgEvent: OrgEventBase,
     MemoryCandidate: { search: () => (async function* () {})() },
     Memory: { search: () => (async function* () {})() },

@@ -1,10 +1,15 @@
-import { FlairError, formatKeyLookup, inspectKeyLookup } from "@tpsdev-ai/flair-client";
+import { FlairError, authorityFieldRefused, formatKeyLookup, inspectKeyLookup } from "@tpsdev-ai/flair-client";
 import { readEnvOrUnset } from "./env-guard.js";
 
 export function classifyError(err: unknown, flairUrl: string): string {
   if (err instanceof FlairError) {
     const { status, body } = err;
     if (status === 400) return `validation_error: ${body}`;
+    // flair#3397: a refusal from the server's authority guard names the field.
+    const refusedField = authorityFieldRefused(status, body);
+    if (refusedField !== null) {
+      return `field_refused: ${body}\nThe server refused a write involving the server-managed field '${refusedField}'.`;
+    }
     if (status === 401 || status === 403) {
       // flair#1271: name the agent, the paths that were looked in, and the
       // remedy. A cached-miss / wrong-HOME 401 is not a daemon-restart hint.

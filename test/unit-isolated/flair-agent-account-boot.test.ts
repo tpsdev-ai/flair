@@ -218,11 +218,11 @@ describe("the server start provisions the agent account", () => {
     expect(lines[0]).not.toContain("injected failure");
     expect(lines[0]).toContain("flair restart");
     expect(lines[0]).toContain("flair doctor");
-    // The gate still serves a verified non-admin agent.
+    // The gate refuses a verified non-admin agent while the account is absent.
     const { state, done } = throughGate(AGENT);
     await done;
-    expect(state.status).toBe(200);
-    expect(state.seen?.tpsAgent).toBe(AGENT);
+    expect(state.status).toBe(503);
+    expect(state.seen).toBeNull();
   }, 10_000);
 });
 
@@ -384,7 +384,7 @@ describe("the gate waits for this worker's provisioning before resolving a non-a
     expect(store.users.map((u) => u.username)).toEqual(["flair-agent"]);
   }, 10_000);
 
-  it("a non-admin request is held at most the wait limit, then served", async () => {
+  it("a non-admin request is held at most the wait limit, then refused", async () => {
     resetStore();
     const errors: string[] = [];
     spyOn(console, "error").mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(" ")); });
@@ -394,8 +394,8 @@ describe("the gate waits for this worker's provisioning before resolving a non-a
     await ticks(20);
     expect(state.seen).toBeNull();
     await done;
-    expect(state.status).toBe(200);
-    expect(state.seen?.tpsAgent).toBe(AGENT);
+    expect(state.status).toBe(503);
+    expect(state.seen).toBeNull();
     expect(errors.some((l) => l.includes("[flair-agent-role]") && l.includes("had not finished after 60 ms"))).toBe(true);
     held.release();
     await provisioning;

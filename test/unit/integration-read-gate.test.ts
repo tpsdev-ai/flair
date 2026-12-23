@@ -103,7 +103,9 @@ const databasesMock = {
     Integration: BaseIntegration,
     Agent: {
       async get(id: string) {
-        if (failAgentStore) throw new Error("agent store down");
+        // The failure is the publication's own Agent read; the caller's
+        // principal-policy read ("operator") still answers.
+        if (failAgentStore && id !== "operator") throw new Error("agent store down");
         return agents.get(id) ?? null;
       },
       search() {

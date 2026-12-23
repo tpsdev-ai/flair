@@ -35,6 +35,13 @@ import {
   type CallContextSource,
   type SubscriptionCaller,
 } from "../../resources/table-subscription-policy";
+import {
+  PRINCIPAL_POLICY_INVALID,
+  PRINCIPAL_POLICY_UNAVAILABLE,
+  SURFACE_PRINCIPAL_DORMANT,
+  requirePrincipalPolicy,
+  type PrincipalPolicyRefusal,
+} from "../../resources/principal-policy";
 
 /** A stand-in for a Harper table class: the static connect() records its calls. */
 function makeTable() {
@@ -355,6 +362,30 @@ describe("guardTableSubscriptions — retained MQTT publish (put() / delete())",
     await expect((Table as any).put({ id: "m" }, {}, mqtt(undefined))).rejects.toMatchObject({ statusCode: 500 });
     expect(calls).toEqual([]);
   });
+
+  const policyReads: Array<[PrincipalPolicyRefusal["principalPolicy"], () => Promise<unknown>, number, string]> = [
+    ["surface", async () => ({ id: "agent-a", kind: "surface" }), 403, SURFACE_PRINCIPAL_DORMANT],
+    ["malformed", async () => ({ id: "agent-a", kind: "kiosk" }), 403, PRINCIPAL_POLICY_INVALID],
+    ["lookup-failed", async () => { throw new Error("down"); }, 503, PRINCIPAL_POLICY_UNAVAILABLE],
+  ];
+  for (const [reason, read, statusCode, code] of policyReads) {
+    for (const method of ["put", "delete"] as const) {
+      it(`an MQTT session's retained ${method} rethrows the principal policy's own ${reason} refusal`, async () => {
+        const decision = await requirePrincipalPolicy("agent-a", read, { missing: "allow", layer: "annotated" });
+        if (decision.ok) throw new Error(`${reason}: the policy admitted the read`);
+        const refusal = decision.refusal;
+        expect(refusal.principalPolicy).toBe(reason); // control: the policy's refusal for this outcome
+        const { Table, calls } = makeWriteTable();
+        guardTableSubscriptions({ Memory: Table }, { resolveAuth: async () => { throw refusal; }, ambientContext: () => ({}) });
+        const args = method === "put" ? [{ id: "m" }, {}, mqtt(undefined)] : [{ id: "m" }, mqtt(undefined)];
+        let thrown: any;
+        try { await (Table as any)[method](...args); } catch (err) { thrown = err; }
+        expect(thrown).toBe(refusal);
+        expect({ statusCode: thrown?.statusCode, code: thrown?.code }).toEqual({ statusCode, code });
+        expect(calls).toEqual([]);
+      });
+    }
+  }
 
   it("retainedPublishContexts returns the MQTT session context Harper passes, at the position Harper reads it", () => {
     const ctx = mqtt(ADMIN.verdict);

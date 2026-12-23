@@ -22,7 +22,25 @@
 // ─── Activity derivation ────────────────────────────────────────────────────
 
 /** Mirrors VALID_ACTIVITIES in resources/Presence.ts — keep in sync. */
-export type PresenceActivity = "coding" | "reviewing" | "planning" | "debugging" | "idle";
+export type PresenceActivity = "coding" | "reviewing" | "planning" | "debugging" | "waiting" | "idle";
+
+/** The activity vocabulary a tool argument is checked against. */
+export const PRESENCE_ACTIVITIES: readonly PresenceActivity[] = [
+  "coding",
+  "reviewing",
+  "planning",
+  "debugging",
+  "waiting",
+  "idle",
+];
+
+/** The `presence_set` currentTask cap in UTF-16 code units. */
+export const PRESENCE_CURRENT_TASK_MAX_LENGTH = 200;
+
+/** Whether a value is one of the presence activities. */
+export function isPresenceActivity(value: unknown): value is PresenceActivity {
+  return typeof value === "string" && (PRESENCE_ACTIVITIES as readonly string[]).includes(value);
+}
 
 /**
  * Derive a presence `activity` from the SAME context signals the `bootstrap`
@@ -169,7 +187,12 @@ export function buildPresenceBody(activity: PresenceActivity, currentTask?: stri
  *  with zero adapter code, and tests can inject a stub without a live server
  *  or a real FlairClient instance. */
 export interface PresencePoster {
-  request<T = unknown>(method: string, path: string, body?: unknown): Promise<T>;
+  request<T = unknown>(
+    method: string,
+    path: string,
+    body?: unknown,
+    opts?: { requireSigningKey?: boolean },
+  ): Promise<T>;
 }
 
 /**

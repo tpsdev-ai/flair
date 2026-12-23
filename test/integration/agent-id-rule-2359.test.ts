@@ -250,3 +250,241 @@ describe("flair#2359 — the federation merge skips a malformed inbound Agent ro
     expect(await rowIn("Agent", INVALID), "the malformed row landed").toBeNull();
   }, 30_000);
 });
+
+// flair#2084: on the paths below that make it, the supplied-kind decision
+// refuses a kind other than "agent", "human" or absent with 400
+// `invalid_agent_kind`, and the stored-kind decision refuses a stored row whose
+// kind may not act with 403 from the principal policy. POST makes no stored-kind
+// decision: Harper refuses a duplicate create. Each refusal leaves the stored
+// row as it was; each control writes.
+describe("flair#2084 — the Agent and AgentSeed writers refuse a kind that may not act", () => {
+  const sfx = Date.now().toString(36);
+  const seedAgent = (id: string, extra: Record<string, unknown> = {}) => ops({
+    operation: "insert",
+    table: "Agent",
+    records: [{ id, name: id, role: "agent", status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: new Date().toISOString(), ...extra }],
+  });
+  const putBody = (id: string, extra: Record<string, unknown> = {}) =>
+    ({ id, name: id, role: "agent", status: "active", displayName: "replaced", publicKey: `pk-${id}`, createdAt: new Date().toISOString(), ...extra });
+  const seed = async (body: unknown): Promise<{ status: number; json: any }> => {
+    const res = await fetch(`${harper.httpURL}/AgentSeed`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: basic() },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() };
+  };
+  const soulsOf = (agentId: string) => ops({ operation: "search_by_value", table: "Soul", search_attribute: "agentId", search_value: agentId, get_attributes: ["id"] });
+
+  test("agent-post:reject-null-kind", async () => {
+    const id = `kind-post-null-${sfx}`;
+    const r = await send("POST", "/Agent/", { id, name: id, role: "agent", publicKey: "pk", kind: null });
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).error).toBe("invalid_agent_kind");
+    expect(await rowIn("Agent", id)).toBeNull();
+  });
+
+  test("agent-post:default-absent-kind", async () => {
+    const id = `kind-post-absent-${sfx}`;
+    const r = await send("POST", "/Agent/", { id, name: id, role: "agent", publicKey: "pk" });
+    expect(r.status, r.raw).toBeLessThan(300);
+    expect((await rowIn("Agent", id))?.kind).toBe("agent");
+  });
+
+  test("agent-post:create-human", async () => {
+    const id = `kind-post-human-${sfx}`;
+    const r = await send("POST", "/Agent/", { id, name: id, role: "agent", publicKey: "pk", kind: "human" });
+    expect(r.status, r.raw).toBeLessThan(300);
+    expect((await rowIn("Agent", id))?.kind).toBe("human");
+  });
+
+  test("agent-post:duplicate-preserves-surface", async () => {
+    const id = `kind-post-dup-${sfx}`;
+    await seedAgent(id, { kind: "surface" });
+    const r = await send("POST", "/Agent/", { id, name: id, role: "agent", publicKey: "pk-posted", displayName: "posted", kind: "human" });
+    expect(r.status, r.raw).toBeGreaterThanOrEqual(400);
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.displayName).toBe("stored");
+    expect(row.publicKey).toBe(`pk-${id}`);
+  });
+
+  test("agent-put:reject-surface-kind", async () => {
+    const id = `kind-put-input-r-${sfx}`;
+    await seedAgent(id);
+    const r = await send("PUT", `/Agent/${id}`, putBody(id, { kind: "surface" }));
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).code).toBe("invalid_agent_kind");
+    const row = await rowIn("Agent", id);
+    expect(row.displayName).toBe("stored");
+    expect(row.kind).toBeUndefined();
+  });
+
+  test("agent-put:replace-with-human", async () => {
+    const id = `kind-put-input-c-${sfx}`;
+    await seedAgent(id);
+    const r = await send("PUT", `/Agent/${id}`, putBody(id, { kind: "human" }));
+    expect(r.status, r.raw).toBeLessThan(300);
+    const row = await rowIn("Agent", id);
+    expect(row.displayName).toBe("replaced");
+    expect(row.kind).toBe("human");
+  });
+
+  test("agent-put:reject-omission-over-surface", async () => {
+    const id = `kind-put-target-r-${sfx}`;
+    await seedAgent(id, { kind: "surface" });
+    const r = await send("PUT", `/Agent/${id}`, putBody(id));
+    expect(r.status, r.raw).toBe(403);
+    expect(JSON.parse(r.raw).code).toBe("surface_principal_dormant");
+    const row = await rowIn("Agent", id);
+    expect(row.displayName).toBe("stored");
+    expect(row.kind).toBe("surface");
+  });
+
+  test("agent-put:stored-refusal-precedes-input", async () => {
+    const id = `kind-put-both-r-${sfx}`;
+    await seedAgent(id, { kind: "surface" });
+    const r = await send("PUT", `/Agent/${id}`, putBody(id, { kind: "service" }));
+    expect(r.status, r.raw).toBe(403);
+    expect(JSON.parse(r.raw).code).toBe("surface_principal_dormant");
+    const row = await rowIn("Agent", id);
+    expect(row.displayName).toBe("stored");
+    expect(row.kind).toBe("surface");
+  });
+
+  test("agent-put:replace-legacy-without-kind", async () => {
+    const id = `kind-put-target-c-${sfx}`;
+    await seedAgent(id);
+    const r = await send("PUT", `/Agent/${id}`, putBody(id));
+    expect(r.status, r.raw).toBeLessThan(300);
+    const row = await rowIn("Agent", id);
+    expect(row.displayName).toBe("replaced");
+    expect(row.kind).toBeUndefined();
+  });
+
+  test("agent-put-array:reject-surface-element", async () => {
+    const id = `kind-put-array-r-${sfx}`;
+    await seedAgent(id);
+    const r = await send("PUT", "/Agent/", [putBody(id, { kind: "surface" })]);
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).code).toBe("invalid_agent_kind");
+    const row = await rowIn("Agent", id);
+    expect(row.displayName).toBe("stored");
+    expect(row.kind).toBeUndefined();
+  });
+
+  test("agent-put-array:reject-invalid-kind-on-missing-target", async () => {
+    const id = `kind-put-array-missing-${sfx}`;
+    const r = await send("PUT", "/Agent/", [putBody(id, { kind: "surface" })]);
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).code).toBe("invalid_agent_kind");
+    expect(await rowIn("Agent", id)).toBeNull();
+  });
+
+  test("agent-put-array:write-agent-element", async () => {
+    const id = `kind-put-array-c-${sfx}`;
+    await seedAgent(id);
+    const r = await send("PUT", "/Agent/", [putBody(id, { kind: "agent" })]);
+    expect(r.status, r.raw).toBeLessThan(300);
+    const row = await rowIn("Agent", id);
+    expect(row.displayName).toBe("replaced");
+    expect(row.kind).toBe("agent");
+  });
+
+  test("agent-seed:reject-supplied-surface", async () => {
+    const id = `kind-seed-input-r-${sfx}`;
+    const r = await send("POST", "/AgentSeed", { agentId: id, displayName: id, kind: "surface" });
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).error).toBe("invalid_agent_kind");
+    expect(await rowIn("Agent", id)).toBeNull();
+    expect(await soulsOf(id)).toEqual([]);
+  });
+
+  test("agent-seed:create-absent-kind", async () => {
+    const id = `kind-seed-input-c-${sfx}`;
+    const r = await seed({ agentId: id, displayName: id });
+    expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
+    expect(r.json.created).toBe(true);
+    const row = await rowIn("Agent", id);
+    expect(row?.id).toBe(id);
+    expect(row.kind).toBeUndefined();
+    expect((await soulsOf(id)).length).toBeGreaterThan(0);
+  });
+
+  // A supplied "agent" or "human" is accepted and not stored; the seed writes
+  // its default Soul entries and starter Memory.
+  for (const kind of ["agent", "human"] as const) {
+    test(`agent-seed:create-supplied-${kind}`, async () => {
+      const id = `kind-seed-supplied-${kind}-${sfx}`;
+      const r = await seed({ agentId: id, displayName: id, kind });
+      expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
+      expect(r.json.created).toBe(true);
+      const row = await rowIn("Agent", id);
+      expect(row?.id).toBe(id);
+      expect(row.kind, "the seed stored the supplied kind").toBeUndefined();
+      expect((await soulsOf(id)).map((soul: any) => soul.id).sort()).toEqual(["created", "name", "role", "status"].map((key) => `${id}:${key}`));
+      const memories = await ops({ operation: "search_by_value", table: "Memory", search_attribute: "agentId", search_value: id, get_attributes: ["content"] });
+      expect(memories.map((memory: any) => memory.content)).toEqual([`Agent ${id} initialized. No prior context.`]);
+    });
+  }
+
+  test("agent-seed:reject-existing-surface", async () => {
+    const id = `kind-seed-target-r-${sfx}`;
+    await seedAgent(id, { kind: "surface" });
+    const r = await send("POST", "/AgentSeed", { agentId: id, displayName: id });
+    expect(r.status, r.raw).toBe(403);
+    expect(JSON.parse(r.raw).error).toBe("surface_principal_dormant");
+    expect((await rowIn("Agent", id)).kind).toBe("surface");
+    expect(await soulsOf(id)).toEqual([]);
+  });
+
+  test("agent-seed:stored-refusal-precedes-input", async () => {
+    const id = `kind-seed-both-r-${sfx}`;
+    await seedAgent(id, { kind: "surface" });
+    const r = await send("POST", "/AgentSeed", { agentId: id, displayName: id, kind: "service" });
+    expect(r.status, r.raw).toBe(403);
+    expect(JSON.parse(r.raw).error).toBe("surface_principal_dormant");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.displayName).toBe("stored");
+    expect(await soulsOf(id)).toEqual([]);
+    expect(await ops({ operation: "search_by_value", table: "Memory", search_attribute: "agentId", search_value: id, get_attributes: ["id"] })).toEqual([]);
+  });
+
+  // The stored target decides first, then the kind input, then the template:
+  // a skill-assignment template is refused 400 only after both.
+  const templateSeed = (id: string) => ({ agentId: id, displayName: id, kind: "service", soulTemplate: { "skill-assignment": "a-skill" } });
+
+  test("agent-seed:stored-refusal-precedes-template", async () => {
+    const id = `kind-seed-template-r-${sfx}`;
+    await seedAgent(id, { kind: "surface" });
+    const r = await send("POST", "/AgentSeed", templateSeed(id));
+    expect(r.status, r.raw).toBe(403);
+    expect(JSON.parse(r.raw).error).toBe("surface_principal_dormant");
+    const row = await rowIn("Agent", id);
+    expect(row.kind).toBe("surface");
+    expect(row.displayName).toBe("stored");
+    expect(await soulsOf(id)).toEqual([]);
+    expect(await ops({ operation: "search_by_value", table: "Memory", search_attribute: "agentId", search_value: id, get_attributes: ["id"] })).toEqual([]);
+  });
+
+  test("agent-seed:input-refusal-precedes-template", async () => {
+    const id = `kind-seed-template-c-${sfx}`;
+    await seedAgent(id);
+    const r = await send("POST", "/AgentSeed", templateSeed(id));
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).error).toBe("invalid_agent_kind");
+    expect((await rowIn("Agent", id)).displayName).toBe("stored");
+    expect(await soulsOf(id)).toEqual([]);
+  });
+
+  test("agent-seed:reuse-human", async () => {
+    const id = `kind-seed-target-c-${sfx}`;
+    await seedAgent(id, { kind: "human" });
+    const r = await seed({ agentId: id, displayName: id });
+    expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
+    expect(r.json.alreadyExisted).toBe(true);
+    expect((await rowIn("Agent", id)).kind).toBe("human");
+    expect((await soulsOf(id)).length).toBeGreaterThan(0);
+  });
+});

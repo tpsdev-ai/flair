@@ -45,7 +45,7 @@ const FORBIDDEN_PORTS = new Set([9925, 9926]);
 const log = (...a) => console.log(`[oauth-single-use-probe-2145 w${idx}/${cnt} t${threadId}]`, ...a);
 const write = (name, obj) => {
   mkdirSync(OUT, { recursive: true });
-  writeFileSync(join(OUT, name), JSON.stringify(obj, null, 1));
+  writeFileSync(join(OUT, name), JSON.stringify({ ...obj, probePid: process.pid }, null, 1));
 };
 
 const sha256 = (input) => createHash("sha256").update(input).digest("hex");
