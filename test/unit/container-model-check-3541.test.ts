@@ -54,6 +54,14 @@ describe("container-model-check (#3541)", () => {
   test("fails for other bytes, for a model without a pin, for no model and for a directory that does not exist", () => {
     file(join(dir, "model.gguf"), -60, "other bytes");
     expect(run()).toThrow(`pinned is ${sha}`);
+    // Every pinned file is hashed, whichever the directory lists first.
+    for (const name of ["model.gguf", "second.gguf"]) file(join(dir, name), -60);
+    for (const name of ["model.gguf", "second.gguf"]) {
+      file(join(dir, name), -60, "other bytes");
+      expect(run({ checksums: `${checksums}second.gguf ${sha}\n` })).toThrow(`${join(dir, name)} has sha256`);
+      file(join(dir, name), -60);
+    }
+    rmSync(join(dir, "second.gguf"));
     // Beside the pinned model, and alone: the embedding package can prefer the other name.
     file(join(dir, "model.gguf"), -60);
     file(join(dir, "hf_model.gguf"), -60);
