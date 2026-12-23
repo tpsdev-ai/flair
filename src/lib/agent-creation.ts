@@ -59,7 +59,7 @@ export function observedAnswer(result: AgentAdminMutationPostResult): string {
   }
 }
 
-/** The older-server sentence, without an `Error: ` prefix: the caller that prints it adds one. */
+/** The older-server sentence alone: a prefix the operator sees, such as `Error: `, is added outside this function. */
 export function serverUpgradeRequiredText(httpUrl: string, command: string, action = "create the principal there"): string {
   return (
     `${new URL(httpUrl).origin} did not accept the AgentAdminMutation ${command} command, so this CLI cannot ${action}. ` +

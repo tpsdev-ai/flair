@@ -990,8 +990,9 @@ async function prepareExistingHeld(
 /**
  * `prepare` (section 1): a fresh unprojected roster read decides the mode; the
  * target row's stored kind is classified for `addPrincipal`. Makes no Agent mutation,
- * takes no lock and reserves nothing. `idpPrincipal` is answered before any
- * read: it freezes neither a mode nor a version.
+ * takes no lock and reserves nothing. `mcpGrant` and `idpPrincipal` are
+ * answered before any read: the first has a fixed mode, the second has none,
+ * and neither freezes a version.
  */
 async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: "prepare" }>): Promise<HeldOutcome> {
   // A grant creates a machine client, which no roster rule covers: its mode is
@@ -1410,7 +1411,7 @@ export class AgentAdminMutation extends Resource {
       skipped_hashes: [],
       stored: mutated.stored,
     };
-    // A create carries the stored-row version the rollback binds to (2c-i).
+    // insertAgent alone answers the stored-row version a grant's rollback binds to (2c-i).
     if (command.op === "insertAgent") body.version = mutated.version ?? null;
     return jsonResponse(200, body);
   }
