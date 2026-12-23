@@ -293,10 +293,10 @@ export class McpClientNotFoundError extends Error {
 
 /** The instance selection the grant ran with. Recovery advice echoes it so a
  *  later command reaches the SAME instance, not whichever one the operator's
- *  default config resolves. The CLI proves an explicit `--port`/operations pair
- *  names one local instance before it passes the `--port` on. */
+ *  default config resolves. The CLI proves that the HTTP/operations pair names
+ *  one local instance, with or without `--port`, before it passes the ports on. */
 export interface McpGrantTarget {
-  /** The proven canonical HTTP port, when the operator named --port (the pair check's value, not the raw input). */
+  /** The proven canonical HTTP port (the pair check's value, not the raw `--port` input). */
   port?: string;
   /** The operations port the grant used. */
   opsPort?: string;
@@ -532,7 +532,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   const target = { httpUrl, opsUrl, adminUser, adminPass };
   const prepared = await prepareAgentCreation(target, name, "mcpGrant");
   if (prepared.kind === "upgrade_required") {
-    throw new Error(serverUpgradeRequiredText(httpUrl, "prepare", "create the machine client there"));
+    throw new Error(serverUpgradeRequiredText(httpUrl, "prepare", `create the machine client for ${showIssuerOrigin(issuer)} there`));
   }
   if (prepared.kind !== "prepared") {
     const observed = prepared.kind === "refused"
@@ -604,7 +604,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   if (insert.kind === "refused") {
     // A listed refusal proves this command created no row.
     throw new Error(
-      `The server refused to create Agent '${name}' (HTTP ${insert.status} ${insert.code}); ` +
+      `The server at ${new URL(httpUrl).origin} refused to create Agent '${name}' (HTTP ${insert.status} ${insert.code}); ` +
         `this grant created no row and ${removed()}.`,
     );
   }
@@ -615,10 +615,11 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   }
   if (insert.kind === "unconfirmed") {
     throw new Error(
-      `${insert.observed}; the insert of Agent '${name}' was sent but not acknowledged, so the outcome is unknown: ` +
+      `${insert.observed}; the insert of Agent '${name}' on ${new URL(httpUrl).origin} was sent but not acknowledged, so the outcome is unknown: ` +
         `the Agent row may or may not exist, and it may belong to another principal. No delete was sent and the key files were kept. ${advice}.` +
         (insert.observed === "HTTP 503 write_outcome_unknown"
-          ? `\nInspect the principal's state, then recheck on the same worker: ${recheckCommandFor(name, recoveryHint(httpUrl, opsUrl), adminUser)}`
+          ? `\nInspect the principal's state, then recheck on the same worker: ${recheckCommandFor(name, recoveryHint(httpUrl, opsUrl), adminUser)}` +
+            "\nIf the row is absent and fenced, inspect the outcome before restarting the worker."
           : ""),
     );
   }

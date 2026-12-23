@@ -261,8 +261,8 @@ function parseCommand(data: any): ParsedCommand | Response {
     : op === "remove" ? ["expectedPublicKey", "expectedVersion", "id", "op"]
     : ["id", "op"];
   const keys = Object.keys(body);
-  // `remove` accepts `expectedPublicKey` only when the caller can read one source
-  // for it (2c-i R2); every other key in `allowed` is required.
+  // `expectedPublicKey` is optional on `remove`: a caller sends it when it knows
+  // the key it expects. Every other key in `allowed` is required.
   const optional = op === "remove" ? ["expectedPublicKey"] : [];
   if (keys.some((key) => !allowed.includes(key)) || allowed.some((key) => !optional.includes(key) && !keys.includes(key))) {
     return refusal(400, "invalid_agent_command");
