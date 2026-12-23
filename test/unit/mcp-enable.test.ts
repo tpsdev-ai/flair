@@ -35,9 +35,9 @@ import { generateKeyPairSync } from "node:crypto";
 import { join } from "node:path";
 import yaml from "js-yaml";
 import { resolveHome, withHome } from "../../src/lib/home.ts";
-import { agentInsertSchemaError } from "../helpers/agent-insert-schema.ts";
-import { creationRecheckText, serverUpgradeRequiredText } from "../../src/lib/agent-creation.ts";
-import { decideCredentialDestination, InstanceGuardRefusal } from "../../src/lib/guarded-instance-fetch.ts";
+import { serverUpgradeRequiredText } from "../../src/lib/agent-creation.ts";
+import { decideCredentialDestination, InstanceGuardRefusal, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
+import { foreignLoopbackIo } from "../helpers/simulated-instance-guard.ts";
 import { idpPrincipalCreatedBody, idpPrincipalPrepareBody, installIdpPrincipalCommandStub } from "../helpers/idp-principal-command-stub.ts";
 import { importEd25519Key } from "../../resources/ed25519-auth.ts";
 
@@ -445,7 +445,8 @@ describe("provisionIdpIdentityMapping", () => {
     });
     try {
       const result = await provisionIdpIdentityMapping(
-        { opsPortOrUrl: ISSUER, servedOrigin: ISSUER, adminUser: "admin", adminPass: "pw", principal: "self", principalKind: "human", idpProvider: "github", idpSubject: "octocat" },
+        // No principalKind: the command below names the default, human.
+        { opsPortOrUrl: ISSUER, servedOrigin: ISSUER, adminUser: "admin", adminPass: "pw", principal: "self", idpProvider: "github", idpSubject: "octocat" },
         { fetchImpl, now: () => "2026-07-19T00:00:00.000Z" },
       );
       expect(result.principalCreated).toBe(true);
@@ -756,8 +757,9 @@ describe("provisionIdpIdentityMapping", () => {
 // ─── flair#3489 slice 2c-ii — the create over the administrator command ──────
 
 /**
- * Every text the create can throw, one row each: the exact message, the
- * commands the server received, no operations write and no Credential row.
+ * The texts the create can throw, one row each: the exact message, the
+ * commands the server received, the operations reads before it, no operations
+ * write and no Credential row.
  */
 describe("an IdP principal create through the administrator command", () => {
   const NOTHING = "No Agent or Credential row was written.";
@@ -766,45 +768,24 @@ describe("an IdP principal create through the administrator command", () => {
     idpProvider: "github", idpSubject: "octocat",
   };
   const ORIGIN = "https://flair.example.com";
-  const OPS = "https://flair.example.com:9925/";
-  const target = { httpUrl: ORIGIN, opsUrl: OPS, adminUser: "admin", adminPass: "pw" };
+  const LOCAL = "http://127.0.0.1:29926";
   const prepareOk = () => Response.json(idpPrincipalPrepareBody("self"));
-  const insertOk = () => Response.json(idpPrincipalCreatedBody({ ...BASE }));
+  /** Accept the preparation and answer the insert with `response`. */
+  const onInsert = (response: () => Response) => (command: any) => command.op === "prepare" ? prepareOk() : response();
+  const refusedWith = (status: number, error: string) => () => Response.json({ error }, { status });
+  /** The two reads that find the principal absent; an insert is preceded by the same two again. */
+  const LOOKUP = ["search_by_value", "search_by_conditions"];
 
   interface Row {
     name: string;
     servedOrigin?: string;
     ops?: string;
     provider?: string;
-    answer?: (command: any) => Response | Promise<Response>;
-    forward?: boolean;
-    commandOrigin?: string;
-    check: (message: string) => void;
+    answer?: (command: any) => Response;
+    message: string | RegExp;
     commands: string[];
-  }
-
-  async function runCreate(row: Row) {
-    const { fetchImpl, calls, creds } = mockOpsFetch({ existingPrincipal: false });
-    let stub: ReturnType<typeof installIdpPrincipalCommandStub> | null = null;
-    if (row.answer || row.forward) {
-      stub = installIdpPrincipalCommandStub({
-        httpUrl: row.commandOrigin ?? row.servedOrigin ?? ORIGIN,
-        adminPass: "pw",
-        answer: row.answer,
-        forward: row.forward,
-      });
-    }
-    const mapping: any = { ...BASE, opsPortOrUrl: row.ops ?? ORIGIN, idpProvider: row.provider ?? BASE.idpProvider };
-    if (row.servedOrigin !== undefined) mapping.servedOrigin = row.servedOrigin;
-    try {
-      const error: Error | null = await provisionIdpIdentityMapping(mapping, { fetchImpl }).then(
-        () => null,
-        (e: Error) => e,
-      );
-      return { error, commands: (stub?.bodies ?? []).map((body) => String(body.op)), ops: calls, creds };
-    } finally {
-      stub?.restore();
-    }
+    /** The re-validation before the insert ran. */
+    revalidated?: boolean;
   }
 
   const guardRefusal = (() => {
@@ -814,51 +795,53 @@ describe("an IdP principal create through the administrator command", () => {
       "credential_destination_refused", decision.destination, decision.actor, decision.state, decision.remedy,
     ).message;
   })();
+  const upgrade = `Identity mapping: ${serverUpgradeRequiredText(ORIGIN, "prepare")} ${NOTHING}`;
+  const changed =
+    `Identity mapping: mapping-changed-underneath — the Agent presence or compared IdP mapping fields for principal 'self' ` +
+    `and IdP subject 'octocat' changed on the target between this command's validation and its write. ` +
+    `Nothing was written. Re-run the command.`;
+  const unconfirmed = (observed: string) =>
+    `Identity mapping: could not confirm that principal 'self' was created on ${ORIGIN} (${observed}). ` +
+    `No Credential row was written. Re-run the command: it uses the row if it exists. ` +
+    `Inspect the principal's state, then recheck on the same worker: ` +
+    `flair principal recheck --instance ${ORIGIN} --admin-user admin --admin-pass '<password>' -- self`;
+  const INSERT = { commands: ["prepare", "insertIdpPrincipal"], revalidated: true };
 
   const rows: Row[] = [
     {
-      name: "no servedOrigin names the operations API and writes nothing",
-      check: (message) => expect(message).toBe(
-        `Identity mapping: principal 'self' does not exist, and opsPortOrUrl names only the operations API: ` +
-          `pass servedOrigin, the instance's http(s) origin, to create it. ${NOTHING}`,
-      ),
+      name: "no servedOrigin names the operations API",
+      message: `Identity mapping: principal 'self' does not exist, and opsPortOrUrl names only the operations API: ` +
+        `pass servedOrigin, the instance's http(s) origin, to create it. ${NOTHING}`,
       commands: [],
     },
     {
       name: "the shared rule refuses the identity before the first command",
       servedOrigin: ORIGIN,
       provider: "mcp-oauth",
-      check: (message) => expect(message).toBe(
-        `Identity mapping: the IdP provider is this instance's own, not an identity provider. ${NOTHING}`,
-      ),
+      message: `Identity mapping: the IdP provider is this instance's own, not an identity provider. ${NOTHING}`,
       commands: [],
     },
+    ...([
+      ["an untyped 404", () => new Response("{}", { status: 404 })],
+      ["an untyped 405", () => new Response("method not allowed", { status: 405 })],
+      ["a 400 invalid_agent_command", refusedWith(400, "invalid_agent_command")],
+    ] as Array<[string, () => Response]>).map(([answered, answer]) => ({
+      name: `a preparation answered with ${answered} asks for an upgrade`,
+      servedOrigin: ORIGIN, answer, message: upgrade, commands: ["prepare"],
+    })),
     {
-      name: "a server that does not know prepare asks for an upgrade",
+      name: "a refused preparation names the answer",
       servedOrigin: ORIGIN,
-      answer: () => new Response("{}", { status: 404 }),
-      check: (message) => expect(message).toBe(
-        `Identity mapping: ${serverUpgradeRequiredText(ORIGIN, "prepare")} ${NOTHING}`,
-      ),
-      commands: ["prepare"],
-    },
-    {
-      name: "a refused preparation names the answer and writes nothing",
-      servedOrigin: ORIGIN,
-      answer: () => Response.json({ error: "forbidden" }, { status: 403 }),
-      check: (message) => expect(message).toBe(
-        `Identity mapping: ${ORIGIN} refused to prepare principal 'self' (HTTP 403 forbidden). ${NOTHING}`,
-      ),
+      answer: refusedWith(403, "forbidden"),
+      message: `Identity mapping: ${ORIGIN} refused to prepare principal 'self' (HTTP 403 forbidden). ${NOTHING}`,
       commands: ["prepare"],
     },
     {
       name: "an unconfirmed preparation asks to re-run the command",
       servedOrigin: ORIGIN,
       answer: () => Response.json({ op: "prepare" }),
-      check: (message) => expect(message).toBe(
-        `Identity mapping: could not confirm the preparation of principal 'self' on ${ORIGIN} ` +
-          `(a malformed prepare answer). ${NOTHING} Re-run the command.`,
-      ),
+      message: `Identity mapping: could not confirm the preparation of principal 'self' on ${ORIGIN} ` +
+        `(a malformed prepare answer). ${NOTHING} Re-run the command.`,
       commands: ["prepare"],
     },
     {
@@ -866,32 +849,88 @@ describe("an IdP principal create through the administrator command", () => {
       servedOrigin: ORIGIN,
       ops: "https://ops.example.com:8443/",
       answer: prepareOk,
-      check: (message) => expect(message).toBe(
-        `Identity mapping: the request to create principal 'self' on ${ORIGIN} was not sent. ${guardRefusal} ${NOTHING}`,
-      ),
+      message: `Identity mapping: the request to create principal 'self' on ${ORIGIN} was not sent. ${guardRefusal} ${NOTHING}`,
       commands: [],
     },
     {
-      name: "an insert answered 409 agent_already_exists reports the mapping changed",
+      name: "an insert the guard refuses after an accepted preparation is reported as not sent",
+      servedOrigin: LOCAL,
+      ops: "http://127.0.0.1:29925",
+      answer: () => {
+        // The listener is another program's by the time the insert is sent.
+        resetCommandInstanceGuards({ io: foreignLoopbackIo(), env: {} });
+        return prepareOk();
+      },
+      message: new RegExp(
+        `^Identity mapping: the request to create principal 'self' on ${LOCAL.replaceAll(".", "\\.")} was not sent\\. ` +
+          `unproven_local_instance: .+ ${NOTHING.replaceAll(".", "\\.")}$`, "s"),
+      commands: ["prepare"],
+      revalidated: true,
+    },
+    { name: "an insert answered 409 agent_already_exists reports the mapping changed", servedOrigin: ORIGIN,
+      answer: onInsert(refusedWith(409, "agent_already_exists")), message: changed, ...INSERT },
+    { name: "an insert answered 409 stored_row_changed reports the mapping changed", servedOrigin: ORIGIN,
+      answer: onInsert(refusedWith(409, "stored_row_changed")), message: changed, ...INSERT },
+    {
+      name: "a refused insert names the answer",
       servedOrigin: ORIGIN,
-      answer: (command) => command.op === "prepare" ? prepareOk() : Response.json({ error: "agent_already_exists" }, { status: 409 }),
-      check: (message) => expect(message).toBe(
-        `Identity mapping: mapping-changed-underneath — the Agent presence or compared IdP mapping fields for principal 'self' ` +
-          `and IdP subject 'octocat' changed on the target between this command's validation and its write. ` +
-          `Nothing was written. Re-run the command.`,
-      ),
-      commands: ["prepare", "insertIdpPrincipal"],
+      answer: onInsert(refusedWith(400, "invalid_idp_identity")),
+      message: `Identity mapping: ${ORIGIN} refused to create principal 'self' (HTTP 400 invalid_idp_identity). ${NOTHING}`,
+      ...INSERT,
+    },
+    {
+      name: "an insert with a malformed success answer names the recheck",
+      servedOrigin: ORIGIN,
+      answer: onInsert(() => Response.json({ op: "insertIdpPrincipal" })),
+      message: unconfirmed("a malformed success answer"),
+      ...INSERT,
+    },
+    {
+      name: "an insert with an unknown outcome names the recheck and the fenced case",
+      servedOrigin: ORIGIN,
+      answer: onInsert(refusedWith(503, "write_outcome_unknown")),
+      message: unconfirmed("HTTP 503 write_outcome_unknown") +
+        `\nIf the row is absent and fenced, inspect the outcome before restarting the worker.`,
+      ...INSERT,
     },
   ];
 
   for (const row of rows) {
-    test(row.name, async () => {
-      const { error, commands, ops, creds } = await runCreate(row);
-      expect(error).toBeInstanceOf(Error);
-      row.check((error as Error).message);
-      expect(commands).toEqual(row.commands);
-      expect(ops.filter((c) => ["insert", "upsert", "update", "delete"].includes(c.body.operation))).toEqual([]);
-      expect(creds.rows.size).toBe(0);
+    test(`${row.name}, and writes nothing through the operations API`, async () => {
+      const { fetchImpl, calls, creds } = mockOpsFetch({ existingPrincipal: false });
+      const stub = installIdpPrincipalCommandStub({ httpUrl: row.servedOrigin ?? ORIGIN, adminPass: "pw", answer: row.answer });
+      try {
+        const error: Error | null = await provisionIdpIdentityMapping(
+          { ...BASE, opsPortOrUrl: row.ops ?? ORIGIN, servedOrigin: row.servedOrigin, idpProvider: row.provider ?? BASE.idpProvider },
+          { fetchImpl },
+        ).then(() => null, (e: Error) => e);
+        expect(error).toBeInstanceOf(Error);
+        if (typeof row.message === "string") expect(error!.message).toBe(row.message);
+        else expect(error!.message).toMatch(row.message);
+        expect(stub.bodies.map((body) => body.op)).toEqual(row.commands);
+        expect(calls.map((c) => c.body.operation)).toEqual(row.revalidated ? [...LOOKUP, ...LOOKUP] : LOOKUP);
+        expect(creds.rows.size).toBe(0);
+      } finally {
+        stub.restore();
+      }
+    });
+  }
+
+  // The second target is one a create is not sent to: plain http, not loopback.
+  for (const hostedOrigin of [ORIGIN, "http://flair.example.com"]) {
+    test(`an existing principal is mapped on ${hostedOrigin} without a command`, async () => {
+      const { fetchImpl, creds } = mockOpsFetch({ existingPrincipal: true });
+      const stub = installIdpPrincipalCommandStub({
+        httpUrl: hostedOrigin, adminPass: "pw", answer: () => new Response("{}", { status: 404 }),
+      });
+      try {
+        const result = await provisionIdpIdentityMapping({ ...BASE, hostedOrigin }, { fetchImpl });
+        expect(result.principalCreated).toBe(false);
+        expect([...creds.rows.values()].map((r: any) => r.principalId)).toEqual(["self"]);
+        expect(stub.bodies).toEqual([]);
+      } finally {
+        stub.restore();
+      }
     });
   }
 
@@ -903,49 +942,6 @@ describe("an IdP principal create through the administrator command", () => {
     ).then(() => { throw new Error("expected a throw"); }, (e: Error) => e);
     expect(error.message).toContain("Identity mapping: cannot read servedOrigin");
     expect(calls).toEqual([]);
-  });
-
-  test("an insert answered 409 stored_row_changed reports the mapping changed", async () => {
-    const { error, commands } = await runCreate({
-      name: "",
-      servedOrigin: ORIGIN,
-      answer: (command) => command.op === "prepare" ? prepareOk() : Response.json({ error: "stored_row_changed" }, { status: 409 }),
-      check: () => {},
-      commands: [],
-    });
-    expect(error?.message).toContain("mapping-changed-underneath");
-    expect(error?.message).toContain("Nothing was written. Re-run the command.");
-    expect(commands).toEqual(["prepare", "insertIdpPrincipal"]);
-  });
-
-  test("a refused insert names the answer and writes nothing", async () => {
-    const { error, commands } = await runCreate({
-      name: "",
-      servedOrigin: ORIGIN,
-      answer: (command) => command.op === "prepare" ? prepareOk() : Response.json({ error: "invalid_idp_identity" }, { status: 400 }),
-      check: () => {},
-      commands: [],
-    });
-    expect(error?.message).toBe(
-      `Identity mapping: ${ORIGIN} refused to create principal 'self' (HTTP 400 invalid_idp_identity). ${NOTHING}`,
-    );
-    expect(commands).toEqual(["prepare", "insertIdpPrincipal"]);
-  });
-
-  test("an unconfirmed insert names the recheck and says no Credential row was written", async () => {
-    const { error, commands } = await runCreate({
-      name: "",
-      servedOrigin: ORIGIN,
-      answer: (command) => command.op === "prepare" ? prepareOk() : Response.json({ op: "insertIdpPrincipal" }),
-      check: () => {},
-      commands: [],
-    });
-    expect(error?.message).toBe(
-      `Identity mapping: could not confirm that principal 'self' was created on ${ORIGIN} (a malformed success answer). ` +
-        `No Credential row was written. Re-run the command: it uses the row if it exists. ` +
-        creationRecheckText("self", target, "a malformed success answer"),
-    );
-    expect(commands).toEqual(["prepare", "insertIdpPrincipal"]);
   });
 
   test("a lost insert answer is a closed connection, not a refusal", async () => {
@@ -969,16 +965,18 @@ describe("an IdP principal create through the administrator command", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     const port = (server.address() as { port: number }).port;
     const origin = `http://127.0.0.1:${port}`;
-    const stub = installIdpPrincipalCommandStub({ httpUrl: origin, adminPass: "pw", forward: true, answer: prepareOk });
-    const { fetchImpl } = mockOpsFetch({ existingPrincipal: false });
+    const stub = installIdpPrincipalCommandStub({ httpUrl: origin, adminPass: "pw", forward: true });
+    const { fetchImpl, creds } = mockOpsFetch({ existingPrincipal: false });
     try {
       const error: Error = await provisionIdpIdentityMapping(
         { ...BASE, opsPortOrUrl: "http://127.0.0.1:29925", servedOrigin: origin },
         { fetchImpl },
       ).then(() => { throw new Error("expected a throw"); }, (e: Error) => e);
       expect(error.message).toContain(
-        `Identity mapping: could not confirm that principal 'self' was created on ${origin} (transport error`,
+        `Identity mapping: could not confirm that principal 'self' was created on ${origin} (transport error (`,
       );
+      expect(stub.bodies.map((body) => body.op)).toEqual(["prepare", "insertIdpPrincipal"]);
+      expect(creds.rows.size).toBe(0);
       expect(error.message).toContain("No Credential row was written. Re-run the command: it uses the row if it exists.");
       expect(error.message).toContain(
         "Inspect the principal's state, then recheck on the same worker: env -u FLAIR_URL flair principal recheck --ops-port 29925",
@@ -1034,7 +1032,6 @@ describe("provisionIdpIdentityMapping — ops target (flair#2102)", () => {
       httpUrl: `http://127.0.0.1:${served.port}`,
       adminPass: "pw",
       forward: true,
-      answer: () => new Response("unexpected", { status: 400 }),
     });
     try {
       expect(server.port).not.toBe(served.port);

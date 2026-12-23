@@ -53,16 +53,14 @@ export interface IdpPrincipalCommandStub {
 }
 
 /**
- * Install the stub. `answer` decides each command's response; `other`, when
- * given, answers a non-command URL (a case whose operations reads also use
- * `globalThis.fetch`). Without it, any other URL throws.
+ * Install the stub. `answer` decides each command's response; `forward` sends
+ * the command on to `httpUrl` instead. Any other URL throws.
  */
 export function installIdpPrincipalCommandStub(opts: {
   httpUrl: string;
   adminPass?: string;
   answer?: (body: Record<string, unknown>) => Response | Promise<Response>;
   forward?: boolean;
-  other?: (url: string, init?: RequestInit) => Promise<Response>;
 }): IdpPrincipalCommandStub {
   const url = `${new URL(opts.httpUrl).origin}/AgentAdminMutation`;
   const restoreGuard = simulateProvableInstances();
@@ -78,7 +76,6 @@ export function installIdpPrincipalCommandStub(opts: {
       if (!opts.answer) throw new Error("the command stub has no answer");
       return opts.answer(body);
     }
-    if (opts.other) return opts.other(target, init);
     throw new Error(`unexpected destination ${target}`);
   }) as typeof fetch;
   return {

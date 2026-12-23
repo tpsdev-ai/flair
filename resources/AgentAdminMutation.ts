@@ -333,7 +333,7 @@ function parseCommand(data: any): ParsedCommand | Response {
   if (op === "insertIdpPrincipal") {
     // The administrator's word records a mapping; it does not prove the
     // subject. The kind uses the same closed set as addPrincipal, and the
-    // identity pair the shared rule below also uses server-side.
+    // identity pair uses the shared rule the CLI applies before its first command.
     const kind = body.kind;
     if (typeof kind !== "string" || !PRINCIPAL_KINDS.includes(kind as PrincipalKind)) {
       return refusal(400, "invalid_agent_command");
@@ -1001,8 +1001,8 @@ async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: 
 }
 
 /**
- * Run one `insertAgent`/`addPrincipal` command while the creation gate and the
- * Agent lock are held (section 2). Only insertAgent checks the roster, in a fresh
+ * Run one `insertAgent`, `addPrincipal` or `insertIdpPrincipal` command while
+ * the creation gate and the Agent lock are held (section 2). Only insertAgent checks the roster, in a fresh
  * context. The basis read,
  * the one staged create or write-back and the journal entry that names it all
  * run in one owned transaction; the basis is confirmed before and after

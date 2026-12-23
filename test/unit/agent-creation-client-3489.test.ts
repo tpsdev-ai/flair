@@ -354,8 +354,9 @@ describe("an IdP principal create over the administrator command", () => {
     }
   });
 
-  test("the acknowledgement is exactly this id and this effect", () => {
+  test("the acknowledgement is exactly this id and this effect, with a stored row", () => {
     for (const bad of [
+      { ...body, stored: undefined }, { ...body, stored: null }, { ...body, stored: [row] }, { ...body, stored: "agent-a" },
       { ...body, inserted_hashes: ["agent-b"] }, { ...body, inserted_hashes: ["agent-a", "agent-a"] },
       { ...body, skipped_hashes: ["agent-a"] }, { ...body, update_hashes: [] },
       { ...body, effect: "updated" }, { ...body, op: "insertAgent" },

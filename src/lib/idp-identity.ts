@@ -18,10 +18,14 @@ function isSpace(ch: string): boolean {
   return /\s/.test(ch);
 }
 
-/** True for a single character that is a control character. */
+/** True for a single character that is a control character: Unicode category Cc (C0, DEL and C1). */
 function isControl(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return code <= 0x1f || code === 0x7f;
+  return /\p{Cc}/u.test(ch);
+}
+
+/** True for a surrogate without its other half: storage replaces it, so the stored key would differ. */
+function isUnpairedSurrogate(ch: string): boolean {
+  return /\p{Cs}/u.test(ch);
 }
 
 /**
@@ -38,12 +42,14 @@ export function idpIdentityProblem(provider: unknown, subject: unknown): string 
     if (ch === ":") return "the IdP provider contains a colon";
     if (isSpace(ch)) return "the IdP provider contains whitespace";
     if (isControl(ch)) return "the IdP provider contains a control character";
+    if (isUnpairedSurrogate(ch)) return "the IdP provider contains an unpaired surrogate";
   }
   if (typeof subject !== "string") return "the IdP subject is not a string";
   if (subject.length === 0) return "the IdP subject is empty";
   if (subject.length > MAX_SUBJECT_LENGTH) return "the IdP subject is longer than 255 characters";
   for (const ch of subject) {
     if (isControl(ch)) return "the IdP subject contains a control character";
+    if (isUnpairedSurrogate(ch)) return "the IdP subject contains an unpaired surrogate";
   }
   if (isSpace(subject[0]) || isSpace(subject[subject.length - 1])) {
     return "the IdP subject has leading or trailing whitespace";

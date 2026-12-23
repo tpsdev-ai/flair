@@ -6,7 +6,10 @@
 
   A create now passes the CLI's credential-destination check: a non-loopback
   target must use https, and a loopback target must have one Harper process
-  owning both ports.
+  owning both ports. It also refuses a provider name with a colon, whitespace or
+  a control character, of more than 64 characters, or `mcp-oauth`, and a subject
+  of more than 255 characters, with a control character, or with whitespace at
+  either end.
 
   > **Heads-up:** Upgrade the target instance before running a newer CLI's
   > `flair mcp enable` for a principal that does not exist yet. An older server

@@ -1467,9 +1467,8 @@ export async function provisionIdpIdentityMapping(
   // the caller's servedOrigin beside it.
   const servedOrigin = mappingServedOrigin(params);
 
-  // flair#2359 — the ONE shared agent-ID rule, before any read or write. The
-  // principal Agent below is inserted through the operations API, so the Agent
-  // resource's own guard never runs on it.
+  // flair#2359 — the ONE shared agent-ID rule, before any read or write, so an
+  // invalid id is refused here whether or not a principal has to be created.
   if (!isValidAgentId(params.principal)) {
     throw new Error(`Identity mapping: ${invalidAgentIdMessage(params.principal)}`);
   }

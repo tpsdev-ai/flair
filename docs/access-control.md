@@ -84,6 +84,10 @@ flair mcp enable \
   credential-destination check refuses a non-loopback target that does not use
   https, and for a loopback target it requires one Harper process to own both
   ports. A create over plain http to a remote host is not sent.
+- A create refuses a provider name that is longer than 64 characters, is
+  `mcp-oauth`, or contains a colon, whitespace or a control character, and a
+  subject that is longer than 255 characters, starts or ends with whitespace, or
+  contains a control character. An issuer URL is therefore not a provider name.
 - If the target answers the command's `prepare` with an untyped 404 or 405, or a
   400 `invalid_agent_command`, the step stops and says to upgrade the server;
   no Agent or Credential row is written then. An existing principal needs no
