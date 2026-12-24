@@ -378,6 +378,7 @@ import {
   decideHubReconcile,
   instanceWriteNotVerifiedMessage,
   multipleInstanceRowsMessage,
+  PAIR_INITIATOR_ROLE,
   readInstanceRows,
   updateInstanceRole,
   verifyInstanceWrite,
@@ -4260,7 +4261,7 @@ function federationInstanceEndpoint(
 }
 
 /**
- * Reconcile the hub identity row for `flair init --remote`.
+ * Reconcile the hub identity row for `flair init --remote` and, as `command`, `flair federation token`.
  *
  * Returns what actually happened so the caller's log line can name it: an
  * `already-hub` re-run must not claim it wrote anything.
@@ -4279,24 +4280,24 @@ export async function reconcileFederationInstanceViaOpsApi(
   create: { instanceId: string; publicKey: string },
   adminUser: string,
   adminPass?: string,
-  opts?: { fetchImpl?: typeof fetch },
+  opts?: { fetchImpl?: typeof fetch; command?: string },
 ): Promise<{ action: "created" | "updated" | "already-hub"; id: string }> {
   const endpoint = federationInstanceEndpoint(opsPortOrUrl, adminUser, adminPass, opts?.fetchImpl);
   const rows = await readInstanceRows(endpoint);
   const decision = decideHubReconcile(rows);
   switch (decision.kind) {
     case "refuse-multiple":
-      throw new Error(multipleInstanceRowsMessage(decision.rows));
+      throw new Error(multipleInstanceRowsMessage(decision.rows, opts?.command));
     case "already-hub":
       return { action: "already-hub", id: decision.id };
     case "update-role":
       await updateInstanceRole(endpoint, decision.id, "hub");
-      await assertSingleInstanceRowAfterWrite(endpoint, decision.id);
+      await assertSingleInstanceRowAfterWrite(endpoint, decision.id, opts?.command);
       return { action: "updated", id: decision.id };
     default:
       // The create path keeps the insert (and its retry/401 guidance) unchanged.
       await seedFederationInstanceViaOpsApi(opsPortOrUrl, create.instanceId, create.publicKey, "hub", adminUser, adminPass, opts?.fetchImpl);
-      await assertSingleInstanceRowAfterWrite(endpoint, create.instanceId);
+      await assertSingleInstanceRowAfterWrite(endpoint, create.instanceId, opts?.command);
       return { action: "created", id: create.instanceId };
   }
 }
@@ -4311,10 +4312,10 @@ export async function reconcileFederationInstanceViaOpsApi(
  * each names what the re-read found, because "the write did not land" and "the
  * write landed elsewhere" are different operator problems.
  */
-async function assertSingleInstanceRowAfterWrite(endpoint: OpsEndpoint, expectedId: string): Promise<void> {
+async function assertSingleInstanceRowAfterWrite(endpoint: OpsEndpoint, expectedId: string, command?: string): Promise<void> {
   const verification = verifyInstanceWrite(await readInstanceRows(endpoint), expectedId);
-  if (verification.kind === "refuse-multiple") throw new Error(multipleInstanceRowsMessage(verification.rows));
-  if (verification.kind === "not-verified") throw new Error(instanceWriteNotVerifiedMessage(expectedId, verification.found));
+  if (verification.kind === "refuse-multiple") throw new Error(multipleInstanceRowsMessage(verification.rows, command));
+  if (verification.kind === "not-verified") throw new Error(instanceWriteNotVerifiedMessage(expectedId, verification.found, command));
 }
 
 // ─── Provision Flair on Harper Fabric ──────────────────────────────────────
@@ -4853,6 +4854,50 @@ export async function ensureFlairPairInitiatorRole(
     permission: PAIR_INITIATOR_PERMISSION,
   }, adminUser, adminPass);
   console.log(`Role '${ROLE_NAME}' updated ✓`);
+}
+
+/** A permission's grants as text, keys sorted. `false`, null and empty entries grant nothing and are left out. */
+function grantsText(permission: unknown): string {
+  const grants = (value: any): unknown => {
+    if (value === null || typeof value !== "object") return value || undefined;
+    const kept = Object.keys(value).sort().map((key) => [key, grants(value[key])]).filter(([, v]) => v !== undefined);
+    return kept.length > 0 ? kept : undefined;
+  };
+  return JSON.stringify(grants(permission)) ?? "";
+}
+
+/**
+ * The same role for `flair federation token`: added with the same permission when
+ * it is absent. A role of that name with other grants throws, and so do several
+ * roles of that name (Harper's add_user refuses them too); none is altered, and
+ * nothing is printed. `send` makes one operations-API request, throwing on failure.
+ */
+async function requireFlairPairInitiatorRole(send: (body: Record<string, unknown>) => Promise<any>): Promise<void> {
+  const read = async (): Promise<any[]> => {
+    const roles = await send({ operation: "list_roles" });
+    if (!Array.isArray(roles)) throw new Error("list_roles did not return a list of roles");
+    return roles.filter((r: any) => r?.role === PAIR_INITIATOR_ROLE || r?.name === PAIR_INITIATOR_ROLE);
+  };
+  let found = await read();
+  if (found.length === 0) {
+    try {
+      await send({ operation: "add_role", role: PAIR_INITIATOR_ROLE, permission: PAIR_INITIATOR_PERMISSION });
+      return;
+    } catch (err) {
+      // Another command may have added it since the read; only a role that is there now counts.
+      found = await read();
+      if (found.length === 0) throw err;
+    }
+  }
+  const several = found.length > 1;
+  const permission = found[0].permission;
+  if (!several && permission && grantsText(permission) === grantsText(PAIR_INITIATOR_PERMISSION)) return;
+  const [it, role] = several ? ["them", "roles"] : ["it", "role"];
+  const ids = found.map((r) => (r.id ? `id ${JSON.stringify(r.id)}` : "id not in the answer")).join(", ");
+  throw new Error((several ? `${found.length} roles of that name exist, and none was changed. `
+    : "a role of that name exists with other rights than pairing gives it, and it was not changed. ") +
+    `If nothing else uses ${it}, drop the users that hold ${it}, unused pairing users (pair-bootstrap-...) included, ` +
+    `with the operations API's drop_user, then the ${role} with drop_role (${ids}). Harper keeps a role that has active users`);
 }
 
 // ─── flair_agent role ────────────────────────────────────────────────────────
@@ -5545,6 +5590,8 @@ bindFederationCli({
   addSharedCredentialOptions,
   addSharedIdentityOption,
   shouldShowInlineSecretWarning,
+  requireFlairPairInitiatorRole,
+  reconcileFederationInstanceViaOpsApi,
 });
 registerFederation(program);
 

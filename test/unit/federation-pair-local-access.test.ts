@@ -4,7 +4,7 @@
  * On main, `flair federation pair` dumps Harper's raw AccessViolation
  * JSON when the identity GET 403s. The contract is a named error whose
  * message names the LOCAL side, the path, the missing role/grant, and
- * the pairing-role fix command (`flair init --remote` → flair_pair_initiator).
+ * the pairing-role fix command (`flair federation token` → flair_pair_initiator).
  *
  * The pair action itself calls api() + process.exit, so (same convention
  * as cli-federation-status-fetch.test.ts) the helpers are what we unit-test.
@@ -137,8 +137,8 @@ describe("rewriteFederationPairLocalAccessError", () => {
   });
 });
 
-describe("hub pairing-role denial — init --remote fix command", () => {
-  test("hub message names flair_pair_initiator and flair init --remote", () => {
+describe("hub pairing-role denial — flair federation token is the fix command", () => {
+  test("hub message names flair_pair_initiator and flair federation token", () => {
     const msg = describeFederationPairHubAccessError({
       hubUrl: "https://hub.example:19926",
       status: 400,
@@ -150,6 +150,10 @@ describe("hub pairing-role denial — init --remote fix command", () => {
     expect(msg).toMatch(/role\/grant/i);
     expect(msg).toContain(PAIR_INITIATOR_ROLE);
     expect(msg).toContain(PAIR_INITIATOR_FIX_COMMAND);
+    // The command that creates the role on a running hub (flair#839), and what to do with its token.
+    expect(PAIR_INITIATOR_FIX_COMMAND).toBe("flair federation token");
+    expect(msg).toContain("mint a new token on the hub");
+    expect(msg).toContain("pair again with that token");
   });
 
   test("rewrites only when the body names the pairing role — not every 403", () => {

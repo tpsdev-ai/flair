@@ -46,6 +46,8 @@ Output (a single JSON object):
 
 Tokens expire after 60 minutes by default. Use `--ttl <minutes>` to adjust.
 
+Before it writes the token, the command makes the hub ready to pair: it creates the `flair_pair_initiator` role and the hub's identity if they are missing, and marks the instance as a hub. If it cannot, it stops with an error and writes no token.
+
 **2. Hub admin shares the triple with the spoke admin**
 
 The JSON triple is shared out-of-band (secure file transfer, password manager, or similar). It must be stored as a plain JSON file on the spoke side or piped via stdin.
@@ -355,7 +357,7 @@ When troubleshooting on the hub, fetching `/federation/instances/<id>` locally (
 
 ### `flair_pair_initiator` role not found on hub
 
-If pairing fails with a role-not-found error, the hub instance may be missing the `flair_pair_initiator` role. This role is created automatically during `flair init --remote` but can be lost if the database was reset or migrated manually. Re-run `flair init --remote` on the hub to restore default roles, then retry pairing.
+If pairing fails with a role-not-found error, the hub instance may be missing the `flair_pair_initiator` role. `flair federation token` creates this role when it is missing: mint a new token on the hub, then pair again with that token. If a role of that name exists with other rights, the command does not change it; its error says how to remove it.
 
 ### Bootstrap user not deleted on Fabric
 

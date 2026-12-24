@@ -79,6 +79,7 @@ describe("resolveHubPeerIdentity — ERROR, never \"\"", () => {
     expect(resolved.error).toBe(EMPTY_HUB_PEER_KEY_ERROR);
     expect(resolved.error).toContain("flair#839");
     expect(resolved.error).toContain("does not create one");
+    expect(resolved.error).toEndWith("Mint a new token on the hub with `flair federation token`, then pair again. If the hub runs an older Flair than this one, update it first.");
   });
 
   it("errors when instance is null", () => {

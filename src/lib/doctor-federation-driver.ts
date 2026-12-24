@@ -192,10 +192,10 @@ export function describeFederationDriverFinding(
       state: "not-enabled",
       icon: "info",
       isIssue: false,
-      message: `Federation: ${idle}`,
+      message: `Federation sync: ${idle}`,
       detail: input.driver.installed
-        ? ["No peers configured — the sync driver has nothing to run. This is the healthy default."]
-        : ["No peers configured. Pair a hub (`flair federation pair`) before enabling the sync driver."],
+        ? ["No hub peer configured — the sync driver has nothing to run. This is the healthy default."]
+        : ["No hub peer configured. Pair a hub (`flair federation pair`) before enabling the sync driver."],
     };
   }
   if (!input.driver.installed) {

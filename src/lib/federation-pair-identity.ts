@@ -46,7 +46,9 @@ export function hubPeerFromPairResult(
 
 export const EMPTY_HUB_PEER_KEY_ERROR =
   "hub pair response omitted instance.publicKey — refusing to store an empty hub Peer key. " +
-  "The hub likely has no FederationInstance row (flair#839); a spoke Peer write does not create one.";
+  "The hub likely has no FederationInstance row (flair#839); a spoke Peer write does not create one. " +
+  "Mint a new token on the hub with `flair federation token`, then pair again. " +
+  "If the hub runs an older Flair than this one, update it first.";
 
 export type ResolveHubPeerIdentityResult =
   | { ok: true; peer: HubPeerIdentity; source: "pair" }
