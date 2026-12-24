@@ -19,6 +19,15 @@ import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch
 import { FakeHost, HTTP_PORT, LOCAL, replaceInstance } from "../helpers/fake-listener-host.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
 
+/** The answers of a hub that is ready to pair (flair#839), or undefined for the requests after them. */
+function readyHubAnswer(url: unknown, init: any): Response | undefined {
+  if (String(url).endsWith("/FederationInstance")) return Response.json({ id: "flair_hub", publicKey: "hub-key", role: "hub" });
+  const { operation } = JSON.parse(String(init?.body));
+  if (operation === "sql") return Response.json([{ id: "flair_hub", publicKey: "hub-key", role: "hub" }]);
+  if (operation !== "list_roles") return undefined;
+  return Response.json([{ id: "role-1", role: "flair_pair_initiator", permission: { super_user: false, structure_user: false } }]);
+}
+
 // Long enough that its 8-character prefix is a strict prefix — a shorter id
 // would make "the whole id never appears" vacuous.
 const TOKEN = "pair-token-live-abcdefghijklmnop";
@@ -126,7 +135,9 @@ describe("federation token — the persist failure redacts the id the error body
     const restoreGuards = simulateProvableInstances();
     // The token id is generated inside the action; learn it from the upsert body
     // and have the refusal echo it back — exactly what Harper's error body does.
-    globalThis.fetch = (async (_url: any, init: any) => {
+    globalThis.fetch = (async (url: any, init: any) => {
+      const ready = readyHubAnswer(url, init);
+      if (ready) return ready;
       const body = JSON.parse(String(init?.body));
       echoed = body.records?.[0]?.id ?? null;
       return new Response(JSON.stringify({ error: `upsert refused for ${echoed}` }), {
@@ -192,7 +203,9 @@ describe("federation token — the credential check refuses add_user after the t
     const operations: string[] = [];
     let token: string | null = null;
     let exitCode: number | undefined;
-    globalThis.fetch = (async (_url: any, init: any) => {
+    globalThis.fetch = (async (url: any, init: any) => {
+      const ready = readyHubAnswer(url, init);
+      if (ready) return ready;
       const body = JSON.parse(String(init?.body));
       operations.push(body.operation);
       if (body.operation === "upsert") {

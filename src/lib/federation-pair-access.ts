@@ -20,7 +20,8 @@ export const FEDERATION_INSTANCE_PATH = "/FederationInstance";
 export const FEDERATION_PAIR_LOCAL_ACCESS_ERROR_NAME = "FederationPairLocalAccessError";
 export const FEDERATION_PAIR_HUB_ACCESS_ERROR_NAME = "FederationPairHubAccessError";
 export const PAIR_INITIATOR_ROLE = "flair_pair_initiator";
-export const PAIR_INITIATOR_FIX_COMMAND = "flair init --remote";
+/** Run on the hub, it creates the role when it is missing and mints a token. */
+export const PAIR_INITIATOR_FIX_COMMAND = "flair federation token";
 export const ADMIN_AGENTS_ENV = "FLAIR_ADMIN_AGENTS";
 /** Real admin-grant surface: upserts `role: "admin"` + `admin: true`. */
 export const PRINCIPAL_ADD_ADMIN_COMMAND = "flair principal add";
@@ -92,7 +93,8 @@ export function describeFederationPairLocalAccessError(opts: {
     `(GET ${base}${FEDERATION_INSTANCE_PATH} → 403 AccessViolation). `;
   const hubRole =
     `Hub pairing role: if pairing later fails because the hub is missing ` +
-    `${PAIR_INITIATOR_ROLE}, restore it with \`${PAIR_INITIATOR_FIX_COMMAND}\`.`;
+    `${PAIR_INITIATOR_ROLE}, mint a new token on the hub with \`${PAIR_INITIATOR_FIX_COMMAND}\` ` +
+    `(it creates the role), then pair again.`;
   if (!agent) {
     return (
       identity +
@@ -142,8 +144,8 @@ export function describeFederationPairHubAccessError(opts: {
     `pair: HUB rejected the pairing request ` +
     `(POST ${hub}/FederationPair → ${opts.status}). ` +
     `Missing role/grant: the hub may lack ${PAIR_INITIATOR_ROLE}. ` +
-    `Fix: re-run \`${PAIR_INITIATOR_FIX_COMMAND}\` on the hub to restore ` +
-    `the pairing role, mint a new token, then retry.`
+    `Fix: mint a new token on the hub with \`${PAIR_INITIATOR_FIX_COMMAND}\` ` +
+    `(it creates the role when it is missing), then pair again with that token.`
   );
 }
 

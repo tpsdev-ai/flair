@@ -31,6 +31,11 @@ const SPOKE_ROW: InstanceIdentityRow = {
   createdAt: "2026-09-02T00:00:00.000Z",
 };
 
+// Two ways out: make it a hub (the command does), or take the role away.
+const PAIR_ROLE_REMEDY =
+  "flair federation token --admin-pass-file ~/.flair/admin-pass (marks this instance as a hub and mints a token). " +
+  "Not meant to be a hub: drop the users that hold the role flair_pair_initiator, then the role (operations API: drop_user, then drop_role with the id from list_roles)";
+
 describe("instanceIdentityFindings", () => {
   it("reports nothing on a consistent hub", () => {
     expect(instanceIdentityFindings({ rows: [HUB_ROW], roleNames: [PAIR_INITIATOR_ROLE] })).toEqual([]);
@@ -68,7 +73,7 @@ describe("instanceIdentityFindings", () => {
     expect(findings[0].code).toBe("pair-role-not-hub");
     expect(findings[0].detail).toContain(PAIR_INITIATOR_ROLE);
     expect(findings[0].detail).toContain("not a hub");
-    expect(findings[0].remedy).toBe("flair init --remote");
+    expect(findings[0].remedy).toBe(PAIR_ROLE_REMEDY);
   });
 
   it("reports the pairing role when there is no identity row at all", () => {
@@ -83,20 +88,20 @@ describe("instanceIdentityFindings", () => {
       roleNames: [PAIR_INITIATOR_ROLE],
     });
     expect(findings.map((f) => f.code)).toEqual(["instance-multiple-rows", "pair-role-not-hub"]);
-    // The remedies run in the order they are printed: `init --remote` refuses
+    // The remedies run in the order they are printed: `federation token` refuses
     // while several rows exist, so the pair-role remedy names the prune as its
     // prerequisite instead of sending the operator into that refusal.
     expect(findings[0].remedy).toContain("--apply");
     expect(findings[1].remedy).toContain(INSTANCE_ROW_PRUNE_COMMAND);
     expect(findings[1].remedy).toContain("--apply");
     expect(findings[1].remedy.indexOf(INSTANCE_ROW_PRUNE_COMMAND)).toBeLessThan(
-      findings[1].remedy.indexOf("flair init --remote"),
+      findings[1].remedy.indexOf("flair federation token"),
     );
   });
 
   it("keeps the pair-role remedy to the one command when there are not several rows", () => {
     const findings = instanceIdentityFindings({ rows: [SPOKE_ROW], roleNames: [PAIR_INITIATOR_ROLE] });
-    expect(findings[0].remedy).toBe("flair init --remote");
+    expect(findings[0].remedy).toBe(PAIR_ROLE_REMEDY);
   });
 
   it("does not claim anything about roles it could not read", () => {

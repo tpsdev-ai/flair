@@ -28,6 +28,9 @@ import { resolveHubPeerIdentity } from "../lib/federation-pair-identity.js";
 import { redactTokenMessage } from "../lib/redact-token-id.js";
 import { formatPeerReadError } from "../lib/peer-read-error.js";
 import {
+  FEDERATION_INSTANCE_PATH,
+  PAIR_INITIATOR_FIX_COMMAND,
+  PAIR_INITIATOR_ROLE,
   rewriteFederationPairHubAccessError,
   rewriteFederationPairLocalAccessError,
 } from "../lib/federation-pair-access.js";
@@ -73,6 +76,7 @@ import {
   decideInstancePrune,
   formatInstanceRow,
   INSTANCE_ROW_PRUNE_REMEDY,
+  opsPost,
   prunePeerWarningLines,
   readInstanceRows,
   pruneInstanceRows,
@@ -96,6 +100,8 @@ export type FederationCli = {
     secretFlagNames: Set<string>,
     flagName: string,
   ) => boolean;
+  requireFlairPairInitiatorRole: (send: (body: Record<string, unknown>) => Promise<any>) => Promise<void>;
+  reconcileFederationInstanceViaOpsApi: (...args: any[]) => Promise<unknown>;
 };
 
 let cli: FederationCli;
@@ -157,7 +163,7 @@ function federationOpsFetcher(
   adminPass: string,
 ): FederationOpsFetch {
   return instanceOpsFetcher(
-    { httpUrl: resolveBaseUrl(opts), opsUrl: opsEndpoint },
+    { httpUrl: resolveBaseUrl(opts).replace(/\/$/, ""), opsUrl: opsEndpoint },
     { scheme: "basic", user: resolveAdminUser(opts.adminUser), secret: adminPass, source: adminPassSource(adminPass) },
   );
 }
@@ -309,6 +315,41 @@ export function fetchErrorLabel(err: unknown): string {
 /** Strip any userinfo from URLs embedded in a message before printing it. */
 function redactMessage(text: string): string {
   return text.replace(/\/\/[^/@\s]+@/g, "//");
+}
+
+/**
+ * Make the hub ready to pair, before `flair federation token` writes a token:
+ * the role its bootstrap user holds, the identity row the hub answers a pairing with
+ * (the server creates it on `GET /FederationInstance`), and that row's role `hub`, which
+ * the cleanup of pairing users reads. What is already there is not written again.
+ * Throws one error naming what is missing, where, and what to do.
+ */
+async function makeHubReadyToPair(opts: any, opsEndpoint: string, opsFetch: FederationOpsFetch, adminPass: string): Promise<void> {
+  const baseUrl = resolveBaseUrl(opts).replace(/\/$/, "");
+  const ops = { opsUrl: opsEndpoint, fetchImpl: opsFetch as typeof fetch };
+  let [what, where] = [`the role ${PAIR_INITIATOR_ROLE}`, opsEndpoint];
+  try {
+    await cli.requireFlairPairInitiatorRole((body) => opsPost(ops, body, String(body.operation)));
+    [what, where] = ["its identity", `${baseUrl}${FEDERATION_INSTANCE_PATH}`];
+    const identity = await api("GET", FEDERATION_INSTANCE_PATH, undefined, {
+      baseUrl, opsUrl: opsEndpoint, explicitAdminPass: adminPass, adminUser: opts.adminUser,
+    });
+    if (!identity?.id || !identity?.publicKey) throw new Error("the answer names no id and public key");
+    [what, where] = ["its role as a hub", opsEndpoint];
+    // The writer below creates a missing row: two different instances must stop here, or one gets the other's identity.
+    if (!(await readInstanceRows(ops)).some((row) => row.id === identity.id)) {
+      throw new Error(`it has no identity row ${identity.id}, which ${redactUrl(baseUrl)} answered with. Pass both --target and --ops-target, for the same hub`);
+    }
+    await cli.reconcileFederationInstanceViaOpsApi(opsEndpoint, { instanceId: identity.id, publicKey: identity.publicKey },
+      resolveAdminUser(opts.adminUser), undefined /* opsFetch adds it */, { fetchImpl: ops.fetchImpl, command: PAIR_INITIATOR_FIX_COMMAND });
+  } catch (err: any) {
+    if (err instanceof InstanceGuardRefusal) throw err;
+    const fetchShaped = ["TypeError", "AbortError", "TimeoutError"].includes(err?.name);
+    const why = fetchShaped ? fetchErrorLabel(err) : redactMessage(String(err?.message ?? err));
+    const prune = why.includes("multiple_instance_rows") ? `; keep one row with ${INSTANCE_ROW_PRUNE_REMEDY}` : "";
+    throw new Error(`this hub is not ready to pair: ${what} is not confirmed at ${redactUrl(where)}: ${why}${prune}. No token was written. ` +
+      `Once that is fixed, run \`${PAIR_INITIATOR_FIX_COMMAND}\` again with the hub's admin credential.`);
+  }
 }
 
 /**
@@ -2368,6 +2409,8 @@ export function register(program: Command): void {
         // The admin password goes to the ops endpoint only through this
         // command's credential guard (flair#3232); a refusal ends the command.
         const opsFetch = federationOpsFetcher(opts, opsEndpoint, adminPass);
+
+        await makeHubReadyToPair(opts, opsEndpoint, opsFetch, adminPass);
 
         // 1. Persist the PairingToken record
         const opsRes = await opsFetch(`${opsEndpoint}/`, {

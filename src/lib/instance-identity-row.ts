@@ -78,6 +78,12 @@ export const INSTANCE_ROW_PRUNE_COMMAND = "flair federation instance prune";
  */
 export const INSTANCE_ROW_PRUNE_REMEDY = `${INSTANCE_ROW_PRUNE_COMMAND} --keep <id> (dry run; add --apply to delete)`;
 
+/** What to do about the pairing role on an instance whose identity row is not a hub's. */
+const PAIR_ROLE_REMEDY =
+  "flair federation token --admin-pass-file ~/.flair/admin-pass (marks this instance as a hub and mints a token). " +
+  `Not meant to be a hub: drop the users that hold the role ${PAIR_INITIATOR_ROLE}, then the role ` +
+  "(operations API: drop_user, then drop_role with the id from list_roles)";
+
 /**
  * Role comparison is case/space-insensitive: the value round-trips through
  * YAML, JSON and the ops API, and `"Hub"` must not read as "not a hub" — a
@@ -253,15 +259,15 @@ export function verifyInstanceWrite(
  * re-read found, because an empty table ("the write did not land") and one other
  * row ("the write landed elsewhere") are different operator problems.
  */
-export function instanceWriteNotVerifiedMessage(expectedId: string, found: readonly InstanceIdentityRow[]): string {
+export function instanceWriteNotVerifiedMessage(expectedId: string, found: readonly InstanceIdentityRow[], command = "flair init --remote"): string {
   const rows =
     found.length === 0
       ? "the re-read found no rows at all"
       : `the re-read found ${found.length === 1 ? "one row" : `${found.length} rows`}: ${found.map(formatInstanceRow).join("; ")}`;
   return [
-    `flair init --remote refused: the write is not confirmed — expected one row, id=${expectedId} role=${HUB_ROLE}, and ${rows}.`,
+    `${command} refused: the write is not confirmed — expected one row, id=${expectedId} role=${HUB_ROLE}, and ${rows}.`,
     "An absent or different identity is not a successful init, so this instance's identity is NOT being reported as reconciled.",
-    `Re-run \`flair init --remote\`. If the table holds rows that disagree, resolve them with: ${INSTANCE_ROW_PRUNE_REMEDY}`,
+    `Re-run \`${command}\`. If the table holds rows that disagree, resolve them with: ${INSTANCE_ROW_PRUNE_REMEDY}`,
   ].join("\n");
 }
 
@@ -402,13 +408,11 @@ export function instanceIdentityFindings(input: {
       findings.push({
         code: "pair-role-not-hub",
         status: "fail",
-        // With several rows present, `init --remote` refuses until the table is
+        // With several rows present, `federation token` refuses until the table is
         // back to one row (its own refusal names the prune). The remedies are
-        // printed in the order they WORK: prune first, then init.
+        // printed in the order they WORK: prune first, then the token.
         detail: `the ${PAIR_INITIATOR_ROLE} role exists while this instance is not a hub (${described})`,
-        remedy: multiple
-          ? `${INSTANCE_ROW_PRUNE_REMEDY}, then flair init --remote`
-          : "flair init --remote",
+        remedy: multiple ? `${INSTANCE_ROW_PRUNE_REMEDY}, then ${PAIR_ROLE_REMEDY}` : PAIR_ROLE_REMEDY,
       });
     }
   }
@@ -446,7 +450,7 @@ function opsBaseUrl(opsUrl: string): string {
   return `${opsUrl.replace(/\/$/, "")}/`;
 }
 
-async function opsPost(endpoint: OpsEndpoint, body: Record<string, unknown>, what: string): Promise<any> {
+export async function opsPost(endpoint: OpsEndpoint, body: Record<string, unknown>, what: string): Promise<any> {
   const fetchImpl = endpoint.fetchImpl ?? fetch;
   const auth = authHeaderFor(endpoint);
   const res = await fetchImpl(opsBaseUrl(endpoint.opsUrl), {

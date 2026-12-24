@@ -3017,9 +3017,10 @@ program
       // count falls back to the configured peers below.
       if (harperResponding && !httpHeld) {
         try {
-          const r = await api("GET", "/FederationPeers", undefined, { baseUrl }) as { peers?: Array<{ status?: string }> };
-          const peers = Array.isArray(r?.peers) ? r.peers : [];
-          livePeerCount = peers.filter((p) => p?.status !== "revoked").length;
+          const r = await api("GET", "/FederationPeers", undefined, { baseUrl }) as { peers?: Array<{ role?: string; status?: string }> };
+          if (!Array.isArray(r?.peers)) throw new TypeError("the answer holds no list of peers");
+          // Sync pushes to a hub peer only: a hub's own spokes need no driver here.
+          livePeerCount = r.peers.filter((p) => p?.role === "hub" && p.status !== "revoked").length;
         } catch (err) {
           livePeerCount = null;
           peerReadError = err instanceof Error ? err : new Error(String(err));
@@ -3038,7 +3039,8 @@ program
         livePeerCount,
         configDoc,
         env: fedEnv,
-        nodeKeyIds,
+        // An identity key alone names no hub: it counts only while the peer list is unread.
+        nodeKeyIds: livePeerCount === null ? nodeKeyIds : [],
       });
       if (peerReadError) {
         // The fallback to configured peers keeps the driver check useful, but

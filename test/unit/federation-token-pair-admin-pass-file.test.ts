@@ -70,6 +70,10 @@ beforeEach(() => {
       switch (body?.operation) {
         case "user_info":
           return Response.json({ role: { permission: { super_user: true } } });
+        case "list_roles":
+          return Response.json([{ id: "role-1", role: "flair_pair_initiator", permission: { super_user: false, structure_user: false } }]);
+        case "sql":
+          return Response.json([{ id: "spoke_test_1873", role: "hub", publicKey: "spoke-pubkey-1873" }]);
         case "search_by_value":
           // Standing in for the legacy on-row key seed so pair can sign.
           return Response.json([{ _keySeed: randomBytes(32).toString("base64url") }]);
@@ -88,6 +92,13 @@ afterEach(() => {
 /** The ops requests (path "/") that carried an admin Basic credential. */
 function opsAuths(): string[] {
   return requests.filter((r) => r.path === "/" && r.operation !== undefined).map((r) => r.auth);
+}
+
+/** What `federation token` sent on its two endpoints: the ops requests and the identity request (flair#839). */
+function tokenAuths(): string[] {
+  const identity = requests.filter((r) => r.path === "/FederationInstance").map((r) => r.auth);
+  expect(identity).toHaveLength(1);
+  return [...opsAuths(), ...identity];
 }
 
 async function runCli(
@@ -149,7 +160,7 @@ describe("federation token — --admin-pass-file (flair#1873)", () => {
     expect(stderr).not.toContain(FILE_PASS);
     expect(exitCode).toBe(0);
     expect(JSON.parse(stdout).token).toBeString();
-    const auths = opsAuths();
+    const auths = tokenAuths();
     expect(auths.length).toBeGreaterThan(0);
     for (const auth of auths) expect(auth).toBe(basic(FILE_PASS));
   });
@@ -180,7 +191,7 @@ describe("federation token — --admin-pass-file (flair#1873)", () => {
     expect(stderr).not.toContain(INLINE_PASS);
     expect(exitCode).toBe(0);
     expect(JSON.parse(stdout).token).toBeString();
-    const auths = opsAuths();
+    const auths = tokenAuths();
     expect(auths.length).toBeGreaterThan(0);
     for (const auth of auths) expect(auth).toBe(basic(INLINE_PASS));
   });
@@ -193,7 +204,7 @@ describe("federation token — --admin-pass-file (flair#1873)", () => {
     expect(stderr).not.toContain(ENV_PASS);
     expect(exitCode).toBe(0);
     expect(JSON.parse(stdout).token).toBeString();
-    const auths = opsAuths();
+    const auths = tokenAuths();
     expect(auths.length).toBeGreaterThan(0);
     for (const auth of auths) expect(auth).toBe(basic(INLINE_PASS));
   });
@@ -206,7 +217,7 @@ describe("federation token — --admin-pass-file (flair#1873)", () => {
     expect(stderr).not.toContain(ENV_PASS);
     expect(exitCode).toBe(0);
     expect(JSON.parse(stdout).token).toBeString();
-    const auths = opsAuths();
+    const auths = tokenAuths();
     expect(auths.length).toBeGreaterThan(0);
     for (const auth of auths) expect(auth).toBe(basic(FILE_PASS));
   });
@@ -216,7 +227,7 @@ describe("federation token — --admin-pass-file (flair#1873)", () => {
     expect(stderr).not.toContain(ENV_PASS);
     expect(exitCode).toBe(0);
     expect(JSON.parse(stdout).token).toBeString();
-    const auths = opsAuths();
+    const auths = tokenAuths();
     expect(auths.length).toBeGreaterThan(0);
     for (const auth of auths) expect(auth).toBe(basic(ENV_PASS));
   });

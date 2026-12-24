@@ -41,7 +41,7 @@ const ENV_ASSIGNMENT_RE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
 
 export interface FederationConfiguredInput {
   /**
-   * Non-revoked peers from a successful GET /FederationPeers.
+   * Non-revoked peers with the role `hub` from a successful GET /FederationPeers.
    * null/undefined = the live read was not taken or failed (unverifiable).
    */
   livePeerCount?: number | null;
@@ -192,10 +192,10 @@ export function describeFederationDriverFinding(
       state: "not-enabled",
       icon: "info",
       isIssue: false,
-      message: `Federation: ${idle}`,
+      message: `Federation sync: ${idle}`,
       detail: input.driver.installed
-        ? ["No peers configured — the sync driver has nothing to run. This is the healthy default."]
-        : ["No peers configured. Pair a hub (`flair federation pair`) before enabling the sync driver."],
+        ? ["No hub peer configured — the sync driver has nothing to run. This is the healthy default."]
+        : ["No hub peer configured. Pair a hub (`flair federation pair`) before enabling the sync driver."],
     };
   }
   if (!input.driver.installed) {
