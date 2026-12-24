@@ -39,6 +39,7 @@ import {
   type SentCredentials,
 } from "../lib/auth-resolve.js";
 import { decideCredentialDestination } from "../lib/guarded-instance-fetch.js";
+import { rowOrNull } from "../lib/missing-row.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { resolveLocalDeleteInstance } from "../lib/local-delete-instance.js";
 import {
@@ -765,16 +766,15 @@ export function register(program: Command): void {
     .description("Show agent details")
     .option("--json", "Emit raw JSON response (also: pipe + FLAIR_OUTPUT=json)")
     .action(async (id: string, opts) => {
-      const out = await api("GET", `/Agent/${encodeRecordId(id)}`);
+      const out = await rowOrNull(api("GET", `/Agent/${encodeRecordId(id)}`));
       const mode = render.resolveOutputMode(opts);
-      if (mode === "json") {
-        console.log(render.asJSON(out));
+      if (mode === "json") console.log(render.asJSON(out));
+      if (!out) {
+        console.error(`Error: no agent '${id}' exists.`);
+        process.exitCode = 1;
         return;
       }
-      if (!out || (typeof out === "object" && !out.id)) {
-        console.log(`${render.icons.info} ${render.wrap(render.c.dim, `no agent ${id}`)}`);
-        return;
-      }
+      if (mode === "json") return;
       console.log(render.wrap(render.c.bold, String(out.id)));
       if (out.name) console.log(render.kv("name", String(out.name)));
       if (out.kind) console.log(render.kv("kind", render.wrap(render.c.cyan, String(out.kind))));

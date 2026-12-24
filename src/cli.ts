@@ -10028,8 +10028,11 @@ async function runCli(): Promise<void> {
     }
     // Errors the API layer already translated (flair#1719) carry a sentence
     // naming the actor, state and remedy; print it without the undici stack.
-    if (err && typeof err === "object" && err.flairFriendly === true) {
-      console.error(err.message);
+    // An ApiHttpError (flair#3568) is one line too: the status and, if there is
+    // one, the reason, already redacted.
+    const httpError = err instanceof ApiHttpError;
+    if (httpError || (err && typeof err === "object" && err.flairFriendly === true)) {
+      console.error(httpError ? `Error: ${err.message}` : err.message);
       // flair#2084 — let the message (such as the Agent seed's refusal and its
       // remedy) reach a piped or backpressured stderr before exiting.
       await new Promise<void>((resolve) => {

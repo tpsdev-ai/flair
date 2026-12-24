@@ -13,6 +13,7 @@
 import { Command } from "commander";
 import * as render from "../render.js";
 import type { ResolvedSigningIdentity } from "../lib/signing-identity.js";
+import { rowOrNull } from "../lib/missing-row.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 
 export type SoulCli = {
@@ -91,16 +92,15 @@ export function register(program: Command): void {
       // signer through the canonical seam so soul get honors the SAME precedence
       // as every other family; a null result lets api() fall to admin-pass/floor.
       const { agentId, source } = resolveSigningAgentId(opts, "soul get");
-      const out = await api("GET", `/Soul/${encodeRecordId(id)}`, undefined, { agentId, agentIdSource: source, explicitAdminPass: opts.adminPass, adminUser: opts.adminUser, baseUrl: opts.url });
+      const out = await rowOrNull(api("GET", `/Soul/${encodeRecordId(id)}`, undefined, { agentId, agentIdSource: source, explicitAdminPass: opts.adminPass, adminUser: opts.adminUser, baseUrl: opts.url }));
       const mode = render.resolveOutputMode(opts);
-      if (mode === "json") {
-        console.log(render.asJSON(out));
+      if (mode === "json") console.log(render.asJSON(out));
+      if (!out) {
+        console.error(`Error: no soul entry '${id}' exists.`);
+        process.exitCode = 1;
         return;
       }
-      if (!out || (typeof out === "object" && !out.id)) {
-        console.log(`${render.icons.info} ${render.wrap(render.c.dim, "no entry")}`);
-        return;
-      }
+      if (mode === "json") return;
       console.log(render.wrap(render.c.bold, out.id ?? id));
       if (out.agentId) console.log(render.kv("agent", out.agentId));
       if (out.key) console.log(render.kv("key", out.key));
