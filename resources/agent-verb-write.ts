@@ -19,7 +19,7 @@
  *      before the handler ran, so every decision would be taken on a stale row.
  *      A read that fails refuses the write, 500 `stored_row_lookup_failed`.
  *   4. The verb's decision on that row, then its own `super.<verb>` write.
- *   5. Exactly one staged Agent operation for the id, its `commit` guarded: the
+ *   5. Exactly one staged Agent operation, on this id, its `commit` guarded: the
  *      staged write applies only to the row read in step 3 (presence, version
  *      and value), and only when it is newer than the entry stored there.
  *      Harper runs the operation once inside `super.<verb>` and again after a
@@ -132,20 +132,25 @@ function jsonResponse(status: number, body: Record<string, string>): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-/** The stored entry as the helper reads it: presence, row and version (both sides through String). */
+/**
+ * The stored entry as the helper reads it: presence, row and version (both
+ * sides through String). A deleted row can leave an entry without a value; its
+ * version is kept, so a row stored and deleted since the read is a change.
+ */
 function readOf(entry: any): AgentVerbRead {
   const present = entry != null && entry.value != null;
   return {
     present,
     row: present ? entry.value : null,
-    version: present ? String(entry.version) : "",
+    version: entry?.version != null ? String(entry.version) : "",
   };
 }
 
 /**
  * Is this entry still the one read under the key: the same version and the
- * same value, or absent both times? The value counts too: Harper merges a write
- * that started earlier into a newer row without changing the row's version.
+ * same value, or absent both times with the same version, if any? The value
+ * counts too: Harper merges a write that started earlier into a newer row
+ * without changing the row's version.
  */
 function sameEntry(basis: AgentVerbRead, entry: any): boolean {
   const now = readOf(entry);
@@ -156,10 +161,11 @@ function sameEntry(basis: AgentVerbRead, entry: any): boolean {
  * May a write of this version apply to this stored entry? Only when the entry is
  * still the one read under the key and is older than the write. Harper merges a
  * write below a newer row, and drops one below a newer deletion (an entry
- * without a value), both without an error.
+ * without a value), both without an error. A version that is not a number cannot
+ * be compared, so it does not apply.
  */
 function applies(basis: AgentVerbRead, version: any, entry: any): boolean {
-  return sameEntry(basis, entry) && !(entry?.version >= version);
+  return sameEntry(basis, entry) && Number.isFinite(version) && !(entry?.version >= version);
 }
 
 /**
@@ -253,11 +259,12 @@ async function runVerb<T>(
       const decision = await decide(basis);
       if (decision.kind === "refused") return decision;
       if (signal.aborted) throw new ExpiredHold();
-      // Exactly one staged Agent operation for this id: a verb that staged
-      // none, or two, must not answer success.
-      const staged = journal.entries.filter((entry) => entry?.operation?.store === store && entry.operation.key === String(id));
-      if (staged.length !== 1) {
-        throw new Error(`agent verb write: expected one staged Agent operation for id ${String(id)}, found ${staged.length}`);
+      // Exactly one staged Agent operation, on this id: a verb that staged
+      // none, two, or one on another row must not answer success.
+      const staged = journal.entries.filter((entry) => entry?.operation?.store === store);
+      if (staged.length !== 1 || staged[0].operation.key !== String(id)) {
+        const keys = staged.map((entry) => String(entry.operation.key)).join(", ");
+        throw new Error(`agent verb write: expected one staged Agent operation, for id ${String(id)}; found ${staged.length} (${keys})`);
       }
       guardCommit(staged[0], basis);
       // Test-only: the staged write is guarded; a competing write commits now.

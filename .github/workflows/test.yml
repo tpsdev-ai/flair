@@ -390,17 +390,28 @@ jobs:
   # settings change; folding into "Unit Tests" does not.
   #
   # flair#1585: the check name "Darwin-gated unit tests" is not itself in
-  # the branch-protection required-status-checks list. Current PRs still
-  # require it green via this adapter, but if that ruleset is revisited,
+  # the branch-protection required-status-checks list. A pull request that
+  # runs it needs it green via this adapter, but if that ruleset is revisited,
   # add "Darwin-gated unit tests" so a future workflow rename cannot
   # bypass the real-launchd acceptance.
+  #
+  # flair#3559: this adapter accepts a `skipped` `test-darwin-gated` in two
+  # cases and prints a notice: the event is merge_group, or the event is a pull
+  # request, `launchd-lane-changes` succeeded and its `mac_tests` output is
+  # exactly `main`. Every other result but `success` fails. That comparison
+  # reads its values from `env:`.
   test-unit-gate:
     name: Unit Tests
-    needs: [test-unit, test-darwin-gated, custody-denial-root, queue-verdict]
+    needs: [test-unit, test-darwin-gated, custody-denial-root, queue-verdict, launchd-lane-changes]
     runs-on: ubuntu-24.04
     if: ${{ always() && needs.queue-verdict.outputs.passed != 'true' }}
     steps:
       - name: Require all Node-version legs and the darwin-gated lane to pass
+        env:
+          DARWIN_RESULT: ${{ needs.test-darwin-gated.result }}
+          FILTER_RESULT: ${{ needs.launchd-lane-changes.result }}
+          FILTER_MAC_TESTS: ${{ needs.launchd-lane-changes.outputs.mac_tests }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           echo "test-unit matrix result: ${{ needs.test-unit.result }}"
           echo "test-darwin-gated result: ${{ needs.test-darwin-gated.result }}"
@@ -409,9 +420,15 @@ jobs:
             echo "::error::One or more Unit Tests Node-version legs did not succeed"
             exit 1
           fi
-          if [ "${{ needs.test-darwin-gated.result }}" != "success" ]; then
-            echo "::error::Darwin-gated unit tests did not succeed (flair#1012)"
-            exit 1
+          if [ "${DARWIN_RESULT}" != "success" ]; then
+            if [ "${DARWIN_RESULT}" = "skipped" ] && [ "${EVENT_NAME}" = "merge_group" ]; then
+              echo "::notice::The Mac tests do not run in the merge queue. They run on main after the merge."
+            elif [ "${DARWIN_RESULT}" = "skipped" ] && [ "${EVENT_NAME}" = "pull_request" ] && [ "${FILTER_RESULT}" = "success" ] && [ "${FILTER_MAC_TESTS}" = "main" ]; then
+              echo "::notice::The Mac tests of this pull request run on main after the merge."
+            else
+              echo "::error::Darwin-gated unit tests did not succeed (flair#1012)"
+              exit 1
+            fi
           fi
           if [ "${{ needs.custody-denial-root.result }}" != "success" ]; then
             echo "::error::Custody denial (root) did not succeed (flair#971)"
@@ -507,12 +524,29 @@ jobs:
   # own fixture root, in its own step below. Needs Node (Harper NAPI
   # + the CLI's process.execPath in the regenerated plist) and dist/cli.js.
   # Timeout is headroom for two real Harper boots per repair shape.
+  #
+  # flair#3559: where this job runs.
+  #   pull_request — unless `launchd-lane-changes` read the diff and answered
+  #     `main`: no changed file names macOS. A helper that stopped before it had
+  #     an answer leaves the output empty, so this job runs.
+  #   merge_group — never. A pull request that names macOS passed this job on
+  #     its own head before it could enter the queue.
+  #   push to main — always, also when `queue-verdict` lets the push skip the
+  #     queue-gated jobs, so it is not listed in .github/queue-gated-jobs.json.
+  #     `Unit Tests` is skipped on such a push, and this job's own check is then
+  #     the only evidence for that commit. A release commit never gets that skip:
+  #     there `Unit Tests` needs this job as well. Nothing here may skip the job
+  #     on a push, and its name must not enter
+  #     .github/release-auto-tag-advisories.json.
+  #   workflow_dispatch — always: `Unit Tests` needs it there.
+  # The condition names only the two cases that skip. `!cancelled()` keeps a
+  # skipped helper from skipping this job.
   test-darwin-gated:
     name: Darwin-gated unit tests
     runs-on: macos-latest
     timeout-minutes: 110
-    needs: queue-verdict
-    if: ${{ !cancelled() && needs.queue-verdict.outputs.passed != 'true' }}
+    needs: [launchd-lane-changes]
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.launchd-lane-changes.outputs.mac_tests != 'main') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2
@@ -640,6 +674,12 @@ jobs:
   # triggers. It only runs for pull requests; pushes to main and
   # workflow_dispatch run the lane unconditionally, and merge-queue
   # (merge_group) runs skip it (see the lane's own comment).
+  #
+  # Its second output `mac_tests` answers whether this pull request builds the
+  # required Darwin-gated job at all: `scripts/ci/mac-tests-scope.mjs` answers
+  # `main` when every changed file was read and none of its rules matched, and
+  # `here` otherwise. The rules are in that script. On any other event this job
+  # is skipped, and the Darwin-gated job does not read the output.
   launchd-lane-changes:
     name: "launchd adopt-then-upgrade: changed-files gate"
     if: github.event_name == 'pull_request'
@@ -647,6 +687,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ steps.filter.outputs.run }}
+      mac_tests: ${{ steps.mac-tests.outputs.mac_tests }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -670,6 +711,12 @@ jobs:
             run=true
           fi
           echo "run=${run}" >> "$GITHUB_OUTPUT"
+      - id: mac-tests
+        name: Decide whether the Mac tests run here or only on main
+        shell: bash
+        env:
+          MAC_TESTS_BASE: origin/${{ github.base_ref }}
+        run: node scripts/ci/mac-tests-scope.mjs
 
   launchd-adopt-upgrade-darwin:
     name: "launchd adopt-then-upgrade (macOS, advisory)"
@@ -677,10 +724,9 @@ jobs:
     # Runs unconditionally on push to main and workflow_dispatch; on pull
     # requests it runs only when the changed-files gate says the lane's
     # surface moved (or the PR is a release/v* cut). Skipped on merge_group:
-    # the lane is advisory, so a queue run would add macOS load beside the
-    # required Darwin-gated job without gating anything, and the push to main
-    # runs it on the same commit, even when that push skips the queue-gated
-    # jobs.
+    # the lane is advisory, so a queue run would add macOS load without gating
+    # anything, and the push to main runs it on the same commit, even when that
+    # push skips the queue-gated jobs.
     if: ${{ always() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.launchd-lane-changes.outputs.run == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 45
@@ -1276,6 +1322,9 @@ jobs:
             "an empty PATCH body answers 204 and keeps the stored runtime and status" \
             "If-Match: a stale precondition stores nothing where the write checks it, and the PATCH applies where the header is ignored" \
             "a deletion or a new row that commits after the read under the key answers 409 and stands" \
+            "an earlier-started writer that stores the same values, or stores and deletes the row, after the read answers 409" \
+            "an administrator's PATCH of an id deleted before the read stores the row" \
+            "a non-administrator's PATCH of an absent id that is not its own never takes that id's lock" \
             "an earlier-started role removal that leaves the row's version unchanged answers 409 and stands" \
             "If-Match: *: a role removal that commits after the read under the key answers 409 and stands" \
             "an administrator deactivated while its own PATCH waits cannot write its status back, and its other fields are stored" \

@@ -10,8 +10,10 @@
  * fromJSON, toJSON, always, success, failure and cancelled. Operators and
  * brackets inside string literals are text. The status functions read the
  * `needs` results in the context: success() is true when no needed job has a
- * result other than success, failure() when one failed. Anything else,
- * hashFiles() included, throws when a test evaluates it.
+ * result other than success, failure() when one failed. cancelled() reads the
+ * run-level `runCancelled` flag, as GitHub does: a needed job whose result is
+ * `cancelled` does not cancel the run. Anything else, hashFiles() included,
+ * throws when a test evaluates it.
  */
 
 export type Context = Record<string, unknown>;
@@ -104,7 +106,7 @@ const STATUS_FUNCTIONS: Record<string, (ctx: Context) => boolean> = {
   always: () => true,
   success: (ctx) => needResults(ctx).every((result) => result === "success"),
   failure: (ctx) => needResults(ctx).some((result) => result === "failure"),
-  cancelled: (ctx) => needResults(ctx).some((result) => result === "cancelled"),
+  cancelled: (ctx) => ctx.runCancelled === true,
 };
 
 class Parser {
