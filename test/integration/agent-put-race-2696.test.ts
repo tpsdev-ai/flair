@@ -220,9 +220,9 @@ describe("flair#2696 — a deletion or key rotation committed between an adminis
     expect(await rowIn(target.id)).toMatchObject({ kind: "surface", displayName: "competing-name", publicKey: target.publicKey });
   }, 60_000);
 
-  // flair#2084: a failed stored-row read (the first read, or the re-read) is
-  // thrown, so a collection PUT answers 500 stored_row_lookup_failed instead
-  // of counting the element as a success, and the row is unchanged.
+  // flair#2084: a failed stored-row read (the first read, or the read under the
+  // key) answers 500 stored_row_lookup_failed instead of counting the element
+  // as a success, and the row is unchanged.
   for (const [name, failReRead] of [["agent-put-array:reject-failed-read", false], ["agent-put-array:reject-failed-re-read", true]] as const) {
     test(name, async () => {
       const target = mkAgent(`put2696race-readfail-${randomUUID()}`);
@@ -230,7 +230,9 @@ describe("flair#2696 — a deletion or key rotation committed between an adminis
         id: target.id, name: target.id, role: "agent", admin: false, status: "active",
         displayName: "stored-name", publicKey: target.publicKey, createdAt: STORED_CREATED_AT,
       });
-      const fault = join(pauseDir, "fail.agent-put-read");
+      // The re-read is the helper's read under the key; the first read is the
+      // PUT's own, before the key.
+      const fault = join(pauseDir, failReRead ? "fail.agent-verb-read" : "fail.agent-put-read");
       const send = () => put("/Agent/", [{ id: target.id, name: target.id, displayName: "put-name", kind: "surface" }], ADMIN);
       let result: { status: number; text: string };
       try {

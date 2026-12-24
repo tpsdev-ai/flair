@@ -139,8 +139,9 @@ request, and a REMOTE target gets no `--admin-pass` fallback (the rule
 `github`; pass `--idp-provider <name>` for a different provider. Unlink reports
 success only after confirmed updates and no resolvable subject mapping on
 readback. Unlink keeps the row, revoked, so a later call with that login is
-refused, also with `FLAIR_MCP_JIT_PROVISION` on; only after that Credential row
-is deleted does the next known tool call create a new principal.
+refused, also with `FLAIR_MCP_JIT_PROVISION` on; only when no Credential row of
+kind `idp` is left for that login does the next known tool call create a new
+principal.
 `flair principal links <principal>` lists a principal's current mappings, and
 both take the same `--instance` and `--admin-pass`.
 
@@ -485,16 +486,34 @@ fallback is described under the outcomes below.
   admin status or write its own `status`, so its PATCH neither restores an
   admin role that was removed nor undoes a deactivation that committed while it
   waited. A grant that commits while a non-administrator waits adds no rights.
-  The authority over another principal's row is not decided again. Of two
-  changes of the same field made under this lock, the one that takes the lock
-  last stands, whichever request arrived first.
+  The authority over another principal's row is not decided again: an
+  administrator who is deactivated or demoted while its PATCH of another
+  principal's row waits for the lock still writes that row. Of two changes of
+  the same field made under this lock, the one that takes the lock last stands,
+  whichever request arrived first.
   `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`,
   `409 stored_row_changed` and `500 agent_write_not_applied` are the answers
-  these checks add; the lock is held until the write has settled. PUT, the home
-  stamp, the write-back, DELETE, POST and the operations API write without this
+  these checks add; the lock is held until the write has settled.
+- `PUT /Agent/<id>`, the home stamp (`flair agent stamp-home --apply`) and the
+  principal write-back decide under the same lock, on a row read there, and can
+  give the same answers. On a fenced id an administrator's PUT is admitted; the
+  home stamp and the write-back are refused. A caller admitted as an
+  administrator from its own stored row that writes that same row must still be
+  an active administrator on the row read under the lock, or the request is
+  refused 403; the authority over another principal's row is not decided again.
+  A `PUT /Agent/` with a list writes its elements one at a time, and each
+  element is stored or refused on its own: a refused element answers the request
+  with its refusal and the others are stored. An element whose id has no record,
+  or is outside the agent-id rule, is not stored either, and the request can
+  still answer 200.
+- DELETE, POST, the operations API and a federation merge write without this
   lock; key registration takes it, but not the fence or the administrator
-  priority. A change made without the lock can still be lost under a PATCH that
-  writes the same field, if it started before that PATCH and commits after it.
+  priority. When a change made without the lock commits between the read and the
+  commit of a PATCH, a PUT, a home stamp or a write-back, that request answers
+  `409 stored_row_changed`, or `503 agent_busy` when it has held the lock for
+  too long, and the change stands. A change made without the lock can still be
+  lost under one of these four when it started before that request and commits
+  after it, and both write the same field; a PUT writes every field.
 - In the `AgentAdminMutation` handler, a request needs credential evidence in
   `Authorization`: a `Basic` value or a `TPS-Ed25519` signed request. A request
   carrying neither answers `401 authentication required` before any row is

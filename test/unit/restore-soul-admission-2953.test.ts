@@ -385,20 +385,18 @@ describe("write-supplied field path analysis (flair#2953)", () => {
     expect(() => checkSoul("content.createdAt = now; content = replacement; this.validate?.(content);")).toThrow("content.createdAt is not assigned");
   });
 
-  const agent = (copy = "stored.createdAt", guard = 'if (!stored) return { kind: "gone" as const };', mapping = "return requiresExisting();"): string => `class Agent {
+  const agent = (copy = "stored.createdAt", guard = 'if (!stored) { requireAgentKindInput(content); return { kind: "refused" as const, response: requiresExisting() }; }'): string => `class Agent {
     async put(content: any) {
       const requiresExisting = () => new Response(JSON.stringify({ error: "agent_put_requires_existing" }), { status: 404 });
-      const outcome = await withOwnedTransaction(ctx, async () => {
-        const current = await resolveStoredRow(this, "Agent", content);
-        const stored = current.row;
+      const result = await writeAgentVerb({}, async (fresh) => {
+        const stored = fresh.row;
         ${guard}
         content.createdAt = ${copy};
         content.publicKey = stored.publicKey;
         if (bound) return super.put(content);
         return super.put(id, content);
       });
-      if (outcome.kind === "gone") ${mapping}
-      return outcome.result;
+      return result;
     }
   }`;
   const checkAgent = (text: string): void => assertRestoreWriteOrder(text, "Agent", new Set(["createdAt", "publicKey"]), "fixture.ts");
@@ -411,15 +409,19 @@ describe("write-supplied field path analysis (flair#2953)", () => {
   test("Agent literal, unrelated row and shadowed row copies fail", () => {
     expect(() => checkAgent(agent('"literal"'))).toThrow("content.createdAt must read the stored row's createdAt");
     expect(() => checkAgent(agent("other.createdAt"))).toThrow("content.createdAt must read the stored row's createdAt");
-    expect(() => checkAgent(agent("stored.createdAt", 'if (!stored) return { kind: "gone" as const }; { const stored = content; content.createdAt = stored.createdAt; }'))).toThrow("content.createdAt must read the stored row's createdAt");
+    expect(() => checkAgent(agent("stored.createdAt", 'if (!stored) { requireAgentKindInput(content); return { kind: "refused" as const, response: requiresExisting() }; } { const stored = content; content.createdAt = stored.createdAt; }'))).toThrow("content.createdAt must read the stored row's createdAt");
   });
 
   test("Agent requires the missing stored row to reach its named refusal", () => {
     expect(() => checkAgent(agent("stored.createdAt", ""))).toThrow("no missing-stored-row refusal");
-    expect(() => checkAgent(agent("stored.createdAt", undefined, "return outcome.result;"))).toThrow("missing stored row must return gone and map to agent_put_requires_existing");
-    expect(() => checkAgent(agent().replace("agent_put_requires_existing", "other"))).toThrow("missing stored row must return gone and map to agent_put_requires_existing");
-    expect(() => checkAgent(agent().replace('if (outcome.kind === "gone")', 'if (flag) return outcome.result; if (outcome.kind === "gone")'))).toThrow("missing stored row must return gone and map to agent_put_requires_existing");
-    expect(() => checkAgent(agent().replace('if (outcome.kind === "gone")', 'return outcome.result; if (outcome.kind === "gone")'))).toThrow("missing stored row must return gone and map to agent_put_requires_existing");
+    // A guard that answers something other than a refusal is not a guard.
+    expect(() => checkAgent(agent("stored.createdAt", 'if (!stored) return { kind: "written" as const, value: null };'))).toThrow("missing stored row must return a refused response of agent_put_requires_existing");
+    // The refusal must be the named 404 builder.
+    expect(() => checkAgent(agent().replace("agent_put_requires_existing", "other"))).toThrow("missing stored row must return a refused response of agent_put_requires_existing");
+    // So must the builder the guard calls.
+    expect(() => checkAgent(agent("stored.createdAt", 'if (!stored) return { kind: "refused" as const, response: other() };'))).toThrow("missing stored row must return a refused response of agent_put_requires_existing");
+    // A guard that runs after the assignment guards nothing.
+    expect(() => checkAgent(agent("stored.createdAt", 'content.createdAt = stored.createdAt; if (!stored) return { kind: "refused" as const, response: requiresExisting() };'))).toThrow("no missing-stored-row refusal");
   });
 
   test("Memory follows putLocked and checks assignment before its content table write", () => {

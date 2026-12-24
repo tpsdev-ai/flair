@@ -1,25 +1,29 @@
 /**
  * agent-verb-write.ts — one ordinary Agent verb under the per-id write lock,
- * in a transaction the helper owns (flair#3489 slice 3 part 1). The request's
+ * in a transaction the helper owns (flair#3489 slice 3). The request's
  * transaction commits after the handler returns, so a lock held in the handler
  * is free before the write lands; nothing smaller than an owned transaction
  * holds the key over the commit.
  *
  * The order, and why each step is here:
- *   1. One section per context at a time: a marker on the context, taken before
- *      the key. A second call while one is open throws — it would wait for
- *      itself or swap `ctx.transaction` under the open section.
- *   2. `withAgentWriteLock` on the URL-bound id: the fence, administrator
+ *   1. One section per context at a time: a queue on the context, joined before
+ *      the key. A call made inside a section of the same context throws — it
+ *      would wait for itself or swap `ctx.transaction` under the open section —
+ *      for any id; a call from outside waits for the section queued before it,
+ *      which is what a collection PUT's elements, run together on one context,
+ *      need.
+ *   2. `withAgentWriteLock` on the id the write lands on: the fence, administrator
  *      priority, and the store's per-key lock, as the lanes have them.
  *   3. `withOwnedTransaction`, journalled. The row and its VERSION are read in
  *      that transaction, uncached: `super.get()` returns the record loaded
  *      before the handler ran, so every decision would be taken on a stale row.
  *      A read that fails refuses the write, 500 `stored_row_lookup_failed`.
- *   4. The verb's decision on that row, then its own `super.<verb>` write.
+ *   4. The verb's decision on that row, then its own write (`super.<verb>`, or
+ *      `table.update` for the home stamp and the write-back).
  *   5. Exactly one staged Agent operation, on this id, its `commit` guarded: the
  *      staged write applies only to the row read in step 3 (presence, version
  *      and value), and only when it is newer than the entry stored there.
- *      Harper runs the operation once inside `super.<verb>` and again after a
+ *      Harper runs the operation once inside that write's call and again after a
  *      conflict, each time on the row it finds then; the guard checks every run.
  *   6. `commitMayHaveBegun` last: before it, a failure wrote nothing; after it,
  *      the outcome may be unknown, so the id is fenced.
@@ -28,17 +32,19 @@
  *      applied (a known outcome, no fence).
  *   8. The key is held until the transaction has settled, on every path.
  *
- * What is decided again under the key: the caller's own administrator status,
- * and whether the caller may still write its own `status`, because the lock
- * would otherwise change those outcomes. Not decided again: whether a
- * deactivated caller may store its other fields, and the authority over another
- * agent's row, which is fixed at admission. Of two changes of the same field
- * under the key, the one that takes the key last stands, whichever request
- * arrived first.
+ * What the verbs decide again under the key: whether a caller admitted as an
+ * administrator from its own stored row, writing that row, is still an active
+ * administrator, because the lock would otherwise change that outcome. If not,
+ * a PATCH goes on as a non-administrator's (so a deactivated caller still stores
+ * its other fields, but not `status`), and a PUT, a home stamp or a write-back
+ * is refused 403. Not decided again: the authority over another agent's row,
+ * which is fixed at admission. Of two changes of the same field under the key,
+ * the one that takes the key last stands, whichever request arrived first.
  *
- * Not covered: a writer that does not take the key (the operations API, and the
- * verbs still to be converted), started before this write and committed after
- * it. Harper can then apply that write below this one, field by field.
+ * Not covered: a writer that does not take the key (the operations API, a
+ * federation merge, and the verbs still to be converted), started before this
+ * write and committed after it. Harper can then apply that write below this one,
+ * field by field.
  *
  * The guard's own error is tested BEFORE the unknown-outcome branch. The lanes
  * in AgentAdminMutation.ts test it the other way round on purpose; copying
@@ -46,14 +52,15 @@
  * must decide that difference first.
  *
  * Census rule: a file that calls `withAgentWriteLock` calls no Agent verb,
- * except Agent.ts through this helper. No MQTT route resolves to Agent.patch
- * today; PATCH returns its refusals, so such a route would confirm a refused
- * message.
+ * except Agent.ts through this helper. No MQTT route resolves to Agent.patch;
+ * PUT is reached by retained publishes, so it throws this helper's refusals,
+ * except its own 404, which it returns (see Agent.put).
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { WriteJournal } from "./write-journal.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { agentLockRefusal, markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
-import { txnPausePoint } from "./txn-pause-point.js";
+import { txnFault, txnPausePoint } from "./txn-pause-point.js";
 import { storedRowLookupFailure } from "./originator-instance.js";
 import { sameFullStoredRow } from "./write-back.js";
 
@@ -64,7 +71,7 @@ export interface AgentVerbWriteOptions {
   readonly store: any;
   /** The Agent table class; its `get` opens the owned transaction's read handle. */
   readonly table: any;
-  /** The URL-bound id of the resource; the caller refuses a write without one. */
+  /** The id the write lands on: the URL's, or the body's for an in-process PUT, stamp or write-back without one. */
   readonly id: string | number;
   /** Priority for the key: an admitted administrator or a trusted internal call. */
   readonly admin: boolean;
@@ -88,8 +95,26 @@ export type AgentVerbResult<T> =
   | { kind: "done"; value: T }
   | { kind: "refusal"; response: Response };
 
-/** Marks a context with an open helper section; a Symbol, so no body can set it. */
-const SECTION = Symbol("flair.agentVerbSection");
+/** One open section: its context, whether it is still open, and the section whose chain called it. */
+interface SectionFrame {
+  readonly context: any;
+  live: boolean;
+  readonly parent: SectionFrame | null;
+}
+
+/** The sections on the current call chain; a frame's `live` goes false when its section ends. */
+const sectionChain = new AsyncLocalStorage<SectionFrame>();
+
+/** The last section queued on a context: the next call waits for it, then takes the key. */
+const sectionTurns = new WeakMap<object, Promise<void>>();
+
+/** Is a section on this context open anywhere in the current call chain? For ANY id. */
+function insideSectionOf(context: any): boolean {
+  for (let frame: SectionFrame | undefined = sectionChain.getStore(); frame; frame = frame.parent ?? undefined) {
+    if (frame.live && frame.context === context) return true;
+  }
+  return false;
+}
 
 /** The guard refused the write: 409, what is stored stands. */
 class StoredRowChanged extends Error {
@@ -168,7 +193,7 @@ function guardCommit(staged: { operation: any; version?: number }, basis: AgentV
 
 /**
  * Run one ordinary Agent verb under the id's key. `decide` receives the fresh
- * row and returns either the verb's own answer after its `super.<verb>` write,
+ * row and returns either the verb's own answer after its write,
  * or a Response to refuse with (nothing staged). Lock refusals, the guard's 409
  * and the two write-outcome errors are returned as a refusal Response; any
  * other error, Harper's own included, rejects.
@@ -179,21 +204,29 @@ export async function writeAgentVerb<T>(
 ): Promise<AgentVerbResult<T>> {
   const { context, store, id, admin, establishes, table } = options;
   if (context == null) throw new Error("agent verb write: a call without the resource's context would not join the owned transaction");
-  if (context[SECTION] === true) {
+  if (insideSectionOf(context)) {
     throw new Error(`agent verb write: a section is already open on this context; refusing to nest one for id ${String(id)}`);
   }
-  context[SECTION] = true;
+  // Take a place in the queue BEFORE waiting: nobody waits for a turn while
+  // holding the key. The tail is a promise that only resolves, on every path.
+  const prior = sectionTurns.get(context) ?? Promise.resolve();
+  let end!: () => void;
+  const mine = new Promise<void>((resolve) => { end = resolve; });
+  sectionTurns.set(context, mine);
+  await prior;
+  const frame: SectionFrame = { context, live: true, parent: sectionChain.getStore() ?? null };
   try {
-    const outcome = await withAgentWriteLock(store, id, (signal) => runVerb({ context, store, table, id, decide, signal }), {
+    const outcome = await sectionChain.run(frame, () => withAgentWriteLock(store, id, (signal) => runVerb({ context, store, table, id, decide, signal }), {
       admin,
       establishes,
-    });
+    }));
     if (outcome.kind !== "done") {
       return { kind: "refusal", response: agentLockRefusal(outcome) ?? jsonResponse(503, { error: "agent_write_unavailable" }) };
     }
     return outcome.value;
   } finally {
-    delete context[SECTION];
+    frame.live = false;
+    end();
   }
 }
 
@@ -217,6 +250,7 @@ async function runVerb<T>(
       // gives the owned transaction its read handle (`txnForContext`); the
       // entry below is the authoritative read, with its version.
       try {
+        if (txnFault("agent-verb-read")) throw new Error("test-only stored-row read failure");
         await table.get(id, c);
         basis = readOf(await store.getEntry(id, { transaction: c.transaction.getReadTxn(), uncachedRead: true }));
       } catch (error) {
@@ -227,11 +261,15 @@ async function runVerb<T>(
       if (readPause) await readPause;
       if (signal.aborted) return { kind: "expired" as const };
       const decision = await decide(basis);
-      if (decision.kind === "refused") return decision;
+      const staged = journal.entries.filter((entry) => entry?.operation?.store === store);
+      if (decision.kind === "refused") {
+        // Returning commits this transaction, with whatever was staged in it.
+        if (staged.length > 0) throw new Error(`agent verb write: a refusal for id ${String(id)} staged ${staged.length} Agent operation(s)`);
+        return decision;
+      }
       if (signal.aborted) throw new ExpiredHold();
       // Exactly one staged Agent operation, on this id: a verb that staged
       // none, two, or one on another row must not answer success.
-      const staged = journal.entries.filter((entry) => entry?.operation?.store === store);
       if (staged.length !== 1 || staged[0].operation.key !== String(id)) {
         const keys = staged.map((entry) => String(entry.operation.key)).join(", ");
         throw new Error(`agent verb write: expected one staged Agent operation, for id ${String(id)}; found ${staged.length} (${keys})`);
@@ -246,7 +284,7 @@ async function runVerb<T>(
     }));
     if (staged.kind === "expired") return refusalOf<T>("agent_busy");
     if (staged.kind === "refused") return refusalOf<T>(staged.response);
-    // The confirmation read is uncached and outside both transactions.
+    // The settlement check is uncached and outside both transactions.
     const settled = await store.getEntry(id, { uncachedRead: true });
     if (sameEntry(basis, settled)) return refusalOf<T>("agent_write_not_applied");
     return { kind: "done", value: staged.value };

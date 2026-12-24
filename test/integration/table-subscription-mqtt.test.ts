@@ -719,8 +719,7 @@ for (const config of HARPERS) {
       expect(await res.json()).toEqual([]);
     }, 60_000);
 
-    // A failed stored-row read (the first read, or the re-read inside the
-    // PUT's transaction, failed through the PUT's test-only read fault) is
+    // A failed stored-row read (the first read, or the read under the key) is
     // thrown, so the retained PUBLISH is answered PUBACK 0x80 (MQTT 5, QoS 1),
     // not acknowledged as a success, and the row is unchanged.
     for (const failReRead of [false, true]) {
@@ -728,7 +727,9 @@ for (const config of HARPERS) {
         const id = `tmq-${tag}-readfail-${failReRead ? "re" : "first"}-${randomUUID().slice(0, 8)}`;
         await adminInsert("Agent", { id, name: id, role: "agent", status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: now() });
         const { client: admin } = await mqttAs("basic");
-        const fault = join(pauseDir, "fail.agent-put-read");
+        // The re-read is the helper's read under the key; the first read is the
+        // PUT's own, before the key.
+        const fault = join(pauseDir, failReRead ? "fail.agent-verb-read" : "fail.agent-put-read");
         const pre = (marker: string) => join(pauseDir, `${marker}.agent-put-pre`);
         for (const marker of ["claimed", "paused", "go", "released"]) rmSync(pre(marker), { force: true });
         let released = "not armed";
@@ -761,6 +762,35 @@ for (const config of HARPERS) {
         expect(row.kind).toBeUndefined();
       }, 60_000);
     }
+
+    // A writer that does not take the key changes the row after the PUT's read
+    // and before its staged commit: the staged write is refused 409, which a
+    // retained PUBLISH is answered PUBACK 0x80, and that write stands.
+    test("mqtt-agent-put:reject-row-changed-before-commit", async () => {
+      const id = `tmq-${tag}-changed-${randomUUID().slice(0, 8)}`;
+      await adminInsert("Agent", { id, name: id, role: "agent", status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: now() });
+      const { client: admin } = await mqttAs("basic");
+      const point = (marker: string) => join(pauseDir, `${marker}.agent-verb-before-commit`);
+      const clear = () => { for (const marker of ["arm", "claimed", "paused", "go", "released"]) rmSync(point(marker), { force: true }); };
+      clear();
+      writeFileSync(point("arm"), "");
+      try {
+        const pending = admin.publishDetailed(`Agent/${id}`, { id, name: id, role: "agent", status: "active", displayName: "retained", publicKey: `pk-${id}`, createdAt: now() }, { retain: true, ms: 30_000 });
+        const deadline = Date.now() + 15_000;
+        while (!existsSync(point("paused")) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+        expect(existsSync(point("paused")), "the PUT never reached its staged commit").toBe(true);
+        await adminOp({ operation: "update", database: "flair", table: "Agent", records: [{ id, displayName: "theirs" }] });
+        writeFileSync(point("go"), "");
+        const outcome = await pending;
+        expect(outcome.kind, JSON.stringify(outcome)).toBe("answered");
+        expect(outcome.kind === "answered" ? outcome.value.code : outcome.kind, JSON.stringify(outcome)).toBe(MQTT_REASON.UNSPECIFIED_ERROR);
+      } finally {
+        clear();
+      }
+      const res = await adminOp({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: id, get_attributes: ["*"] });
+      const row = (await res.json())[0];
+      expect(row.displayName, "the other write stands").toBe("theirs");
+    }, 60_000);
 
     test("(e) MQTT on a TCP listener (no HTTP request): SUBSCRIBE, PUBLISH, retained PUBLISH and retained delete are refused for an administrator's CONNECT credentials, a non-admin Harper user and an unauthenticated session; the rows are unchanged", async () => {
       // Turn on a TCP listener on an ephemeral port through the operations API
