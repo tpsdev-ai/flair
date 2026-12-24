@@ -100,7 +100,7 @@ import { parseInstallerHookForm, parseUnpinnedInstallerHookForm } from "./lib/se
 export { parseInstallerHookForm, type InstallerHookForm } from "./lib/session-start-hook-form.js";
 import { FLAIR_MCP_PACKAGE, flairCliVersion, mcpServerSpec } from "./lib/mcp-spec.js";
 import { decidePinWrite, type PinWriteDecision } from "./lib/pin-write-guard.js";
-import { observeConfig, withConfigCriticalSection, type ConfigSectionOptions } from "./lib/config-critical-section.js";
+import { brokenLinkReason, observeConfig, withConfigCriticalSection, type ConfigSectionOptions } from "./lib/config-critical-section.js";
 import {
   backupBytesTo,
   encodeConfig,
@@ -317,7 +317,13 @@ function installSourceRefusal(config: any, path: string): string | null {
 // ── settings.json read (fail-closed) ────────────────────────────────────────
 
 function readSettingsFile(path: string): ReadSettingsResult {
-  if (!existsSync(path)) return { exists: false, parsed: {}, parseError: null };
+  if (!existsSync(path)) {
+    // A broken link is not "no file": the writers stop at it, so a dry run and
+    // the re-pin's first look must not call it empty.
+    const broken = brokenLinkReason(path);
+    if (broken) return { exists: true, parsed: null, parseError: `cannot resolve ${path} to a target: ${broken}` };
+    return { exists: false, parsed: {}, parseError: null };
+  }
   let raw: string;
   try {
     raw = readFileSync(path, "utf-8");
@@ -510,7 +516,11 @@ export function installHook(opts: InstallHookOptions): HookMutationResult {
         existingText: guardedPinSpan(existingCommand),
         runningVersion: flairCliVersion(),
       });
-      if (decision.action !== "write") return { hold: decision.line! };
+      if (decision.action !== "write") {
+        // A refusal (this CLI cannot read its own version) keeps nothing on purpose.
+        if (decision.action === "refuse") delta = null;
+        return { hold: decision.line! };
+      }
       return { write: encodeConfig(newConfig) };
     },
     {
@@ -535,8 +545,8 @@ export function installHook(opts: InstallHookOptions): HookMutationResult {
   }
   if (result.status === "held") {
     // With a delta, the pin guard decided to keep the entry: that is a success.
-    // Without one, `decide` refused the file or never ran (the path did not
-    // resolve, or the file changed in between): nothing was written, so a failure.
+    // Without one, `decide` refused or never ran (the path did not resolve, or
+    // the file changed in between): nothing was written, so a failure.
     return { ok: delta !== null, path, harness, dryRun, message: result.message, backupPath, delta };
   }
   return { ok: false, path, harness, dryRun, message: result.message, backupPath, delta: null };
@@ -1698,7 +1708,10 @@ export function installContinuityHooks(opts: InstallHookOptions): ContinuityMuta
       }
       const res = computeContinuityHookInstall(read.parsed ?? {}, agentId, flairUrl);
       actions = res.actions;
-      if (res.decision) return { hold: res.decision.line! };
+      if (res.decision) {
+        if (res.decision.action === "refuse") actions = null;
+        return { hold: res.decision.line! };
+      }
       if (!res.changed) return { noop: `continuity capture hooks already current in ${path}` };
       return { write: encodeConfig(res.newConfig) };
     },
@@ -1718,7 +1731,7 @@ export function installContinuityHooks(opts: InstallHookOptions): ContinuityMuta
   }
   if (result.status === "held") {
     // As in installHook: with actions the pin guard kept the entry; without them
-    // the file was refused or never reached, and nothing was written.
+    // `decide` refused or never ran, and nothing was written.
     return { ok: actions !== null, path, harness, dryRun, message: result.message, backupPath, actions };
   }
   return { ok: false, path, harness, dryRun, message: result.message, backupPath, actions: null };

@@ -78,6 +78,8 @@ test("a target that never resolves is given up after five calls, with nothing wr
   const result = install();
   expect(result.ok).toBe(false);
   expect(result.message).toContain(`cannot resolve ${settings} to a target`);
+  // The link leads to an existing file: do not advise removing it.
+  expect(result.message).not.toContain("remove the link");
   expect(calls).toBe(5);
   expect(realFs.readFileSync(claudeJson, "utf-8")).toBe(before);
 });

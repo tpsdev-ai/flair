@@ -45,22 +45,28 @@ unlinkSync(target);
 writeFileSync(go, "1");
 `;
 
-const writers: Array<[string, () => { ok: boolean; message: string }]> = [
-  ["installHook", () => installHook({ homeDir: home, harness, agentId: "bot", flairUrl })],
-  ["uninstallHook", () => uninstallHook({ homeDir: home, harness })],
-  ["installContinuityHooks", () => installContinuityHooks({ homeDir: home, harness, agentId: "bot", flairUrl })],
-  ["uninstallContinuityHooks", () => uninstallContinuityHooks({ homeDir: home, harness })],
+const writers: Array<[string, (dryRun?: boolean) => { ok: boolean; message: string }]> = [
+  ["installHook", (dryRun) => installHook({ homeDir: home, harness, agentId: "bot", flairUrl, dryRun })],
+  ["uninstallHook", (dryRun) => uninstallHook({ homeDir: home, harness, dryRun })],
+  ["installContinuityHooks", (dryRun) => installContinuityHooks({ homeDir: home, harness, agentId: "bot", flairUrl, dryRun })],
+  ["uninstallContinuityHooks", (dryRun) => uninstallContinuityHooks({ homeDir: home, harness, dryRun })],
 ];
 
 describe("a hook writer held before it could decide reports a failure", () => {
+  /** The refusal names the missing file, not only the link, and what to do. */
+  const expectBrokenLink = (result: { ok: boolean; message: string }) => {
+    expect(result.message).toContain(`cannot resolve ${settings} to a target: it is a link to ${join(home, "missing.json")}`);
+    expect(result.message).toContain("create that file or remove the link");
+    expect(result.ok).toBe(false);
+    expect(lstatSync(settings).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(home, "missing.json"))).toBe(false);
+  };
+
   for (const [name, run] of writers) {
-    it(`${name}: a settings link to a missing file`, () => {
+    it(`${name}: a settings link to a missing file, also in a dry run`, () => {
       symlinkSync(join(home, "missing.json"), settings);
-      const result = run();
-      expect(result.message).toContain(`cannot resolve ${settings} to a target`);
-      expect(result.ok).toBe(false);
-      expect(lstatSync(settings).isSymbolicLink()).toBe(true);
-      expect(existsSync(join(home, "missing.json"))).toBe(false);
+      expectBrokenLink(run());
+      expectBrokenLink(run(true));
     });
 
     it(`${name}: the settings file is removed after the first look`, async () => {
@@ -80,6 +86,11 @@ describe("a hook writer held before it could decide reports a failure", () => {
       expect(readdirSync(join(home, ".claude"))).toEqual([]);
     }, 20_000);
   }
+
+  it("repinSessionStartHook: a settings link to a missing file", () => {
+    symlinkSync(join(home, "missing.json"), settings);
+    expectBrokenLink(repinSessionStartHook(home, harness));
+  });
 
   it("repinSessionStartHook: the settings file is removed after the first look", () => {
     expect(installHook({ homeDir: home, harness, agentId: "bot", flairUrl }).ok).toBe(true);

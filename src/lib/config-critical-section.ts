@@ -100,6 +100,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   statfsSync,
@@ -480,6 +481,17 @@ function resolveEntry(configPath: string): string {
   }
 }
 
+/** What is wrong with a link that leads to no reachable file, and what to do;
+ *  null for anything else. The system's own error names the link, which exists. */
+export function brokenLinkReason(path: string): string | null {
+  try {
+    if (existsSync(path)) return null;
+    return `it is a link to ${readlinkSync(path)}, and no file can be reached there; create that file or remove the link`;
+  } catch {
+    return null; // not a link
+  }
+}
+
 type ObserveResult =
   | { ok: true; value: ConfigObservation; reason?: undefined }
   | { ok: false; value?: undefined; reason: string };
@@ -531,7 +543,7 @@ export function observeConfig(configPath: string): ObserveResult {
   try {
     targetPath = resolveEntry(configPath);
   } catch (err) {
-    return { ok: false, reason: `cannot resolve ${configPath} to a target: ${msg(err)}` };
+    return { ok: false, reason: `cannot resolve ${configPath} to a target: ${brokenLinkReason(configPath) ?? msg(err)}` };
   }
   let targetStat: Stats;
   try {
