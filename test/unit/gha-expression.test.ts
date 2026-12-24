@@ -73,7 +73,9 @@ describe("functions", () => {
     expect(evaluate("success()", failed)).toBe(false);
     expect(evaluate("failure()", failed)).toBe(true);
     const cancelled = { ...ctx, needs: { build: { result: "cancelled" } } };
-    expect(evaluate("cancelled()", cancelled)).toBe(true);
+    // GitHub's cancelled() is the run's state, not a needed job's result.
+    expect(evaluate("cancelled()", cancelled)).toBe(false);
+    expect(evaluate("cancelled()", { ...ctx, runCancelled: true })).toBe(true);
     expect(evaluate("success()", { ...ctx, needs: { build: { result: "skipped" } } })).toBe(false);
   });
 
