@@ -635,9 +635,15 @@ describe("the answers the ordinary PATCH adds", () => {
         const rest = await patch(`/Agent/${id}`, { runtime: "x" }, agent);
         expect(rest.status, rest.text.slice(0, 200)).toBe(403);
         expect(JSON.parse(rest.text).code).toBe("AccessViolation");
-        const inProcess = await run({ op: "internal", id, as: agent.id, data: { runtime: "x" } });
-        expect(inProcess.refused, JSON.stringify(inProcess)).toBe(404);
-        expect(inProcess.error).toContain("not found: PATCH updates an existing Agent row");
+        for (const [data, status, error] of [
+          [{ runtime: "x" }, 404, "not found: PATCH updates an existing Agent row"],
+          [{ kind: "no-such-kind" }, 400, "invalid_agent_kind"],
+          [{ id: "someone-else" }, 400, "id_target_mismatch"],
+        ] as const) {
+          const inProcess = await run({ op: "internal", id, as: agent.id, data });
+          expect(inProcess.refused, JSON.stringify(inProcess)).toBe(status);
+          expect(inProcess.error).toContain(error);
+        }
         expect(await rowIn(id)).toBeNull();
       }
     } finally {

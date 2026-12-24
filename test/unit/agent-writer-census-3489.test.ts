@@ -325,10 +325,11 @@ await databases.flair.Agent.put({ id: "writer" }); /* trailing comment */`;
 });
 
 /**
- * A way to a verb of the Agent RESOURCE: a `super` verb, the registered resource
- * by name, or its module. Its PATCH takes the lock itself, and the other verbs
- * are to follow. Not the raw table's verbs: they take no lock, and the table
- * above counts them.
+ * Three ways to a verb of the Agent RESOURCE: a `super` verb, the registered
+ * resource through `.resources.get("Agent")`, or its module. A call through
+ * `getMatch` or resources/in-process-api.ts is not seen. The resource's PATCH
+ * takes the lock itself, and the other verbs are to follow. Not the raw table's
+ * verbs: they take no lock, and the table above counts them.
  */
 const AGENT_RESOURCE_VERB_RE = /super\.(?:post|put|patch|delete)\s*\(|\.resources\.get\(\s*["'`]Agent["'`]\s*\)|["'`](?:\.{1,2}\/)+(?:resources\/)?Agent\.(?:js|ts)["'`]/;
 
@@ -336,7 +337,8 @@ const AGENT_RESOURCE_VERB_RE = /super\.(?:post|put|patch|delete)\s*\(|\.resource
 function lockHolderVerb(file: string, source: string): string | null {
   const src = stripComments(source);
   if (!/(?:withAgentWriteLock|writeAgentVerb)\s*[(<]/.test(src)) return null;
-  // Agent.ts's own `super` verbs run inside the helper's decision callback.
+  // Agent.ts is exempt: its PATCH runs `super.patch` inside the helper's
+  // decision callback, and its other `super` calls run without the lock.
   if (file === "resources/Agent.ts") return null;
   return src.match(AGENT_RESOURCE_VERB_RE)?.[0] ?? null;
 }
@@ -350,7 +352,7 @@ test("a file that takes the Agent write lock calls no Agent resource verb, excep
   expect(offenders, "a lock holder calling an Agent resource verb would wait on its own key").toEqual([]);
 });
 
-test("the lock-holder rule fires on each way to an Agent resource verb, and not on a raw table write or without the lock", () => {
+test("the lock-holder rule fires on each of these three ways to an Agent resource verb, and not on a raw table write or without the lock", () => {
   const holders = ["await withAgentWriteLock(store, id, run, options);", "await writeAgentVerb<unknown>(options, decide);"];
   const verbs = [
     "return super.patch(content, query);",

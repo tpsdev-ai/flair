@@ -3,7 +3,9 @@
  * that a real Harper does not produce on demand: an operation that settles
  * without storing anything, a write of the values already stored, a commit that
  * fails, and a commit without a numeric version. The other answers are pinned
- * against a real Harper in test/integration/agent-verb-lock-3489.test.ts.
+ * against a real Harper in test/integration/agent-verb-lock-3489.test.ts, except
+ * `agent_lock_unavailable`, whose mapping test/unit/agent-write-lock-3489.test.ts
+ * holds.
  */
 import { expect, mock, test } from "bun:test";
 import { agentVerbDouble } from "../helpers/agent-verb-double";
