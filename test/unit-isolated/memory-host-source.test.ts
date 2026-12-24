@@ -33,7 +33,8 @@ const POINTER = { v: 1, host: "openclaw", kind: "run", id: "run-aaaaaaaa" };
 
 function makeMemory(ctxRequest: any) {
   const r: any = new (Memory as any)();
-  r.getContext = () => ({ request: ctxRequest });
+  const ctx = { request: ctxRequest };
+  r.getContext = () => ctx;
   return r;
 }
 function makeTable(ctxRequest: any) {

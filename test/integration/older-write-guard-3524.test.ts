@@ -12,7 +12,8 @@
  *     transaction before the commit) and commits once the owned transaction
  *     has made its last check of the row. When a newer write is already stored,
  *     Harper merges it into that row and the row's version stays.
- * Every case checks the answer and the stored rows.
+ * Every case checks the answer and the stored rows. An ordinary PUT or PATCH
+ * then runs again on the row as it is now; the log names each such run.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import nacl from "tweetnacl";
@@ -35,6 +36,7 @@ const agent = (id: string): TestAgent => {
 };
 const owner = agent(`agent-a-${randomUUID()}`);
 const other = agent(`agent-b-${randomUUID()}`);
+const operator = agent(`agent-c-${randomUUID()}`);
 
 let component: ProbeComponent | undefined;
 let harper: HarperInstance;
@@ -87,17 +89,28 @@ async function paused(point: string): Promise<void> {
   }
 }
 const release = (point: string) => writeFileSync(marker("go", point), "");
+/** Wait until the write stops at the last point of `path`; it is released from the ones before. Arm the first one before the write starts. */
+async function pausedAt(path: readonly string[]): Promise<void> {
+  for (const [index, point] of path.entries()) {
+    await paused(point);
+    if (index === path.length - 1) return;
+    arm(path[index + 1]);
+    release(point);
+  }
+}
 /** The pause ended because the test released it, not because it ran out. */
 const releasedByTest = (point: string) => expect(readFileSync(marker("released", point), "utf8"), point).toBe("go");
 
-/** Hold `run` at `point`, commit `compete` (which starts later), hold 11 s more, then let `run` finish. */
-async function withLaterWrite(point: string, run: () => Promise<Answer>, compete: () => Promise<unknown>): Promise<Answer> {
-  arm(point);
+/** Hold `run` at `at` (the last point of a path), commit `compete` (which starts later), hold `hold` ms more, then let `run` finish. */
+async function withLaterWrite(at: string | readonly string[], run: () => Promise<Answer>, compete: () => Promise<unknown>, hold = HOLD_MS): Promise<Answer> {
+  const path = [at].flat();
+  const point = path[path.length - 1];
+  arm(path[0]);
   const pending = run();
   try {
-    await paused(point);
+    await pausedAt(path);
     await compete();
-    await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
+    await new Promise((resolve) => setTimeout(resolve, hold));
   } finally {
     release(point);
   }
@@ -106,18 +119,20 @@ async function withLaterWrite(point: string, run: () => Promise<Answer>, compete
   return answer;
 }
 
-/** Start `older` first and hold it before its commit; hold `run` at `point`, commit `older`, then let `run` finish.
+/** Start `older` first and hold it before its commit; hold `run` at `at`, commit `older`, then let `run` finish.
  *  `newer` commits while `older` is held and before `run` starts: Harper then merges `older` into the newer row, whose version stays. */
-async function withEarlierWrite(point: string, run: () => Promise<Answer>, older: Record<string, unknown>, newer?: () => Promise<unknown>): Promise<Answer> {
+async function withEarlierWrite(at: string | readonly string[], run: () => Promise<Answer>, older: Record<string, unknown>, newer?: () => Promise<unknown>): Promise<Answer> {
+  const path = [at].flat();
+  const point = path[path.length - 1];
   arm("older-write");
   const competing = call("admin", "POST", "/OlderWriteProbe3524", older);
   let pending: Promise<Answer> | undefined;
   try {
     await paused("older-write");
     await newer?.();
-    arm(point);
+    arm(path[0]);
     pending = run();
-    await paused(point);
+    await pausedAt(path);
     release("older-write");
     expect(await competing).toEqual({ status: 200, body: { committed: true } });
   } finally {
@@ -174,8 +189,9 @@ beforeAll(async () => {
   for (const url of [harper.httpURL, harper.opsURL]) {
     if (PROTECTED_PORTS.has(new URL(url).port)) throw new Error(`refusing to run against ${url}: not this test's instance`);
   }
-  for (const who of [owner, other]) {
-    await insert("Agent", { id: who.id, name: who.id, role: "agent", publicKey: who.publicKey, createdAt: PAST });
+  for (const who of [owner, other, operator]) {
+    const admin = who === operator;
+    await insert("Agent", { id: who.id, name: who.id, role: admin ? "admin" : "agent", admin, publicKey: who.publicKey, createdAt: PAST });
   }
 }, HARPER_START_BUDGET_MS);
 
@@ -212,11 +228,11 @@ describe("a write that started later than the owned transaction (held 11 s)", ()
     expect(await storedMemory(seeded.id)).toMatchObject({ summary: "replaced", archived: false });
   }, 60_000);
 
-  test("PUT: a memory made private stays private, and the answer is 409", async () => {
+  test("PUT: a memory made private stays private, and the write is stored", async () => {
     const { id, content } = await seedMemory();
-    const answer = await withLaterWrite("memory-put", () => call(owner, "PUT", `/Memory/${id}`, { id, agentId: owner.id, content, durability: "standard" }), () => update("Memory", { id, visibility: "private" }));
-    expect(answer).toMatchObject({ status: 409, body: { error: "stored_row_changed" } });
-    expect((await storedMemory(id))?.visibility).toBe("private");
+    const answer = await withLaterWrite("memory-put", () => call(owner, "PUT", `/Memory/${id}`, { id, agentId: owner.id, content, durability: "standard", summary: "edited" }), () => update("Memory", { id, visibility: "private" }));
+    expect(answer.status).toBe(200);
+    expect(await storedMemory(id)).toMatchObject({ visibility: "private", summary: "edited" });
   }, 60_000);
 
   for (const verb of ["PUT", "PATCH"] as const) {
@@ -337,6 +353,279 @@ describe("a write that started earlier and commits after the last check", () => 
     expect((await rows("MemoryUsage", "id", ledger.id))[0]).toMatchObject({ createdAt: PAST, attribution: "stored first" });
     expect((await storedMemory(id))?.usageCount).toBe(0);
   }, 60_000);
+});
+
+describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
+  /** After the write's last read of the row, before its commit. */
+  const AT_COMMIT = "staged-write-guarded";
+  const putBody = (row: Record<string, any>, fields: Record<string, unknown> = {}) => ({ id: row.id, agentId: row.agentId, content: row.content, durability: "standard", ...fields });
+  const patchOf = (id: string, fields: Record<string, unknown>) => ({ table: "Memory", id, patch: { id, ...fields } });
+  const putOf = (record: Record<string, any>) => ({ table: "Memory", id: record.id, put: record });
+  const write = (verb: "PUT" | "PATCH", row: Record<string, any>, fields: Record<string, unknown>) => () =>
+    call(owner, verb, `/Memory/${row.id}`, verb === "PUT" ? putBody(row, fields) : fields);
+  const staged = { PUT: "memory-put-staged", PATCH: "memory-patch" };
+  /** The runs after the first one that the log names for `id`. */
+  const repeats = (id: string): number[] => (harper.getLog?.() ?? "").split("\n").filter((line) => line.includes(id) && line.includes("; run ")).map((line) => Number(line.split("; run ")[1][0]));
+  const changed = { status: 409, body: { error: "stored_row_changed" } };
+  const changedAtRequestCommit = { status: 409, body: { code: "stored_row_changed" } };
+  const grantWrite = () => insert("MemoryGrant", { id: `grant-${randomUUID()}`, ownerId: owner.id, granteeId: other.id, scope: "write", createdAt: PAST });
+  const successors = (id: string) => rows("Memory", "supersedes", id);
+
+  for (const verb of ["PUT", "PATCH"] as const) {
+    test(`${verb}: with no other write it runs once`, async () => {
+      const row = await seedMemory();
+      expect((await write(verb, row, { summary: "edited" })()).status).toBe(verb === "PUT" ? 200 : 204);
+      expect((await storedMemory(row.id))?.summary).toBe("edited");
+      expect(repeats(row.id)).toEqual([]);
+    }, 60_000);
+
+    for (const [when, at] of [["earlier", staged[verb]], ["earlier", AT_COMMIT], ["later", AT_COMMIT]] as const) {
+      test(`${verb}: a write that started ${when} and commits at ${at} keeps its values, and the ${verb} is stored`, async () => {
+        const row = await seedMemory({ promotionStatus: "pending" });
+        const change = { visibility: "private", promotionStatus: "approved", summary: "competing" };
+        const run = write(verb, row, { summary: "edited" });
+        const answer = when === "earlier" ? await withEarlierWrite(at, run, patchOf(row.id, change))
+          : await withLaterWrite(at, run, () => update("Memory", { id: row.id, ...change }), 0);
+        expect(answer.status, JSON.stringify(answer.body)).toBe(verb === "PUT" ? 200 : 204);
+        expect(await storedMemory(row.id)).toMatchObject({ visibility: "private", promotionStatus: "approved", summary: "edited" });
+        expect(repeats(row.id)).toEqual([2]);
+      }, 60_000);
+    }
+
+    for (const { name, seed, compete } of [
+      { name: "was deleted", compete: (row: any) => ops({ operation: "delete", database: "flair", table: "Memory", ids: [row.id] }) },
+      { name: "was replaced", compete: (row: any) => update("Memory", { ...row, instanceToken: randomUUID() }) },
+      { name: "went to another agent", compete: (row: any) => update("Memory", { ...row, agentId: other.id }) },
+      { name: "has no incarnation token", seed: { instanceToken: null }, compete: (row: any) => update("Memory", { id: row.id, subject: "competing" }) },
+    ] as { name: string; seed?: Record<string, unknown>; compete: (row: any) => Promise<unknown> }[]) {
+      test(`${verb}: a row that ${name} stays as it is, and the answer is 409 after one run`, async () => {
+        const row = await seedMemory(seed);
+        let after: any;
+        const answer = await withLaterWrite(AT_COMMIT, write(verb, row, { summary: "edited" }), async () => { await compete(row); after = await storedMemory(row.id); }, 0);
+        expect(answer).toMatchObject(changed);
+        expect(await storedMemory(row.id)).toEqual(after);
+        expect(repeats(row.id)).toEqual([]);
+      }, 60_000);
+    }
+
+    test(`${verb}: a row replaced between two runs stays as it is, and the answer is 409`, async () => {
+      const row = await seedMemory();
+      const replaced = { ...row, instanceToken: randomUUID(), summary: "replaced" };
+      const again = verb === "PUT" ? "memory-put-pre" : "memory-patch-entry";
+      const answer = await withLaterWrite(AT_COMMIT, write(verb, row, { summary: "edited" }), async () => {
+        await update("Memory", { id: row.id, subject: "competing" });
+        arm(again);
+        release(AT_COMMIT);
+        await paused(again);
+        await update("Memory", replaced);
+        release(again);
+      }, 0);
+      expect(answer).toMatchObject(changed);
+      expect(await storedMemory(row.id)).toMatchObject({ summary: "replaced", instanceToken: replaced.instanceToken });
+      expect(repeats(row.id)).toEqual([2]);
+    }, 60_000);
+
+    test(`${verb} that sends a text: a changed text stays, and the answer is 409`, async () => {
+      const row = await seedMemory();
+      const answer = await withLaterWrite(AT_COMMIT, write(verb, row, { content: "mine", summary: "edited" }), () => update("Memory", { id: row.id, content: "theirs" }), 0);
+      expect(answer).toMatchObject(changed);
+      expect(await storedMemory(row.id)).toMatchObject({ content: "theirs", summary: "stored" });
+    }, 60_000);
+
+    test(`${verb}: a change in the first two runs is kept, and the third run is stored`, async () => {
+      const row = await seedMemory();
+      const answer = await withLaterWrite(AT_COMMIT, write(verb, row, { summary: "edited" }), async () => {
+        await update("Memory", { id: row.id, promotionStatus: "approved" });
+        arm(staged[verb]);
+        release(AT_COMMIT);
+        await paused(staged[verb]);
+        await update("Memory", { id: row.id, visibility: "private" });
+        release(staged[verb]);
+      }, 0);
+      expect(answer.status).toBe(verb === "PUT" ? 200 : 204);
+      expect(await storedMemory(row.id)).toMatchObject({ promotionStatus: "approved", visibility: "private", summary: "edited" });
+      expect(repeats(row.id)).toEqual([2, 3]);
+    }, 60_000);
+  }
+
+  test("PATCH without a text: a changed text stays, and the PATCH is stored", async () => {
+    const row = await seedMemory();
+    const answer = await withLaterWrite(AT_COMMIT, write("PATCH", row, { summary: "edited" }), () => update("Memory", { id: row.id, content: "theirs" }), 0);
+    expect(answer.status).toBe(204);
+    expect(await storedMemory(row.id)).toMatchObject({ content: "theirs", summary: "edited" });
+  }, 60_000);
+
+  test("PUT: an earlier write merged into a newer row, whose version stays, keeps its values", async () => {
+    const row = await seedMemory();
+    const answer = await withEarlierWrite(staged.PUT, write("PUT", row, { summary: "edited" }), patchOf(row.id, { visibility: "private" }), () => update("Memory", { id: row.id, promotionStatus: "approved" }));
+    expect(answer.status).toBe(200);
+    expect(await storedMemory(row.id)).toMatchObject({ visibility: "private", promotionStatus: "approved", summary: "edited" });
+  }, 60_000);
+
+  test("PUT: a change in each of the three runs is kept, the answer is 409, and nothing of the PUT is stored", async () => {
+    const row = await seedMemory();
+    const hostSource = { v: 1, host: "openclaw", kind: "run", id: "run-cccccccc" };
+    const answer = await withLaterWrite("memory-put", write("PUT", row, { summary: "edited", hostSource }), async () => {
+      await update("Memory", { id: row.id, contentHash: "changed" });
+      arm(staged.PUT);
+      release("memory-put");
+      await paused(staged.PUT);
+      await update("Memory", { id: row.id, contentHash: "changed again" });
+      arm(AT_COMMIT);
+      release(staged.PUT);
+      await paused(AT_COMMIT);
+      await update("Memory", { id: row.id, subject: "three" });
+      release(AT_COMMIT);
+    }, 0);
+    expect(answer).toMatchObject(changed);
+    expect(await storedMemory(row.id)).toMatchObject({ subject: "three", summary: "stored" });
+    expect(await rows("MemoryHostSource", "memoryId", row.id)).toEqual([]);
+    expect(repeats(row.id)).toEqual([2, 3]);
+    // The same request stores the row and its pointer once nothing else writes.
+    expect((await write("PUT", row, { summary: "edited", hostSource })()).status).toBe(200);
+    expect(await rows("MemoryHostSource", "memoryId", row.id)).toHaveLength(1);
+  }, 60_000);
+
+  for (const [name, run] of [
+    ["PUT", (id: string) => call(owner, "PUT", `/Memory/${id}`, { id, agentId: owner.id, content: "mine", durability: "standard" })],
+    ["POST", (id: string) => call(owner, "POST", "/Memory", { id, agentId: owner.id, content: "mine", durability: "standard" })],
+    ["POST to its URL", (id: string) => call(owner, "POST", `/Memory/${id}`, { agentId: owner.id, content: "mine", durability: "standard" })],
+    ["POST from inside the process", (id: string) => call("admin", "POST", "/OlderWriteProbe3524", { create: { id, agentId: owner.id, content: "mine", durability: "standard" } })],
+  ] as const) {
+    test(`${name} that creates a memory: one that appeared under its id stays, and the answer is 409`, async () => {
+      const id = `mem-${randomUUID()}`;
+      const answer = await withEarlierWrite(AT_COMMIT, () => run(id), putOf(memory(id, { agentId: other.id, visibility: "private", content: "theirs" })));
+      // Over HTTP the request's own commit refuses a POST, so Harper builds that answer.
+      expect(answer).toMatchObject(name === "POST" || name === "POST to its URL" ? changedAtRequestCommit : changed);
+      expect(await storedMemory(id)).toMatchObject({ agentId: other.id, visibility: "private", content: "theirs" });
+      expect(repeats(id)).toEqual([]);
+      const free = `mem-${randomUUID()}`;
+      expect([200, 201]).toContain((await run(free)).status);
+      expect((await storedMemory(free))?.content).toBe("mine");
+    }, 60_000);
+  }
+
+  test("POST that creates a memory: one that appeared before its last read stays, and nothing of the POST is stored", async () => {
+    const id = `mem-${randomUUID()}`;
+    const theirs = memory(id, { agentId: other.id, visibility: "private", content: "theirs" });
+    const answer = await withEarlierWrite("memory-post-verify", () => call(owner, "POST", "/Memory", { id, agentId: owner.id, content: "mine", durability: "standard" }), putOf(theirs));
+    expect(answer).toMatchObject(changed);
+    expect(await storedMemory(id)).toMatchObject({ agentId: other.id, visibility: "private", content: "theirs" });
+  }, 60_000);
+
+  test("PUT _reindex: a changed row stays as it is, and the answer is 409 after one run", async () => {
+    const row = await seedMemory();
+    const reindex = () => call(operator, "PUT", `/Memory/${row.id}`, { id: row.id, _reindex: true });
+    expect(await withEarlierWrite(AT_COMMIT, reindex, patchOf(row.id, { visibility: "private" }))).toMatchObject(changed);
+    expect((await storedMemory(row.id))?.visibility).toBe("private");
+    expect(repeats(row.id)).toEqual([]);
+    expect((await reindex()).status).toBe(204);
+  }, 60_000);
+
+  for (const verb of ["PUT", "POST"] as const) {
+    test(`${verb} with supersedes: the closed memory keeps a change made before the close commits`, async () => {
+      const old = await seedMemory();
+      const id = `mem-${randomUUID()}`;
+      const body = { id, agentId: owner.id, content: `${id} text`, durability: "standard", supersedes: old.id };
+      const answer = await withEarlierWrite(["supersede-close-staged", AT_COMMIT], () => call(owner, verb, verb === "PUT" ? `/Memory/${id}` : "/Memory", body), patchOf(old.id, { visibility: "private", summary: "competing" }));
+      expect([200, 201], JSON.stringify(answer.body)).toContain(answer.status);
+      expect(await storedMemory(old.id)).toMatchObject({ visibility: "private", summary: "competing", validTo: expect.any(String) });
+    }, 60_000);
+  }
+
+  describe("a memory that closes another agent's memory through a write grant", () => {
+    const successor = (old: Record<string, any>) => {
+      const id = `mem-${randomUUID()}`;
+      return { id, agentId: other.id, content: `${id} text`, durability: "standard", supersedes: old.id };
+    };
+    const put = (body: Record<string, any>) => () => call(other, "PUT", `/Memory/${body.id}`, body);
+
+    test("PUT: a changed summary of the closed memory is kept, and both are stored", async () => {
+      await grantWrite();
+      const old = await seedMemory();
+      const body = successor(old);
+      const answer = await withEarlierWrite(AT_COMMIT, put(body), patchOf(old.id, { summary: "competing" }));
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(await storedMemory(old.id)).toMatchObject({ summary: "competing", validTo: expect.any(String) });
+      expect((await storedMemory(body.id))?.content).toBe(body.content);
+      expect(repeats(body.id)).toEqual([2]);
+    }, 60_000);
+
+    test("PUT: a memory made private is not closed under a successor that names shared, and nothing is stored", async () => {
+      await grantWrite();
+      const old = await seedMemory();
+      const body = { ...successor(old), visibility: "shared" };
+      const answer = await withEarlierWrite(AT_COMMIT, put(body), patchOf(old.id, { visibility: "private" }));
+      expect(answer).toMatchObject({ status: 403, body: { error: "grant_cannot_change_visibility" } });
+      expect((await storedMemory(old.id))?.visibility).toBe("private");
+      expect((await storedMemory(old.id))?.validTo ?? null).toBeNull();
+      expect(await successors(old.id)).toEqual([]);
+    }, 60_000);
+
+    test("PUT: a replaced memory is not closed, nothing is stored, and the answer is 409 after one run", async () => {
+      await grantWrite();
+      const old = await seedMemory();
+      const body = successor(old);
+      const answer = await withLaterWrite(AT_COMMIT, put(body), () => update("Memory", { ...old, instanceToken: randomUUID() }), 0);
+      expect(answer).toMatchObject(changed);
+      expect((await storedMemory(old.id))?.validTo ?? null).toBeNull();
+      expect(await successors(old.id)).toEqual([]);
+      expect(repeats(body.id)).toEqual([]);
+    }, 60_000);
+
+    test("PUT that creates: a memory that appeared under its id between two runs stays, and the answer is 409", async () => {
+      await grantWrite();
+      const old = await seedMemory();
+      const body = successor(old);
+      const answer = await withLaterWrite(AT_COMMIT, put(body), async () => {
+        await update("Memory", { id: old.id, summary: "competing" });
+        arm("memory-put-pre");
+        release(AT_COMMIT);
+        await paused("memory-put-pre");
+        await insert("Memory", memory(body.id, { agentId: other.id, content: "theirs" }));
+        release("memory-put-pre");
+      }, 0);
+      expect(answer).toMatchObject(changed);
+      expect((await storedMemory(body.id))?.content).toBe("theirs");
+      expect((await storedMemory(old.id))?.validTo ?? null).toBeNull();
+    }, 60_000);
+
+    test("PUT over a memory of the caller: a later write on it is kept, and the close and the PUT are stored once", async () => {
+      await grantWrite();
+      const [old, target] = [await seedMemory(), await seedMemory({ agentId: other.id })];
+      const answer = await withLaterWrite("memory-put", put(putBody(target, { summary: "edited", supersedes: old.id })), () => update("Memory", { id: target.id, promotionStatus: "approved", contentHash: "changed" }), 0);
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(await storedMemory(target.id)).toMatchObject({ promotionStatus: "approved", summary: "edited", supersedes: old.id });
+      expect((await storedMemory(old.id))?.validTo).toEqual(expect.any(String));
+    }, 60_000);
+
+    for (const order of ["earlier", "later"] as const) {
+      test(`POST: a memory made private by a write that started ${order} is not closed, nothing is stored, and the answer is 409`, async () => {
+        await grantWrite();
+        const old = await seedMemory();
+        const { id: _id, ...body } = successor(old);
+        const change = { visibility: "private", summary: "competing" };
+        const run = () => call(other, "POST", "/Memory", body);
+        const answer = order === "earlier" ? await withEarlierWrite(AT_COMMIT, run, patchOf(old.id, change)) : await withLaterWrite(AT_COMMIT, run, () => update("Memory", { id: old.id, ...change }), 0);
+        expect(answer).toMatchObject(changedAtRequestCommit);
+        expect(await storedMemory(old.id)).toMatchObject(change);
+        expect((await storedMemory(old.id))?.validTo ?? null).toBeNull();
+        expect(await successors(old.id)).toEqual([]);
+        expect((await run()).status).toBe(201);
+      }, 60_000);
+    }
+  });
+
+  for (const at of ["memory-put", staged.PUT, AT_COMMIT]) {
+    test(`list PUT: a memory made private at ${at} stays private, and both elements are stored`, async () => {
+      const [one, two] = [await seedMemory(), await seedMemory()];
+      const answer = await withEarlierWrite(at, () => call("admin", "PUT", "/Memory/", [putBody(one, { summary: "edited" }), putBody(two, { summary: "edited" })]), patchOf(one.id, { visibility: "private" }));
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(await storedMemory(one.id)).toMatchObject({ visibility: "private", summary: "edited" });
+      expect(await storedMemory(two.id)).toMatchObject({ visibility: "shared", summary: "edited" });
+      expect(repeats(two.id)).toEqual([]);
+    }, 60_000);
+  }
 });
 
 test("a list PUT, whose elements share one context, updates both of its skills", async () => {

@@ -170,7 +170,7 @@ describe("deleteOwnedRow — another write commits once the delete is staged (fl
 
   it("a delete the table did not stage is an error, never a success", async () => {
     const silent = { ...table, async delete() { return true; } };
-    await expect(deleteOwnedRow({}, { ...spec, table: silent })).rejects.toThrow("not exactly one operation");
+    await expect(deleteOwnedRow({}, { ...spec, table: silent })).rejects.toThrow("no operation is staged");
     expect(store.has(ID)).toBe(true);
   });
 

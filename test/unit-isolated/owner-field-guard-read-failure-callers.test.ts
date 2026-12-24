@@ -77,7 +77,7 @@ mock.module("harper", () => ({
 // Harper's process-global transaction primitive (resources/request-transaction.ts).
 // Memory's PUT and PATCH read the start time of the transaction they own (flair#3524).
 (globalThis as any).transaction = async (ctx: any, cb: any) => {
-  ctx.transaction = { open: 1, getReadTxn: () => ({ getTimestamp: () => 1 }) };
+  ctx.transaction = { open: 1, getReadTxn: () => ({ getTimestamp: () => 1 }), addWrite: (write: any) => write };
   try { return await cb(ctx); } finally { ctx.transaction = undefined; }
 };
 

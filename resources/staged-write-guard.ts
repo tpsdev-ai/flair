@@ -1,5 +1,15 @@
+import { txnPausePoint } from "./txn-pause-point.js";
 import { CommittedRowChanged, sameFullStoredRow } from "./write-back.js";
 import type { WriteJournal } from "./write-journal.js";
+
+/** The writes staged so far in `c`'s transaction, for a guard in a transaction no WriteJournal has recorded. */
+export function stagedWrites(c: any): Pick<WriteJournal, "entries"> {
+  const entries: WriteJournal["entries"] = [];
+  for (let transaction = c?.transaction; transaction; transaction = transaction.next) {
+    for (const operation of transaction.writes ?? []) if (operation) entries.push({ operation, transaction, applied: false });
+  }
+  return { entries };
+}
 
 /**
  * Keep `journal`'s staged write of row `id` off a row its transaction did not
@@ -18,17 +28,23 @@ import type { WriteJournal } from "./write-journal.js";
  * on that one. A caller whose read does not compare every field passes
  * `Infinity`, and every changed row is refused here.
  */
-export async function guardStagedWrite(journal: WriteJournal, store: any, id: string, basis: any, start: number): Promise<void> {
+export async function guardStagedWrite(journal: Pick<WriteJournal, "entries">, store: any, id: string, basis: any, start: number): Promise<void> {
   const staged = journal.entries.filter((entry) => entry.operation.store === store && String(entry.operation.key) === id);
-  if (staged.length !== 1) throw new Error("write journal: the guarded write is not exactly one operation for its row");
+  // Every one is guarded: for a POST to a row's URL Harper stages a mark without
+  // changes before the write, and drops it at the commit.
+  if (!staged.length) throw new Error("write journal: no operation is staged for the guarded row");
   const committed = await store.getEntry(id, { uncachedRead: true });
-  if (!sameFullStoredRow(committed?.value, basis) && !(committed?.version > start)) throw new CommittedRowChanged();
-  const operation = staged[0].operation;
-  const commit = operation.commit;
-  operation.commit = (...args: any[]) => {
-    const found = args[1];
-    const same = found?.version === committed?.version && sameFullStoredRow(found?.value, basis);
-    if (!same && !(found?.version > start)) throw new CommittedRowChanged();
-    return commit.apply(operation, args);
-  };
+  if (!sameFullStoredRow(committed?.value, basis) && !(committed?.version > start)) throw new CommittedRowChanged(basis);
+  for (const { operation } of staged) {
+    const commit = operation.commit;
+    operation.commit = (...args: any[]) => {
+      const found = args[1];
+      const same = found?.version === committed?.version && sameFullStoredRow(found?.value, basis);
+      if (!same && !(found?.version > start)) throw new CommittedRowChanged(basis);
+      return commit.apply(operation, args);
+    };
+  }
+  // Test-only: holds the write after its last read here and before the commit.
+  const guarded = txnPausePoint("staged-write-guarded");
+  if (guarded) await guarded;
 }

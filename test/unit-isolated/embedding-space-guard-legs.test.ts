@@ -33,6 +33,7 @@
  * the (a)/(b) tripped assertions go red.
  */
 import { describe, it, expect, beforeEach, mock } from "bun:test";
+import { rowStore, stagingTransaction, storeRow } from "../helpers/staged-write-double";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 process.env.FLAIR_HYBRID_RETRIEVAL = "false"; // legacy HNSW-only path — no BM25 index service to stand up
@@ -95,10 +96,11 @@ function memorySearchGen(query: any) {
 }
 
 class BaseMemory {
-  async post(content: any) {
+  static primaryStore = rowStore(() => memoryStore);
+  async post(content: any, ctx?: any) {
     const id = content.id ?? `mock-${++idCounter}`;
     content.id = id;
-    memoryStore.set(id, { ...content });
+    storeRow(ctx, BaseMemory.primaryStore, memoryStore, id, { ...content });
     return id;
   }
   async put(content: any) { memoryStore.set(content.id, { ...content }); return undefined; }
@@ -109,7 +111,7 @@ class BaseMemory {
   search(query: any) { return memorySearchGen(query); }
   static async get(id: any) { return memoryStore.get(id) ?? null; }
   static async put(content: any) { const rec = { ...content }; memoryStore.set(content.id, rec); return rec; }
-  static async post(content: any, _ctx?: any) { return new BaseMemory().post(content); }
+  static async post(content: any, ctx?: any) { return new BaseMemory().post(content, ctx); }
   static search(query: any) { return memorySearchGen(query); }
 }
 
@@ -171,19 +173,7 @@ beforeEach(() => {
 // flair#1940: Harper assigns `transaction` onto the global at load, and the
 // Memory write path creates one when a caller has no request context, refusing
 // to run a write unwrapped. Provide it in this isolated mock.
-(globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
-  if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
-  const txn: any = { open: 1, saveCommits: false, abort() { this.open = 0; }, commit() { this.open = 0; } };
-  const c = ctx && typeof ctx === "object" ? ctx : {};
-  c.transaction = txn;
-  let r: any;
-  try { r = cb(txn); } catch (e) { txn.abort(); throw e; }
-  if (r && typeof r.then === "function") {
-    return r.then((v: any) => { txn.commit(); return v; }, (e: any) => { txn.abort(); throw e; });
-  }
-  txn.commit();
-  return r;
-};
+(globalThis as any).transaction = stagingTransaction();
 
 describe("embedding-space-guard — both runtime legs (mutation test)", () => {
   it("(d) a uniform corpus — including today's BARE-name stamp — does NOT trip", async () => {

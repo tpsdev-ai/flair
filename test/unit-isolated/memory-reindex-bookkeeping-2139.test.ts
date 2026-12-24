@@ -1,6 +1,7 @@
 import { describe, expect, test, beforeEach, mock } from "bun:test";
 import { DECLARED_MEMORY_ATTRIBUTES } from "../../src/lib/memory-attributes.ts";
 import { memoryLockDouble } from "../helpers/memory-lock-double";
+import { rowStore, stagingTransaction, storeRow } from "../helpers/staged-write-double";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 delete (process.env as any).FLAIR_PUBLIC;
@@ -17,7 +18,7 @@ let memoryStore: Map<string, any>;
 class BaseMemory {
   /** flair#2478: Memory PUT/PATCH refuse a store with no per-id lock; this
    *  double injects one (test/helpers/memory-lock-double.ts). */
-  static primaryStore = memoryLockDouble();
+  static primaryStore = { ...memoryLockDouble(), ...rowStore(() => memoryStore) };
   getId() { return (this as any).id; }
   async get(target?: any) {
     const id = typeof target === "string" ? target : target?.id ?? (this as any).id;
@@ -35,15 +36,11 @@ class BaseMemory {
   // the confirmation read the writer's OWN staged row and misjudge a legitimate
   // re-PUT whose declared fields changed.
   static async put(content: any, ctx?: any) {
-    const txn = ctx?.transaction;
-    if (txn && txn.open === 1) txn.staged.set(content.id, { ...content });
-    else memoryStore.set(content.id, { ...content });
+    storeRow(ctx, BaseMemory.primaryStore, memoryStore, content.id, { ...content });
     return undefined;
   }
   async put(content: any, ctx?: any) {
-    const txn = ctx?.transaction;
-    if (txn && txn.open === 1) txn.staged.set(content.id, { ...content });
-    else memoryStore.set(content.id, { ...content });
+    storeRow(ctx, BaseMemory.primaryStore, memoryStore, content.id, { ...content });
   }
   search() {
     async function* gen() { for (const r of memoryStore.values()) yield r; }
@@ -72,25 +69,7 @@ mock.module("harper", () => ({
 
 const { Memory, buildReindexRow } = await import("../../resources/Memory.ts");
 
-(globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
-  if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
-  // The start time a write-back keeps, as Harper's read handle exposes it.
-  const readTxn = { getTimestamp: () => 1_700_000_000_000 };
-  const txn: any = {
-    open: 1, saveCommits: false, staged: new Map<string, any>(),
-    getReadTxn: () => readTxn,
-    abort() { this.open = 0; },
-    commit() { this.open = 0; for (const [id, row] of this.staged) memoryStore.set(id, row); },
-  };
-  const c = ctx && typeof ctx === "object" ? ctx : {};
-  c.transaction = txn;
-  // Harper commits (or aborts) the owned transaction when the callback settles;
-  // the staged writes land only then.
-  return Promise.resolve(cb(txn)).then(
-    (r) => { txn.commit(); return r; },
-    (e) => { txn.abort(); throw e; },
-  );
-};
+(globalThis as any).transaction = stagingTransaction();
 
 const PAST = "2020-01-01T00:00:00.000Z";
 const FUTURE = "2999-01-01T00:00:00.000Z";

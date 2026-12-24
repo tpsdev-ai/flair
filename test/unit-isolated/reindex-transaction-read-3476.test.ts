@@ -11,6 +11,7 @@
  */
 import { beforeEach, expect, mock, test } from "bun:test";
 import { memoryLockDouble } from "../helpers/memory-lock-double";
+import { rowStore, stageWrite, stagingTransaction } from "../helpers/staged-write-double";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 delete (process.env as any).FLAIR_PUBLIC;
@@ -41,7 +42,7 @@ mock.module("../../resources/bm25-index-service.ts", () => ({
 }));
 
 class BaseMemory {
-  static primaryStore = memoryLockDouble();
+  static primaryStore = { ...memoryLockDouble(), ...rowStore(() => memoryStore) };
   getId() { return (this as any).id; }
   async get(target?: any) {
     return BaseMemory.get(target);
@@ -60,9 +61,9 @@ class BaseMemory {
   }
   static async put(content: any, ctx?: any) {
     putCalls.push({ row: content, ctx });
-    const txn = ctx?.transaction;
-    if (txn && txn.open === 1) txn.staged.set(content.id, { ...content });
-    else memoryStore.set(content.id, { ...content });
+    stageWrite(ctx, BaseMemory.primaryStore, content.id, () => {
+      if (!discardCommit) memoryStore.set(content.id, { ...content });
+    });
   }
   search() {
     async function* gen() { for (const r of memoryStore.values()) yield r; }
@@ -90,24 +91,10 @@ mock.module("harper", () => ({
 
 const { Memory } = await import("../../resources/Memory.ts");
 
-(globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
-  if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
-  const txn: any = {
-    open: 1, saveCommits: false, staged: new Map<string, any>(),
-    abort() { this.open = 0; },
-    commit() {
-      this.open = 0;
-      readsAtCommit = getCalls.length;
-      if (!discardCommit) for (const [id, row] of this.staged) memoryStore.set(id, row);
-    },
-  };
-  const c = ctx && typeof ctx === "object" ? ctx : {};
-  c.transaction = txn;
-  (globalThis as any).__theTransactionContext = c;
-  return Promise.resolve(cb(txn)).then(
-    (r) => { txn.commit(); return r; },
-    (e) => { txn.abort(); throw e; },
-  );
+const transaction = stagingTransaction({ beforeCommit: () => { readsAtCommit = getCalls.length; } });
+(globalThis as any).transaction = (ctx: any, cb: () => any) => {
+  (globalThis as any).__theTransactionContext = ctx;
+  return transaction(ctx, cb);
 };
 
 beforeEach(() => {

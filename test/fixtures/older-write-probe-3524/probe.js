@@ -5,15 +5,18 @@
 // composed copy of the built component as dist/resources/zz-older-write-probe-3524.js.
 // Nothing under resources/ references it and it is never packed or shipped.
 //
-// POST writes one row the way the operations API does: one transaction, a
+// POST with `create` creates that memory from inside the process, with no
+// request transaction. Any other POST writes one row the way the operations API does: one transaction, a
 // read, then a patch (or a put). The `older-write` pause point holds it before
 // its commit, so its start time is older than its commit.
 import { Resource, databases, transaction } from "harper";
+import { Memory } from "./Memory.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 
 export class OlderWriteProbe3524 extends Resource {
   allowCreate(user) { return user?.role?.permission?.super_user === true; }
   async post(data) {
+    if (data.create) return new Memory(null, {}).post(data.create);
     const table = databases.flair[data.table];
     const context = {};
     await transaction(context, async () => {

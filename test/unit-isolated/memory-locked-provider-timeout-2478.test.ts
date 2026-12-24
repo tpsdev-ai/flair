@@ -16,6 +16,7 @@ import { describe, it, expect, beforeEach, mock } from "bun:test";
 import { agentStore } from "../helpers/harper-mock.js";
 import { createFakeReplayNonceTable } from "../helpers/fake-replay-store.ts";
 import { memoryLockDouble } from "../helpers/memory-lock-double";
+import { rowStore, stagingTransaction, storeRow } from "../helpers/staged-write-double";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 delete (process.env as any).FLAIR_PUBLIC;
@@ -70,11 +71,11 @@ function memorySearchGen(query: any) {
 class BaseMemory {
   /** flair#2478: Memory PUT/PATCH refuse a store with no per-id lock; this
    *  double injects one (test/helpers/memory-lock-double.ts). */
-  static primaryStore = memoryLockDouble();
-  async post(content: any) {
+  static primaryStore = { ...memoryLockDouble(), ...rowStore(() => memoryStore) };
+  async post(content: any, ctx?: any) {
     const id = content.id ?? `mock-${++idCounter}`;
     content.id = id;
-    memoryStore.set(id, { ...content });
+    storeRow(ctx, BaseMemory.primaryStore, memoryStore, id, { ...content });
     return id;
   }
   getId() {
@@ -93,7 +94,7 @@ class BaseMemory {
   async patch(content: any) {
     const id = content?.id ?? (this as any)._targetId;
     const merged = { ...(memoryStore.get(id) ?? {}), ...content };
-    memoryStore.set(id, merged);
+    storeRow((this as any).getContext?.(), BaseMemory.primaryStore, memoryStore, id, merged);
     return undefined;
   }
   search(query: any) {
@@ -104,13 +105,11 @@ class BaseMemory {
   }
   static async put(content: any, ctx?: any) {
     const rec = { ...content };
-    const staged = ctx?.transaction?.open === 1 ? ctx.transaction.staged : undefined;
-    if (Array.isArray(staged)) staged.push(rec);
-    else memoryStore.set(content.id, rec);
+    storeRow(ctx, BaseMemory.primaryStore, memoryStore, content.id, rec);
     return rec;
   }
-  static async post(content: any) {
-    return new BaseMemory().post(content);
+  static async post(content: any, ctx?: any) {
+    return new BaseMemory().post(content, ctx);
   }
   static async patch(content: any) {
     const id = content?.id;
@@ -163,45 +162,8 @@ mock.module("harper", () => ({
 }));
 
 // Harper assigns `transaction` onto the global at load; the Memory write path
-// refuses to run a write unwrapped. Same stand-in memory-integrity.test.ts uses.
-(globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
-  if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
-  const txn: any = {
-    open: 1,
-    saveCommits: false,
-    getReadTxn: () => ({ getTimestamp: () => 1 }),
-    staged: [] as any[],
-    abort() {
-      this.open = 0;
-      this.staged = [];
-    },
-    commit() {
-      this.open = 0;
-      for (const rec of this.staged) memoryStore.set(rec.id, rec);
-      this.staged = [];
-    },
-  };
-  const c = ctx && typeof ctx === "object" ? ctx : {};
-  c.transaction = txn;
-  let r: any;
-  try {
-    r = cb(txn);
-  } catch (e) {
-    txn.abort();
-    throw e;
-  }
-  if (r && typeof r.then === "function") {
-    return r.then((v: any) => {
-      txn.commit();
-      return v;
-    }, (e: any) => {
-      txn.abort();
-      throw e;
-    });
-  }
-  txn.commit();
-  return r;
-};
+// refuses to run a write unwrapped.
+(globalThis as any).transaction = stagingTransaction();
 
 const { Memory } = await import("../../resources/Memory.ts");
 

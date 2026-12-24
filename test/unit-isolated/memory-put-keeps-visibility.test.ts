@@ -5,6 +5,7 @@
  */
 import { describe, expect, test, beforeEach, mock } from "bun:test";
 import { memoryLockDouble } from "../helpers/memory-lock-double";
+import { rowStore, stagingTransaction, storeRow } from "../helpers/staged-write-double";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 delete (process.env as any).FLAIR_PUBLIC;
@@ -17,13 +18,11 @@ mock.module("../../resources/embeddings-provider.ts", () => ({
 }));
 
 let memoryStore: Map<string, any>;
-/** The open transaction's staged Memory writes (null outside a transaction). */
-let staged: Map<string, any> | null = null;
 
 class BaseMemory {
   /** flair#2478: Memory PUT/PATCH refuse a store with no per-id lock; this
    *  double injects one (test/helpers/memory-lock-double.ts). */
-  static primaryStore = memoryLockDouble();
+  static primaryStore = { ...memoryLockDouble(), ...rowStore(() => memoryStore) };
   async get(target?: any) {
     const id = typeof target === "string" ? target : target?.id ?? (this as any).id;
     return memoryStore.get(id) ?? null;
@@ -33,20 +32,18 @@ class BaseMemory {
     if (key === "boom") throw new Error("storage unavailable");
     return memoryStore.get(key) ?? null;
   }
-  static async put(content: any) {
+  static async put(content: any, ctx?: any) {
     // flair#2441: inside an open transaction the write is STAGED (the store is
     // the committed state until commit; an abort discards it), as in real
     // Harper — Memory.put re-reads the committed row before its commit.
-    if (staged) { staged.set(content.id, { ...content }); return undefined; }
-    memoryStore.set(content.id, { ...content });
+    storeRow(ctx, BaseMemory.primaryStore, memoryStore, content.id, { ...content });
     return undefined;
   }
-  static async post(content: any) {
+  static async post(content: any, ctx?: any) {
     const id = content.id ?? `mock-${Math.random().toString(36).slice(2)}`;
     content.id = id;
     // A POST inside an open transaction stages its create, as in real Harper.
-    if (staged) { staged.set(id, { ...content }); return id; }
-    memoryStore.set(id, { ...content });
+    storeRow(ctx, BaseMemory.primaryStore, memoryStore, id, { ...content });
     return id;
   }
   static async delete(id: any) { memoryStore.delete(typeof id === "string" ? id : id?.id); return { ok: true }; }
@@ -59,7 +56,7 @@ class BaseMemory {
     const id = (this as any).id;
     const merged = { ...(memoryStore.get(id) ?? {}), ...content };
     for (const k of Object.keys(merged)) if (merged[k] === undefined) delete merged[k];
-    memoryStore.set(id, merged);
+    storeRow((this as any).getContext?.(), BaseMemory.primaryStore, memoryStore, id, merged);
   }
   search() {
     async function* gen() { for (const r of memoryStore.values()) yield r; }
@@ -87,7 +84,8 @@ function makeMemory(id: string) {
   const r: any = new (Memory as any)();
   r.id = id;
   r.getId = () => id;
-  r.getContext = () => ({ request: { tpsAgent: "alice", tpsAgentIsAdmin: false } });
+  const ctx = { request: { tpsAgent: "alice", tpsAgentIsAdmin: false } };
+  r.getContext = () => ctx;
   return r;
 }
 
@@ -100,26 +98,7 @@ beforeEach(() => {
 // flair#1940: Harper assigns `transaction` onto the global at load, and the
 // Memory write path creates one when a caller has no request context, refusing
 // to run a write unwrapped. Provide it in this isolated mock.
-(globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
-  if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
-  const writes = new Map<string, any>();
-  const txn: any = {
-    open: 1, saveCommits: false,
-    getReadTxn: () => ({ getTimestamp: () => 1 }),
-    abort() { this.open = 0; writes.clear(); staged = null; },
-    commit() { if (this.open === 1) for (const [id, row] of writes) memoryStore.set(id, row); this.open = 0; staged = null; },
-  };
-  staged = writes;
-  const c = ctx && typeof ctx === "object" ? ctx : {};
-  c.transaction = txn;
-  let r: any;
-  try { r = cb(txn); } catch (e) { txn.abort(); throw e; }
-  if (r && typeof r.then === "function") {
-    return r.then((v: any) => { txn.commit(); return v; }, (e: any) => { txn.abort(); throw e; });
-  }
-  txn.commit();
-  return r;
-};
+(globalThis as any).transaction = stagingTransaction();
 
 describe("Memory updates preserve stored visibility", () => {
   test("a private record stays private", async () => {
