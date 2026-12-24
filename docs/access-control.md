@@ -124,8 +124,9 @@ request, and a REMOTE target gets no `--admin-pass` fallback (the rule
 `flair principal unlink <principal> --idp-subject <login>` defaults to provider
 `github`; pass `--idp-provider <name>` for a different provider. Unlink reports
 success only after confirmed updates and no resolvable subject mapping on
-readback. With `FLAIR_MCP_JIT_PROVISION` on, a known tool call after an
-unmapped login may provision a new principal.
+readback. Unlink keeps the row, revoked, so a later call with that login is
+refused, also with `FLAIR_MCP_JIT_PROVISION` on; only after that Credential row
+is deleted does the next known tool call create a new principal.
 `flair principal links <principal>` lists a principal's current mappings, and
 both take the same `--instance` and `--admin-pass`.
 
@@ -179,11 +180,13 @@ credential's provider or subject, or change its status to anything other than
 `FLAIR_MCP_JIT_PROVISION` is off by default; `1`, `true`, `yes` or `on` turns
 it on. It changes the "no mapping" case: instead of refusing, Flair creates a
 principal for the login on its first call to a known tool and maps the login to
-it (if that write fails, the call is refused as in the "no mapping" case). The
-new principal is a non-admin agent with trust tier `unverified`, and its id has
-the form `agt_mcp_<login>_<8 hex digits>`, where characters other than letters
-and digits become `_` and the login part is cut to 24 characters. Its
-credential records the provider as `mcp-oauth`.
+it. The principal and its credential are written together or not at all, and a
+creation that cannot be confirmed is an `unavailable` answer the caller can
+retry. The new principal is a non-admin agent with trust tier `unverified`, and
+its id has the form `agt_mcp_<login>_<8 hex digits>`, where characters other
+than letters and digits become `_` and the login part is cut to 24 characters.
+Its credential records the provider as `mcp-oauth`, and its id is derived from
+the login.
 
 Flair adds no check of its own in this mode: a login the authorization server
 issued a token for gets a principal on its first call to a known tool. Flair's
@@ -459,6 +462,25 @@ fallback is described under the outcomes below.
     disappear when that worker terminates, and is cleared when a recheck on
     that worker reads the matching row, whether or not its answer then reaches
     the CLI. Failing to confirm an answer does not by itself create one.
+- An ordinary `PATCH /Agent/<id>` decides under the same per-id lock the
+  administrator commands take: the caller's verdict is resolved once before
+  the lock, the row is read again inside a transaction the handler owns, and
+  the staged write applies only to that row, and only when it is newer than
+  what is stored. A caller admitted as an administrator from its own stored row
+  must still be an active administrator on that fresh row to change its own
+  admin status or write its own `status`, so its PATCH neither restores an
+  admin role that was removed nor undoes a deactivation that committed while it
+  waited. A grant that commits while a non-administrator waits adds no rights.
+  The authority over another principal's row is not decided again. Of two
+  changes of the same field made under this lock, the one that takes the lock
+  last stands, whichever request arrived first.
+  `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`,
+  `409 stored_row_changed` and `500 agent_write_not_applied` are the answers
+  these checks add; the lock is held until the write has settled. PUT, the home
+  stamp, the write-back, DELETE, POST and the operations API write without this
+  lock; key registration takes it, but not the fence or the administrator
+  priority. A change made without the lock can still be lost under a PATCH that
+  writes the same field, if it started before that PATCH and commits after it.
 - In the `AgentAdminMutation` handler, a request needs credential evidence in
   `Authorization`: a `Basic` value or a `TPS-Ed25519` signed request. A request
   carrying neither answers `401 authentication required` before any row is
@@ -816,6 +838,13 @@ bytes). With `FLAIR_MCP_ISSUER=https://flair.example.com`, the document for
   "scope": "memory:read memory:write principal:read"
 }
 ```
+
+`flair mcp grant <name>` creates such an agent record, with a new key pair,
+through the server's administrator command. On a server that does not have that
+command the grant refuses with the upgrade sentence and writes no key file.
+Create the first agent before the first grant: a machine client counts as an
+agent record, and once one exists the server refuses the first-agent setup of
+`flair init --agent-id <id>` (`flair agent add` still works).
 
 With neither variable set, the path answers HTTP 501 (`mcp_issuer_not_configured`).
 For an unknown agent, or one with no public key, it answers HTTP 404

@@ -217,7 +217,7 @@ function urlTargetId(resource: unknown): string | number | null {
 /** A 400 for a body `id` that disagrees with the address the write was sent to:
  *  Harper writes to the URL-bound target and rewrites the row's primary key to
  *  it, so a mismatching body id names a row this write does NOT land on. */
-function idTargetMismatchDenial(bodyId: unknown, targetId: unknown): Response {
+export function idTargetMismatchDenial(bodyId: unknown, targetId: unknown): Response {
   return new Response(JSON.stringify({
     error: "id_target_mismatch",
     message: `the request body id ${JSON.stringify(bodyId)} does not match the address it was sent to (${JSON.stringify(targetId)})`,
@@ -227,7 +227,7 @@ function idTargetMismatchDenial(bodyId: unknown, targetId: unknown): Response {
 /** A 500 for a stored-row lookup that FAILED. A lookup failure is never read as
  *  "no stored row": treating it as a create would let an existing row be
  *  re-stamped when the read fails but the write succeeds. */
-function storedRowLookupFailure(tableName: string, err: unknown): Response {
+export function storedRowLookupFailure(tableName: string, err: unknown): Response {
   // Constant format string + a structured data object: a template literal here
   // would let anything interpolated into the format position forge the log
   // (semgrep javascript.lang.security.audit.unsafe-formatstring).
