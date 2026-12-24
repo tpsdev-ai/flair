@@ -386,8 +386,8 @@ function assertKeysDirNotSymlink(keysDir: string): void {
  * Walk the path to the keys directory, following links, and check every link
  * and directory the system passes on the way, `/` and the ones in a link's
  * target included. The keys directory itself is left to checkAgentKeysDir. A
- * component missing on the path as written passes: the caller creates it and
- * checks the path again. One missing in a link's target is refused.
+ * component missing on the path as written is not refused here; one missing in
+ * a link's target is.
  */
 function checkKeysPathWalk(keysDir: string, uid: number): void {
   const home = flairHomeDir();
@@ -421,7 +421,7 @@ function checkKeysPathWalk(keysDir: string, uid: number): void {
       reached = step.path; // the end of the path, or its first component that does not exist yet
     }
   }
-  // The path left it through a link (or a `..`): nothing would tighten it, and another user could replace that link.
+  // One the path leads away from, through a link or a `..`: the resolved-path check would not see it.
   const left = loose.find((dir) => !isInside(reached, dir.path));
   if (left) throw unsafeAncestorRefusal(keysDir, left.path, left.st, left.owner);
 }
@@ -457,12 +457,11 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
     }
     const otherWritable = (st.mode & 0o022) !== 0;
     const sticky = (st.mode & 0o1000) !== 0;
-    // An owned ancestor inside a real (non-symlink) flair home, written from
-    // that home without `..`, is tightened by the resolved-path check (through
-    // a symlinked home a non-sticky one is refused); every
-    // other directory must be owned by root or the current user
-    // and not group- or world-writable unless it carries the sticky bit,
-    // where other users can still add entries.
+    // A directory must be owned by root or the current user, and must not be
+    // group- or world-writable unless it carries the sticky bit, where other
+    // users can still add entries. One the current user owns in the flair home
+    // as written is not refused here: the walk below and the resolved-path
+    // check decide on it.
     if (otherWritable && !sticky && !(owner === uid && insideWrittenFlairHome(prefix))) {
       throw unsafeAncestorRefusal(keysDir, prefix, st, owner);
     }
