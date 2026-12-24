@@ -265,11 +265,11 @@ export class MemoryPurge extends Resource {
           // describes that row: a write that started before this transaction
           // and committed since aborts the whole step (flair#3524).
           await guardStagedWrite(journal, memory.primaryStore, id, stored, start);
-          // Test-only: every write of this target is staged and the transaction
-          // has not committed. The lock is held.
-          const commit = txnPausePoint("memory-purge-commit");
-          if (commit) await commit;
         }
+        // Test-only: every write of every target is staged and the transaction
+        // has not committed. The lock is held.
+        const commit = txnPausePoint("memory-purge-commit");
+        if (commit) await commit;
       }));
     } catch (err) {
       if (err instanceof MissingTarget) return reply(404, { error: "memory_purge_target_missing", ids: err.ids });

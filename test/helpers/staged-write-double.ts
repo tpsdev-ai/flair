@@ -21,7 +21,9 @@ export function stageWrite(ctx: any, store: any, id: string, commit: () => void)
 }
 
 /** Harper's global `transaction`. `beforeCommit` runs after the callback and
- *  before the first staged write commits. A throw drops every staged write. */
+ *  before the first staged write commits. A throw before then drops every
+ *  staged write; a throw from a later write's commit does not undo the writes
+ *  committed before it. */
 export function stagingTransaction(opts: { startedAt?: number; beforeCommit?: () => void } = {}) {
   return async (ctx: any, callback: () => any) => {
     const previous = ctx.transaction;

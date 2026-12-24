@@ -277,6 +277,20 @@ describe("a write that started earlier and commits after the last check", () => 
     expect(await rows("MemoryDeletionHistory", "memoryId", id)).toEqual([]);
   }, 60_000);
 
+  test("purge of two rows: a change of the second one keeps both, and the answer is 409", async () => {
+    const [first, second] = [await seedMemory({ durability: "permanent" }), await seedMemory({ durability: "permanent" })];
+    const ids = [first.id, second.id];
+    for (const id of ids) await insert("MemoryHostSource", pointer(id));
+    const answer = await withEarlierWrite("memory-purge-commit", () => call("admin", "POST", "/MemoryPurge", { ids }), { table: "Memory", id: second.id, patch: { id: second.id, summary: "older" } });
+    expect(answer).toMatchObject({ status: 409, body: { error: "memory_purge_targets_changed", ids: [...ids].sort() } });
+    expect(await storedMemory(first.id)).toMatchObject({ summary: "stored", durability: "permanent" });
+    expect(await storedMemory(second.id)).toMatchObject({ summary: "older", durability: "permanent" });
+    for (const id of ids) {
+      expect(await rows("MemoryHostSource", "memoryId", id)).toHaveLength(1);
+      expect(await rows("MemoryDeletionHistory", "memoryId", id)).toEqual([]);
+    }
+  }, 60_000);
+
   for (const action of ["basement", "restore"] as const) {
     test(`archive (${action}): the changed row stays as it is, and the answer is 409`, async () => {
       const archived = action === "restore";
@@ -322,3 +336,14 @@ describe("a write that started earlier and commits after the last check", () => 
     expect((await storedMemory(id))?.usageCount).toBe(0);
   }, 60_000);
 });
+
+test("a list PUT, whose elements share one context, updates both of its skills", async () => {
+  const ids = [await seedSkill(), await seedSkill()];
+  const answer = await call("admin", "PUT", "/Memory/", ids.map((id) => skill(id, "second")));
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  for (const id of ids) {
+    const versions = await rows("Memory", "skillSubjectId", id);
+    expect(versions.filter((row) => !row.validTo).map((row) => row.content)).toEqual([`${id} second`]);
+    expect(versions.filter((row) => row.validTo).map((row) => row.id)).toEqual([id]);
+  }
+}, 90_000);
