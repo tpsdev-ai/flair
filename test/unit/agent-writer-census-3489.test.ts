@@ -155,7 +155,7 @@ function scan(): Map<string, number> {
 const TABLE: Row[] = [
   { file: "resources/Agent.ts", kind: "super-post", sites: 1, label: "POST", status: "pending-slice-3" },
   { file: "resources/Agent.ts", kind: "super-put", sites: 2, label: "PUT (both forms)", status: "pending-slice-3" },
-  { file: "resources/Agent.ts", kind: "super-patch", sites: 1, label: "ordinary PATCH", status: "pending-slice-3" },
+  { file: "resources/Agent.ts", kind: "super-patch", sites: 2, label: "ordinary PATCH through the verb helper, and the non-object body's unanswered passthrough", status: "converted-slice-3" },
   { file: "resources/Agent.ts", kind: "agent-table-update", sites: 2, label: "home-stamp and principal write-back PATCH", status: "pending-slice-3" },
   { file: "resources/AgentSeed.ts", kind: "raw", sites: 1, label: "seed write", status: "pending-slice-4" },
   { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration", status: "pending-slice-3" },
@@ -216,6 +216,9 @@ const CONVERTED_SLICE_2B_I = [
   "src/commands/import.ts\u0000creation-client",
 ];
 
+/** The (file, kind) keys slice 3 part 1 converts: the ordinary PATCH alone. */
+const CONVERTED_SLICE_3 = ["resources/Agent.ts\u0000super-patch"];
+
 /** The (file, kind) keys slice 2b-ii converts. */
 const CONVERTED_SLICE_2B_II = [
   "src/commands/agent.ts\u0000ops-update",
@@ -248,6 +251,9 @@ function censusClassificationProblems(table: Row[]): string[] {
   }
   if (JSON.stringify(keyed("pending-2a-cli")) !== JSON.stringify([...PENDING_2A_CLI].sort())) {
     problems.push(`pending-2a-cli set is ${JSON.stringify(keyed("pending-2a-cli"))}`);
+  }
+  if (JSON.stringify(keyed("converted-slice-3")) !== JSON.stringify([...CONVERTED_SLICE_3].sort())) {
+    problems.push(`converted slice-3 set is ${JSON.stringify(keyed("converted-slice-3"))}`);
   }
   if (JSON.stringify(keyed("converted-slice-2b-i")) !== JSON.stringify([...CONVERTED_SLICE_2B_I].sort())) {
     problems.push(`converted 2b-i set is ${JSON.stringify(keyed("converted-slice-2b-i"))}`);
@@ -340,4 +346,49 @@ test("a line comment containing a glob leaves the following raw writer visible",
   const src = `// dist/resources/*.js
 await databases.flair.Agent.put({ id: "writer" }); /* trailing comment */`;
   expect([...scanSource("resources/X.ts", src)]).toEqual([["raw", 1]]);
+});
+
+/**
+ * Three ways to a verb of the Agent RESOURCE: a `super` verb, the registered
+ * resource through `.resources.get("Agent")`, or its module. A call through
+ * `getMatch` or resources/in-process-api.ts is not seen. The resource's PATCH
+ * takes the lock itself, and the other verbs are to follow. Not the raw table's
+ * verbs: they take no lock, and the table above counts them.
+ */
+const AGENT_RESOURCE_VERB_RE = /super\.(?:post|put|patch|delete)\s*\(|\.resources\.get\(\s*["'`]Agent["'`]\s*\)|["'`](?:\.{1,2}\/)+(?:resources\/)?Agent\.(?:js|ts)["'`]/;
+
+/** The Agent resource call in a source that takes the Agent write lock, or null. */
+function lockHolderVerb(file: string, source: string): string | null {
+  const src = stripComments(source);
+  if (!/(?:withAgentWriteLock|writeAgentVerb)\s*[(<]/.test(src)) return null;
+  // Agent.ts is exempt: its PATCH runs `super.patch` inside the helper's
+  // decision callback, and its other `super` calls run without the lock.
+  if (file === "resources/Agent.ts") return null;
+  return src.match(AGENT_RESOURCE_VERB_RE)?.[0] ?? null;
+}
+
+test("a file that takes the Agent write lock calls no Agent resource verb, except Agent.ts through the helper", () => {
+  const offenders: string[] = [];
+  for (const file of [...walk("resources"), ...walk("src")].sort()) {
+    const hit = lockHolderVerb(file, readFileSync(file, "utf8"));
+    if (hit) offenders.push(`${file}: ${hit}`);
+  }
+  expect(offenders, "a lock holder calling an Agent resource verb would wait on its own key").toEqual([]);
+});
+
+test("the lock-holder rule fires on each of these three ways to an Agent resource verb, and not on a raw table write or without the lock", () => {
+  const holders = ["await withAgentWriteLock(store, id, run, options);", "await writeAgentVerb<unknown>(options, decide);"];
+  const verbs = [
+    "return super.patch(content, query);",
+    'await server.resources.get("Agent").Resource.patch(id, data, context);',
+    'import { Agent } from "./Agent.js";',
+    'const { Agent } = await import("../resources/Agent.js");',
+  ];
+  for (const holder of holders) {
+    for (const verb of verbs) expect(lockHolderVerb("resources/X.ts", `${verb}\n${holder}`), `${verb} ${holder}`).not.toBeNull();
+    expect(lockHolderVerb("resources/X.ts", `await databases.flair.Agent.patch(id, data);\n${holder}`)).toBeNull();
+    expect(lockHolderVerb("resources/X.ts", `// ${verbs[1]}\n${holder}`)).toBeNull();
+    expect(lockHolderVerb("resources/Agent.ts", `${verbs[0]}\n${holder}`)).toBeNull();
+  }
+  for (const verb of verbs) expect(lockHolderVerb("resources/X.ts", verb)).toBeNull();
 });
