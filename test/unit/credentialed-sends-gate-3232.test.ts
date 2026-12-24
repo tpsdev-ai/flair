@@ -169,7 +169,7 @@ export async function readThing(baseUrl: string, opsUrl: string, pass: string) {
     expect(counts["pair proof (ops listener proven before send)"]).toBe(1);
     expect(counts["fixed loopback"]).toBeUndefined();
     expect(counts["pending round 3"]).toBeUndefined();
-    expect(allowlist.sites).toHaveLength(68);
+    expect(allowlist.sites).toHaveLength(67);
   }, 30_000);
 
   test("CI runs the gate in the lint job that installs the lockfile's typescript", () => {

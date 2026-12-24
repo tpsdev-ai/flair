@@ -16,6 +16,12 @@
  *   {"op":"status","id":"alice","status":"deactivated"}    — lifecycle
  *   {"op":"promote","id":"alice","defaultTrustTier":"endorsed"} — trust tier
  *   {"op":"recheck","id":"alice"}                          — clear the fence
+ *   {"op":"insertIdpPrincipal","id":"alice","kind":"human",
+ *    "idpProvider":"github","idpSubject":"octocat"}         — IdP principal
+ *
+ * `insertIdpPrincipal` records an IdP identity mapping on the administrator's
+ * word. It does not prove the subject: no request is made to the identity
+ * provider.
  *
  * For parity with the CLI's existing status path, `status` accepts an
  * otherwise eligible row regardless of its stored `kind`, and only `promote`
@@ -45,6 +51,7 @@ import { admitPrincipalWrite } from "./agent-status-guard.js";
 import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { AGENT_ID_STRING_REMEDY, isValidAgentId, isUnsafeAgentIdWireValue } from "../src/lib/agent-id-rule.js";
 import { storedAgentKindRefusal } from "../src/lib/principal-kind.js";
+import { idpIdentityProblem } from "../src/lib/idp-identity.js";
 import { isCanonicalEd25519Base64url } from "../src/lib/agent-key-register.js";
 import { AGENT_HOME_FIELD, isForeignAgentHome, pickPrincipalWriteBackFields } from "../src/lib/agent-home-fields.js";
 import { currentInstanceId } from "./instance-identity.js";
@@ -72,8 +79,8 @@ const WRITE_OUTCOME_REMEDY =
 
 const STATUS_VALUES = ["active", "deactivated"] as const;
 const TIER_VALUES = ["endorsed", "corroborated", "unverified"] as const;
-/** The `for` purposes implemented so far: provisioning (2b-i), rotation and removal (2b-ii), the MCP client grant (2c-i). */
-const PREPARE_PURPOSES = ["bootstrap", "agentAdd", "addPrincipal", "rotateKey", "remove", "mcpGrant"] as const;
+/** The `for` purposes implemented so far: provisioning (2b-i), rotation and removal (2b-ii), the MCP client grant (2c-i), the IdP principal (2c-ii). */
+const PREPARE_PURPOSES = ["bootstrap", "agentAdd", "addPrincipal", "idpPrincipal", "rotateKey", "remove", "mcpGrant"] as const;
 const PRINCIPAL_KINDS = ["agent", "human"] as const;
 
 /** The creation gate namespace: distinct from the per-Agent key namespace. */
@@ -101,6 +108,13 @@ type ParsedCommand =
       readonly defaultTrustTier: TierValue;
       readonly runtime: string | null;
       readonly publicKey: string;
+    }
+  | {
+      readonly op: "insertIdpPrincipal";
+      readonly id: string;
+      readonly kind: PrincipalKind;
+      readonly idpProvider: string;
+      readonly idpSubject: string;
     };
 
 const JSON_HEADERS = { "content-type": "application/json" };
@@ -232,6 +246,7 @@ function parseCommand(data: any): ParsedCommand | Response {
     op !== "prepare" &&
     op !== "insertAgent" &&
     op !== "addPrincipal" &&
+    op !== "insertIdpPrincipal" &&
     op !== "rotateKey" &&
     op !== "remove"
   ) {
@@ -257,6 +272,7 @@ function parseCommand(data: any): ParsedCommand | Response {
     : op === "prepare" ? ["for", "id", "op"]
     : op === "insertAgent" ? ["id", "mode", "op", "publicKey"]
     : op === "addPrincipal" ? ["admin", "defaultTrustTier", "id", "kind", "name", "op", "publicKey", "runtime"]
+    : op === "insertIdpPrincipal" ? ["id", "idpProvider", "idpSubject", "kind", "op"]
     : op === "rotateKey" ? ["expectedVersion", "id", "op", "publicKey"]
     : op === "remove" ? ["expectedPublicKey", "expectedVersion", "id", "op"]
     : ["id", "op"];
@@ -319,6 +335,26 @@ function parseCommand(data: any): ParsedCommand | Response {
       defaultTrustTier: tier as TierValue,
       runtime: body.runtime as string | null,
       publicKey: body.publicKey as string,
+    };
+  }
+  if (op === "insertIdpPrincipal") {
+    // The administrator's word records a mapping; it does not prove the
+    // subject. The kind uses the same closed set as addPrincipal, and the
+    // identity pair uses the shared rule the CLI applies before its first command.
+    const kind = body.kind;
+    if (typeof kind !== "string" || !PRINCIPAL_KINDS.includes(kind as PrincipalKind)) {
+      return refusal(400, "invalid_agent_command");
+    }
+    if (idpIdentityProblem(body.idpProvider, body.idpSubject) !== null) {
+      // A NEW code: the CLI reads invalid_agent_command as "upgrade the server".
+      return refusal(400, "invalid_idp_identity");
+    }
+    return {
+      op,
+      id,
+      kind: kind as PrincipalKind,
+      idpProvider: body.idpProvider as string,
+      idpSubject: body.idpSubject as string,
     };
   }
   if (op === "status") {
@@ -849,6 +885,29 @@ function principalSeedRecord(
   return record;
 }
 
+/** The server-built principal creation row for one `insertIdpPrincipal` command. */
+function idpPrincipalSeedRecord(
+  command: Extract<ParsedCommand, { op: "insertIdpPrincipal" }>,
+  now: string,
+  home: string | null,
+): Record<string, unknown> {
+  const record: Record<string, unknown> = {
+    id: command.id,
+    name: command.id,
+    displayName: command.id,
+    kind: command.kind,
+    type: command.kind,
+    status: "active",
+    publicKey: `idp:${command.idpProvider}:${command.idpSubject}`,
+    admin: false,
+    defaultTrustTier: "endorsed",
+    originatorInstanceId: home,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return record;
+}
+
 /** Fields a principal write-back must leave exactly as stored. */
 const PRINCIPAL_PRESERVED_FIELDS = [
   "publicKey",
@@ -931,7 +990,9 @@ async function prepareExistingHeld(
 /**
  * `prepare` (section 1): a fresh unprojected roster read decides the mode; the
  * target row's stored kind is classified for `addPrincipal`. Makes no Agent mutation,
- * takes no lock and reserves nothing.
+ * takes no lock and reserves nothing. `mcpGrant` and `idpPrincipal` are
+ * answered before any read: the first has a fixed mode, the second has none,
+ * and neither freezes a version.
  */
 async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: "prepare" }>): Promise<HeldOutcome> {
   // A grant creates a machine client, which no roster rule covers: its mode is
@@ -940,6 +1001,12 @@ async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: 
     return {
       kind: "prepared",
       stored: { op: "prepare", for: command.for, id: command.id, protocol: 1, mode: "mcpClient", version: null },
+    };
+  }
+  if (command.for === "idpPrincipal") {
+    return {
+      kind: "prepared",
+      stored: { op: "prepare", for: command.for, id: command.id, protocol: 1, mode: null, version: null },
     };
   }
   const roster = await countRoster(table);
@@ -968,9 +1035,9 @@ async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: 
 }
 
 /**
- * Run one `insertAgent`/`addPrincipal` command while the creation gate and the
- * Agent lock are held (section 2). Only insertAgent checks the roster, in a fresh
- * context. The basis read,
+ * Run one `insertAgent`, `addPrincipal` or `insertIdpPrincipal` command while
+ * the creation gate and the Agent lock are held (section 2). Only insertAgent's
+ * bootstrap and ordinary modes check the roster, in a fresh context. The basis read,
  * the one staged create or write-back and the journal entry that names it all
  * run in one owned transaction; the basis is confirmed before and after
  * staging, and the committed row is verified after settlement. R3: the sole
@@ -980,7 +1047,7 @@ async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: 
 async function executeCreationHeld(
   table: any,
   store: unknown,
-  command: Extract<ParsedCommand, { op: "insertAgent" | "addPrincipal" }>,
+  command: Extract<ParsedCommand, { op: "insertAgent" | "addPrincipal" | "insertIdpPrincipal" }>,
   ctx: any,
   signal: AbortSignal,
 ): Promise<HeldOutcome> {
@@ -1052,7 +1119,10 @@ async function executeCreationHeld(
           effect = "updated";
           ack = "update_hashes";
         } else {
-          if (command.op === "insertAgent" && basis !== null) {
+          // insertAgent and insertIdpPrincipal never take the write-back
+          // branch: any existing row means the create cannot record what it
+          // was asked to record.
+          if (basis !== null) {
             return { kind: "refused" as const, status: 409, code: "agent_already_exists" };
           }
           delta =
@@ -1064,7 +1134,9 @@ async function executeCreationHeld(
                   await currentInstanceId(),
                   command.mode === "mcpClient" ? "headless" : undefined,
                 )
-              : principalSeedRecord(command, now, await currentInstanceId());
+              : command.op === "insertIdpPrincipal"
+                ? idpPrincipalSeedRecord(command, now, await currentInstanceId())
+                : principalSeedRecord(command, now, await currentInstanceId());
           effect = "inserted";
           ack = "inserted_hashes";
         }
@@ -1197,7 +1269,7 @@ export class AgentAdminMutation extends Resource {
     if (!table || typeof table.get !== "function" || typeof table.update !== "function") {
       return refusal(503, "agent_write_unavailable");
     }
-    const creates = command.op === "insertAgent" || command.op === "addPrincipal";
+    const creates = command.op === "insertAgent" || command.op === "addPrincipal" || command.op === "insertIdpPrincipal";
     if (creates && typeof table.create !== "function") return refusal(503, "agent_write_unavailable");
     if (command.op === "remove" && typeof table.delete !== "function") return refusal(503, "agent_write_unavailable");
     // Captured once, before acquisition: the lock, both journal checks and the
