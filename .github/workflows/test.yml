@@ -1271,6 +1271,7 @@ jobs:
             "L2 a Credential stored under the derived id before the commit stops the create" \
             "L2 a writer that started before the call and commits first stops the create" \
             "L2 a Credential stored and deleted again before the commit stops the create" \
+            "L2 a deletion older than the create does not stop it, and both rows are stored" \
             "L3 an Agent stored under the new id before the commit stops the create" \
             "L4 after its Credential row is deleted, the next call creates a new principal" \
             "L5 an unconfirmed create is refused, and the next call works as that principal" \
