@@ -82,6 +82,8 @@ async function closedLoopbackPort(): Promise<number> {
 async function runRotate(opts: {
   id: string;
   keysDir: string;
+  /** Leave `--keys-dir` out: `keysDir` is then where the default is expected. */
+  defaultKeysDir?: boolean;
   opsPort: number;
   httpPort: number;
 }): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -121,8 +123,7 @@ async function runRotate(opts: {
       "throwaway-admin-pass-not-a-secret",
       "--admin-user",
       "admin",
-      "--keys-dir",
-      opts.keysDir,
+      ...(opts.defaultKeysDir ? [] : ["--keys-dir", opts.keysDir]),
     ]);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -437,7 +438,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
       expect(result.stderr).toContain(code);
       expect(genSpy.mock.calls.length, "a refused kind generated a keypair").toBe(0);
       expect(orderingReads.length, "the preflight read did not run exactly once").toBe(1);
-      expect(orderingReads.every((r) => r.keyRead), "the stored-row classification ran before the current key was read").toBe(true);
+      expect(orderingReads.every((r) => r.keyRead), "the stored-row classification did not wait for the read of the current key").toBe(true);
       expect(orderingReads.every((r) => r.lock), "the stored-row classification ran before the rotation lock").toBe(true);
       expectNothingDurable(oldSeed, before);
     });
@@ -457,7 +458,7 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(result.stderr).toContain("recheck");
     expect(genSpy.mock.calls.length, "a refused read generated a keypair").toBe(0);
     expect(orderingReads.length, "the preflight read did not run exactly once").toBe(1);
-    expect(orderingReads.every((r) => r.keyRead), "the stored-row classification ran before the current key was read").toBe(true);
+    expect(orderingReads.every((r) => r.keyRead), "the stored-row classification did not wait for the read of the current key").toBe(true);
     expect(orderingReads.every((r) => r.lock), "the stored-row classification ran before the rotation lock").toBe(true);
     expectNothingDurable(oldSeed, before);
   });
@@ -952,10 +953,39 @@ describe("agent rotate-key (real command, POSIX)", () => {
     expect(stagedOf(keysDir)).toEqual([]);
     expect(result.stderr).toContain(privPath);
     expect(result.stderr).toContain("could not stage");
+    const saved = readdirSync(keysDir).filter((name) => name.includes(".bak."));
+    expect(saved).toHaveLength(1);
+    expect(result.stderr).toContain(`The old key backup is ${join(keysDir, saved[0])}.`);
     expect(backupsOf(keysDir, id)).toHaveLength(1);
     expect(readFileSync(backupsOf(keysDir, id)[0]).equals(oldSeed)).toBe(true);
     expect(writeRequests).toBe(0);
     expect(updateBodies).toHaveLength(0);
+  });
+
+  it("a staging failure without a current key names no backup", async () => {
+    rmSync(privPath, { force: true });
+    setAgentKeyFileTestHooks({ beforeFirstWrite: () => { throw new Error("staging fixture failure"); } });
+
+    const result = await runRotate({ id, keysDir, opsPort: opsServer.port, httpPort: httpServer.port });
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("staging fixture failure. No update was sent; the current key is unchanged.");
+    expect(result.stderr).not.toContain("backup");
+    expect(updateBodies).toHaveLength(0);
+  });
+
+  it("without --keys-dir it rotates the key in the default directory", async () => {
+    const home = process.env.HOME;
+    process.env.HOME = tmpDir;
+    try {
+      keysDir = join(tmpDir, ".flair", "keys");
+      const result = await runRotate({ id, keysDir, defaultKeysDir: true, opsPort: opsServer.port, httpPort: httpServer.port });
+
+      expect(result.code).toBe(0);
+      expect(publicKeyOfSeed(readFileSync(join(keysDir, `${id}.key`)))).toBe(storedPublicKey);
+    } finally {
+      if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+    }
   });
 
   for (const readId of [42, null, [], { toString: null }, "another-agent"]) {
@@ -1022,11 +1052,10 @@ describe("agent rotate-key (real command, POSIX)", () => {
       const move = `mv -- ${quoted(staged[0])} ${quoted(privPath)}`;
       const chmod = `chmod -- 600 ${quoted(privPath)}`;
       const remove = `rm -- ${quoted(staged[0])}`;
-      expect(result.stderr).toContain(`place: ${move}, then ${chmod}.`);
-      expect(result.stderr).toContain(`file: ${remove}.`);
-      const printedMove = result.stderr.split("place: ")[1].split(", then ")[0];
-      const printedChmod = result.stderr.split(", then ")[1].split(". If it does not")[0];
-      const printedRemove = result.stderr.split("delete the staged file: ")[1].split("\n")[0].replace(/\.$/, "");
+      expect(result.stderr).toContain(`place:\n  ${move}\n  ${chmod}\n`);
+      expect(result.stderr).toContain(`file:\n  ${remove}\n`);
+      const [printedMove, printedChmod] = result.stderr.split("into place:\n")[1].split("\n");
+      const printedRemove = result.stderr.split("delete the staged file:\n")[1].split("\n")[0];
       const entriesBefore = readdirSync(keysDir).filter(name => !name.includes(".tmp-")).sort();
       const command = recovery === "move" ? `${printedMove} && ${printedChmod}` : printedRemove;
       const shell = spawnSync("sh", ["-c", 'eval "$FLAIR_TEST_RECOVERY_COMMAND"'], {

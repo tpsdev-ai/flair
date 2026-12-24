@@ -330,7 +330,7 @@ export function creationRecheckText(id: string, target: AgentCreationTarget, obs
 export function printCreationUnconfirmed(what: string, id: string, target: AgentCreationTarget, observed: string): void {
   const url = new URL(target.httpUrl);
   console.error(
-    `Error: could not confirm that ${what} for principal '${id}' on ${url.origin} (${observed}). ` +
+    `Error: could not confirm that ${what} for principal '${id}' on ${url.origin} succeeded (${observed}). ` +
       creationRecheckText(id, target, observed),
   );
   process.exitCode = 1;

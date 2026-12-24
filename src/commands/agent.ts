@@ -22,7 +22,7 @@ import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { Command } from "commander";
 import nacl from "tweetnacl";
 import { existsSync, writeFileSync, unlinkSync, realpathSync, readdirSync } from "node:fs";
-import { join, basename } from "node:path";
+import { join, basename, isAbsolute, sep } from "node:path";
 import * as render from "../render.js";
 import {
   addAdminPassOptions,
@@ -409,42 +409,68 @@ function quotePosixPath(path: string): string {
   return "'" + path.replace(/'/g, "'\\''") + "'";
 }
 
-/** The sentences both rotation failure messages share: the state of the
- *  current key and its backup, the kept staged file and the two remedies. */
-function rotationFailureTail(currentPath: string, stagedPath: string, backupPath: string | undefined): string {
+/** Both kept-key messages: the state of the current key and its backup, and the staged file. */
+function rotationKeptFiles(currentPath: string, stagedPath: string, backupPath: string | undefined): string {
   const keyState = backupPath
     ? `The current private key ${currentPath} is unchanged. The old key backup is ${backupPath}.`
     : `No key existed at ${currentPath} before this rotation, so this run made no backup.`;
-  return (
-    `${keyState} The new private key is kept at ${stagedPath}. ` +
-    `If Flair holds the new public key, move it into place: mv -- ${quotePosixPath(stagedPath)} ${quotePosixPath(currentPath)}, then chmod -- 600 ${quotePosixPath(currentPath)}. ` +
-    `If it does not, delete the staged file: rm -- ${quotePosixPath(stagedPath)}.`
-  );
+  return `${keyState} The new private key is kept at ${stagedPath}.`;
 }
 
 /** A kept staged key when Flair may hold the new public key: an unconfirmed
- *  outcome (a lost answer included), a failed read-back or a failed rename. */
+ *  outcome (a lost answer included), a failed read-back or a failed rename.
+ *
+ *  What another stored key means depends on `confirmed`. After an unconfirmed
+ *  outcome it does not prove that this rotation was refused: its request can
+ *  still be on its way. It is bound to the row version it was prepared with, so
+ *  a completed later rotation ends it; only then may the staged file go. After
+ *  an update the server confirmed, another key is a later change's: the staged
+ *  file may go at once, and rotating again would replace the key that change
+ *  stored. `agent show` takes no credential or port options, so the text names the
+ *  environment it needs, and never the password.
+ *
+ *  Every command stands alone on its own line in both kept-key messages, so a
+ *  copied line holds the command and no punctuation of the sentence around it. */
 function rotationStagedKeyMessage(
   id: string,
+  server: { httpPort: number; opsPort: number; adminUser: string },
+  publicKey: string,
   stagedPath: string,
   currentPath: string,
   backupPath: string | undefined,
   detail: string,
+  confirmed: boolean,
 ): string {
+  const otherKey = confirmed
+    ? "a later change has replaced the new one, so delete the staged file:"
+    : `keep the staged file until a later rotation of '${id}' has completed, because this one can still take effect until then. If none has, rotate again. Then delete the staged file:`;
   return (
     `Error: ${detail} Flair may now hold the new public key for '${id}'. ` +
-    rotationFailureTail(currentPath, stagedPath, backupPath)
+    `${rotationKeptFiles(currentPath, stagedPath, backupPath)} ` +
+    `Set FLAIR_ADMIN_USER to '${server.adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN. ` +
+    `Then, while no other rotation of '${id}' runs, read the stored public key from the server this rotation used:\n` +
+    `  FLAIR_URL=http://127.0.0.1:${server.httpPort}/ FLAIR_OPS_TARGET=http://127.0.0.1:${server.opsPort}/ flair agent show -- ${id}\n` +
+    `If it is ${publicKey}, move the new private key into place:\n` +
+    `  mv -- ${quotePosixPath(stagedPath)} ${quotePosixPath(currentPath)}\n` +
+    `  chmod -- 600 ${quotePosixPath(currentPath)}\n` +
+    `If it is another key, ${otherKey}\n` +
+    `  rm -- ${quotePosixPath(stagedPath)}`
   );
 }
 
-/** A kept staged key after a refusal, or after a request stopped before it was sent. */
+/** A kept staged key after a refusal, or after a request stopped before it was
+ *  sent: Flair does not hold the new public key. */
 function rotationKeptKeyMessage(
   stagedPath: string,
   currentPath: string,
   backupPath: string | undefined,
   detail: string,
 ): string {
-  return `Error: ${detail}. ` + rotationFailureTail(currentPath, stagedPath, backupPath);
+  return (
+    `Error: ${detail}. ${rotationKeptFiles(currentPath, stagedPath, backupPath)} ` +
+    `Flair did not take the new public key, so delete the staged file:\n` +
+    `  rm -- ${quotePosixPath(stagedPath)}`
+  );
 }
 
 /** A failure after the rename: the private key on disk is the new one. */
@@ -817,7 +843,11 @@ export function register(program: Command): void {
       }
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
       const adminUser = resolveAdminUser(opts.adminUser);
-      const keysDir: string = opts.keysDir ?? defaultKeysDir();
+      const writtenKeysDir: string = opts.keysDir ?? defaultKeysDir();
+      // Absolute, so that a printed command works from any directory. A `..` stays as
+      // written: resolving it here would change which directories are created and checked.
+      // An empty value (an unset shell variable) stays empty, so it fails before a request.
+      const keysDir = writtenKeysDir === "" || isAbsolute(writtenKeysDir) ? writtenKeysDir : `${process.cwd()}${sep}${writtenKeysDir}`;
 
       if (!adminPass) {
         console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for key rotation");
@@ -873,6 +903,8 @@ export function register(program: Command): void {
       const rotationLock = lockResult.lock;
       let backupPrivPath: string | undefined;
       let stagedPrivPath: string | undefined;
+      let newPubKeyB64url = "";
+      const server = { ...pair, adminUser };
       let replaced = false;
       try {
         // Read before writing: POSIX uses a no-follow descriptor; Windows reads by path.
@@ -904,11 +936,13 @@ export function register(program: Command): void {
         const prepared = await prepareAgentRotation(creationTarget, id);
         if (prepared.kind === "not_sent") {
           printCreationNotSent("preparation", prepared.remedy);
+          console.error("No key was generated, backed up or updated.");
           process.exitCode = 1;
           return;
         }
         if (prepared.kind === "upgrade_required") {
           printServerUpgradeRequired(creationTarget.httpUrl, "preparation for key rotation", "rotate the key there");
+          console.error("No key was generated, backed up or updated.");
           process.exitCode = 1;
           return;
         }
@@ -933,6 +967,7 @@ export function register(program: Command): void {
             creationTarget,
             prepared.kind === "unconfirmed" ? prepared.observed : "unexpected version",
           );
+          console.error("No key was generated, backed up or updated.");
           process.exitCode = 1;
           return;
         }
@@ -942,7 +977,7 @@ export function register(program: Command): void {
         console.log(`Generating new keypair for agent '${id}'...`);
         const kp = nacl.sign.keyPair();
         const newSeed = kp.secretKey.slice(0, 32);
-        const newPubKeyB64url = b64url(kp.publicKey);
+        newPubKeyB64url = b64url(kp.publicKey);
 
         // Back up the current key to a NEW timestamped file. An existing backup
         // is never replaced or written into.
@@ -969,7 +1004,8 @@ export function register(program: Command): void {
           stagedPrivPath = stageAgentKeyFile(currentPrivPath, newSeed);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          console.error(`Error: could not stage the new private key next to ${currentPrivPath}: ${message}. No update was sent; the current key is unchanged.`);
+          const backup = backupPrivPath ? ` The old key backup is ${backupPrivPath}.` : "";
+          console.error(`Error: could not stage the new private key next to ${currentPrivPath}: ${message}. No update was sent; the current key is unchanged.${backup}`);
           process.exitCode = 1;
           return;
         }
@@ -995,7 +1031,7 @@ export function register(program: Command): void {
           return;
         }
         if (rotation.kind === "unconfirmed") {
-          console.error(rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, `the rotation command's outcome is not confirmed (${rotation.observed}).`));
+          console.error(rotationStagedKeyMessage(id, server, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, `the rotation command's outcome is not confirmed (${rotation.observed}).`, false));
           printCreationUnconfirmed("the key rotation", id, creationTarget, rotation.observed);
           process.exitCode = 1;
           return;
@@ -1005,14 +1041,14 @@ export function register(program: Command): void {
         const readback = await readAgentPublicKeyAfterUpdate(opsPort, id, adminUser, adminPass);
         if (readback.ok === false) {
           console.error(
-            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was sent, but reading the Agent row back failed: ${readback.reason}.`),
+            rotationStagedKeyMessage(id, server, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was sent, but reading the Agent row back failed: ${readback.reason}.`, true),
           );
           process.exitCode = 1;
           return;
         }
         if (readback.publicKey !== newPubKeyB64url) {
           console.error(
-            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, "the update was sent, but the Agent row's public key does not match the new key."),
+            rotationStagedKeyMessage(id, server, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, "the update was sent, but the Agent row's public key does not match the new key.", true),
           );
           process.exitCode = 1;
           return;
@@ -1026,7 +1062,7 @@ export function register(program: Command): void {
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           console.error(
-            rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was verified, but replacing ${currentPrivPath} failed (${message}).`),
+            rotationStagedKeyMessage(id, server, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, `the update was verified, but replacing ${currentPrivPath} failed (${message}).`, true),
           );
           process.exitCode = 1;
           return;
@@ -1074,7 +1110,7 @@ export function register(program: Command): void {
         if (replaced) {
           console.error(rotationReplacedKeyMessage(currentPrivPath, detail, backupPrivPath));
         } else if (stagedPrivPath) {
-          console.error(rotationStagedKeyMessage(id, stagedPrivPath, currentPrivPath, backupPrivPath, detail));
+          console.error(rotationStagedKeyMessage(id, server, newPubKeyB64url, stagedPrivPath, currentPrivPath, backupPrivPath, detail, false));
         } else {
           console.error(`Error: ${detail} No update was sent and the current key was not replaced.`);
         }
