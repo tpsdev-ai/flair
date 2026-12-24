@@ -12,17 +12,18 @@
  *      for any id; a call from outside waits for the section queued before it,
  *      which is what a collection PUT's elements, run together on one context,
  *      need.
- *   2. `withAgentWriteLock` on the URL-bound id: the fence, administrator
+ *   2. `withAgentWriteLock` on the id the write lands on: the fence, administrator
  *      priority, and the store's per-key lock, as the lanes have them.
  *   3. `withOwnedTransaction`, journalled. The row and its VERSION are read in
  *      that transaction, uncached: `super.get()` returns the record loaded
  *      before the handler ran, so every decision would be taken on a stale row.
  *      A read that fails refuses the write, 500 `stored_row_lookup_failed`.
- *   4. The verb's decision on that row, then its own `super.<verb>` write.
+ *   4. The verb's decision on that row, then its own write (`super.<verb>`, or
+ *      `table.update` for the home stamp and the write-back).
  *   5. Exactly one staged Agent operation, on this id, its `commit` guarded: the
  *      staged write applies only to the row read in step 3 (presence, version
  *      and value), and only when it is newer than the entry stored there.
- *      Harper runs the operation once inside `super.<verb>` and again after a
+ *      Harper runs the operation once inside that write's call and again after a
  *      conflict, each time on the row it finds then; the guard checks every run.
  *   6. `commitMayHaveBegun` last: before it, a failure wrote nothing; after it,
  *      the outcome may be unknown, so the id is fenced.
@@ -67,7 +68,7 @@ export interface AgentVerbWriteOptions {
   readonly store: any;
   /** The Agent table class; its `get` opens the owned transaction's read handle. */
   readonly table: any;
-  /** The URL-bound id of the resource; the caller refuses a write without one. */
+  /** The id the write lands on: the URL's, or the body's for an in-process PUT, stamp or write-back without one. */
   readonly id: string | number;
   /** Priority for the key: an admitted administrator or a trusted internal call. */
   readonly admin: boolean;
@@ -189,7 +190,7 @@ function guardCommit(staged: { operation: any; version?: number }, basis: AgentV
 
 /**
  * Run one ordinary Agent verb under the id's key. `decide` receives the fresh
- * row and returns either the verb's own answer after its `super.<verb>` write,
+ * row and returns either the verb's own answer after its write,
  * or a Response to refuse with (nothing staged). Lock refusals, the guard's 409
  * and the two write-outcome errors are returned as a refusal Response; any
  * other error, Harper's own included, rejects.

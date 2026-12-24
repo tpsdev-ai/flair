@@ -267,9 +267,9 @@ describe("guarded home refusal messages", () => {
 });
 
 // flair#2084: in the guarded home stamp and principal write-back, a kind
-// refusal found on the initial transaction read or the input check comes
-// before staging: table.update is never entered. A confirmation-read refusal
-// comes after staging, by design.
+// refusal found on the row read under the key or the input check comes before
+// staging: table.update is never entered. A row that changes after staging is
+// refused 409 by the helper's guard.
 describe("guarded Agent PATCH paths refuse a kind before staging", () => {
   async function attempt(stored: Record<string, unknown>, body: Record<string, unknown>) {
     agentStore.set(String(stored.id), stored);

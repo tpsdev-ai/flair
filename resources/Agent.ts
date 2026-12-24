@@ -408,10 +408,11 @@ export class Agent extends (databases as any).flair.Agent {
     const outcome = await writeAgentVerb<unknown>(
       adminVerbOptions(context, target, admitPrincipalWrite(auth) === "admin"),
       async (fresh) => {
-        // The caller's own administrator status is decided again under the key,
-        // on the fresh row, and only to narrow: a role removed, or the caller
-        // deactivated, while the request waited is refused like a caller that
-        // was never an administrator.
+        // For a caller admitted from its OWN row that PUTs that row, its
+        // administrator status is decided again on the fresh row, and only to
+        // narrow (`ownAuthorityOn`): a role removed, or the caller deactivated,
+        // while the request waited is refused like a caller that was never an
+        // administrator. Any other authority is the one decided before the key.
         if (!admitsAgentAdmin(ownAuthorityOn(auth, target, fresh.row))) {
           return { kind: "refused" as const, response: putAdminOnly() };
         }
@@ -459,10 +460,10 @@ export class Agent extends (databases as any).flair.Agent {
       },
     );
     if (outcome.kind === "refusal") {
-      // The 404 is returned, as it always was. Every other refusal is thrown: a
+      // The 404 is returned, as before the key. Every other refusal is thrown: a
       // returned Response is a fulfilled result, which an otherwise admitted
       // retained MQTT 5 QoS 1 publish over WebSocket acknowledges as a success
-      // and a collection PUT counts as a stored element.
+      // and a collection PUT counts as a stored element. Both hold for the 404.
       if (outcome.response.status === 404) return outcome.response;
       throw outcome.response;
     }
@@ -646,9 +647,9 @@ export class Agent extends (databases as any).flair.Agent {
    * transaction it owns, and the staged write applies only to that row.
    *
    * The rules, evaluated in that section:
-   *   - the caller must still be an administrator on the fresh row, or a trusted
-   *     internal call; a role removed, or the caller deactivated, while its
-   *     request waited is refused 403 like one that was never an administrator;
+   *   - a caller admitted from its OWN row that stamps that row must still be an
+   *     active administrator on the fresh row (403); any other authority is the
+   *     one decided before the key;
    *   - this instance's own id — never the request body's — is the value stamped.
    *     It is read from the CURRENT `Instance` table (`currentInstanceId`, a
    *     fresh read every call — never the process-cached `localInstanceId`,
@@ -697,7 +698,6 @@ export class Agent extends (databases as any).flair.Agent {
 
     const table = (databases as any).flair?.Agent;
     const eligible = (row: Record<string, any>): boolean => isHomeLessAgentRow(row) && !isSyncOriginatedAgentRow(row);
-    const updatedAt = new Date().toISOString();
     // The context object is taken ONCE: the helper opens its transaction on it,
     // and `table.update` joins that transaction through the same object.
     const context = (this as any).getContext?.();
@@ -721,7 +721,9 @@ export class Agent extends (databases as any).flair.Agent {
           ?? guardDenial(() => requireAgentKindInput(content));
         if (kindDenial) return { kind: "refused" as const, response: kindDenial };
         if (!eligible(stored)) return { kind: "refused" as const, response: ineligible() };
-        await table.update(id, { originatorInstanceId: home, updatedAt }, context);
+        // The time is taken here, not before the wait for the key: a change that
+        // committed while this stamp waited must not get an older `updatedAt`.
+        await table.update(id, { originatorInstanceId: home, updatedAt: new Date().toISOString() }, context);
         // Test-only: inert unless the fault-injection env opt-in is set and armed.
         // The name is a DIRECT string literal at the call site (flair#2382's
         // checker scans resources/ and src/ and resolves only literals); it must
@@ -739,9 +741,9 @@ export class Agent extends (databases as any).flair.Agent {
   }
 
   /**
-   * The guarded write-back (flair#2473), the ONE write `flair principal add`
-   * sends when its create-only `insert` was SKIPPED because the row already
-   * exists. It decides and writes under the agent write lock
+   * The guarded write-back (flair#2473), the ONE write `flair principal add` of
+   * 0.64.0 and earlier sends when its create-only `insert` was SKIPPED because
+   * the row already exists. It decides and writes under the agent write lock
    * (resources/agent-verb-write.ts), on the row the helper reads there, and it
    * refuses by name in these cases:
    *

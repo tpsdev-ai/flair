@@ -633,11 +633,10 @@ export async function runAgentHomeStamp(args: {
     // Instance table names. A 404 is reported as vanished. An attempt the key
     // turned away (503 agent_busy) or that found the row changed under it
     // (409 stored_row_changed) is sent again at once, at most three more times.
-    const stampPath = `${stampUrl}${encodeURIComponent(id)}`;
     let res!: Response;
     let text = "";
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      res = await fetchImpl(stampPath, {
+      res = await fetchImpl(`${stampUrl}${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Authorization: args.authHeader },
         body: JSON.stringify({ id, originatorInstanceId: args.localInstanceId, [AGENT_HOME_STAMP_FIELD]: true }),

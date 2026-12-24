@@ -1,6 +1,7 @@
-// agent-verb-lock-3489.test.ts — flair#3489 slice 3 part 1, against a REAL
-// Harper: the ordinary Agent PATCH decides and writes in its own transaction
-// under the per-id write lock, on a row it reads there.
+// agent-verb-lock-3489.test.ts — flair#3489 slice 3, against a REAL Harper:
+// the ordinary Agent PATCH, the PUT, the home stamp and the principal
+// write-back decide and write in their own transaction under the per-id write
+// lock, on a row they read there.
 //
 // Each of these checks has a case that fails when it is removed: the lock (both
 // orders), the commit guard (the outside writers), the fresh read, the second
@@ -95,6 +96,12 @@ export class AgentVerbHold3489 extends Resource {
       } catch (error) {
         return { refused: error.statusCode, error: error.message };
       }
+    }
+    if (data.op === "internal-put") {
+      // Whether the refusal was thrown: a returned one is a fulfilled result.
+      let thrown = false;
+      const result = await server.resources.get("Agent").Resource.put(String(data.id), data.data, internalContext()).catch((error) => { thrown = true; return error; });
+      return result instanceof Response ? { refused: result.status, thrown, ...(await result.json()) } : { refused: null, thrown };
     }
     if (data.op === "version") {
       const entry = table.primaryStore.getEntry(String(data.id), { uncachedRead: true });
@@ -941,15 +948,73 @@ describe("slice 3 part 2 — one id: each of the three verbs and an administrato
       writeFileSync(marker(`go.${ARRIVED}`), "");
       expect(await notAdmitted(ADMITTED, 400), `the ${verb.name} was admitted during the command's hold`).toBe(true);
       writeFileSync(marker(`go.${COMMAND_AFTER_READ}`), "");
-      expect((await cmdPending).status).toBe(200);
+      const cmd = await cmdPending;
+      expect(cmd.status, cmd.text.slice(0, 200)).toBe(200);
       const res = await pending;
       expect(res.status, res.text.slice(0, 300)).toBe(verb.status);
       const after = await rowIn(target.id);
       // A PUT's body sets the row's status; the two merging verbs keep the command's.
       expect(after?.status, "the status after both writes").toBe(verb.name === "PUT" ? "active" : "deactivated");
       expect(after?.[verb.field], `the ${verb.name}'s own field`).toBe(verb.value);
+      expect(Date.parse(after?.updatedAt), `the ${verb.name} moved updatedAt back`).toBeGreaterThanOrEqual(Date.parse(JSON.parse(cmd.text).stored.updatedAt));
+    }, 60_000);
+
+    test(`${verb.name}: an administrator's request takes the key while an administrator's command waits for it`, async () => {
+      const admin = await adminAgent("verb2-priority");
+      const target = mkAgent("verb2-priority-target");
+      await seed(target, { displayName: "stored" });
+      clearPoint(ARRIVED);
+      armPoint(ARRIVED);
+      const waiting = command(target.id);
+      expect(await waitFor(marker(`paused.${ARRIVED}`), 20_000), "the command never reached the key").not.toBeNull();
+      try {
+        const res = await sendVerb(verb.name, target.id, admin);
+        expect(res.status, res.text.slice(0, 300)).toBe(verb.status);
+        expect((await rowIn(target.id))?.[verb.field]).toBe(verb.value);
+      } finally {
+        writeFileSync(marker(`go.${ARRIVED}`), "");
+        expect((await waiting).status).toBe(200);
+      }
     }, 60_000);
   }
+
+  test("a deletion that commits while a PUT waits: its 404 is returned, not thrown, and the row stays absent", async () => {
+    const target = mkAgent("verb2-put-gone");
+    await seed(target);
+    clearPoint(ARRIVED);
+    armPoint(ARRIVED);
+    const pending = run({ op: "internal-put", id: target.id, data: { id: target.id, name: target.id } });
+    expect(await waitFor(marker(`paused.${ARRIVED}`), 20_000), "the PUT never reached the key").not.toBeNull();
+    await adminOp({ operation: "delete", database: "flair", table: "Agent", ids: [target.id] });
+    writeFileSync(marker(`go.${ARRIVED}`), "");
+    expect(await pending).toMatchObject({ refused: 404, thrown: false, error: "agent_put_requires_existing" });
+    expect(await rowIn(target.id)).toBeNull();
+  }, 60_000);
+
+  test("a home, a foreign home or a deletion that commits while the home stamp or the write-back waits is what it decides on", async () => {
+    const admin = await adminAgent("verb2-fresh-admin");
+    for (const [verb, change, status, answer] of [
+      ["home stamp", { originatorInstanceId: "inst-other" }, 200, { stamped: false }],
+      ["home stamp", null, 404, { error: "agent_home_stamp_no_row" }],
+      ["write-back", { originatorInstanceId: "inst-other" }, 409, { error: "originator_instance_immutable" }],
+      ["write-back", null, 404, { error: "agent_principal_write_back_no_row" }],
+    ] as const) {
+      const target = mkAgent("verb2-fresh");
+      await seed(target, { displayName: "stored" });
+      clearPoint(ARRIVED);
+      armPoint(ARRIVED);
+      const pending = sendVerb(verb, target.id, admin);
+      expect(await waitFor(marker(`paused.${ARRIVED}`), 20_000), `the ${verb} never reached the key`).not.toBeNull();
+      if (change) await adminOp({ operation: "update", database: "flair", table: "Agent", records: [{ id: target.id, ...change }] });
+      else await adminOp({ operation: "delete", database: "flair", table: "Agent", ids: [target.id] });
+      const before = await rowIn(target.id);
+      writeFileSync(marker(`go.${ARRIVED}`), "");
+      const res = await pending;
+      expect(res.status, res.text.slice(0, 300)).toBe(status);
+      expect(JSON.parse(res.text)).toMatchObject(answer);
+      expect(await rowIn(target.id), "what the other writer left stands").toEqual(before);
+    }
+  }, 60_000);
 });
 
 describe("slice 3 part 2 — the staged commit: writers that do not take the key", () => {
@@ -1014,10 +1079,14 @@ describe("slice 3 part 2 — the caller's own authority under the key", () => {
   beforeAll(async () => { await seedInstance(); }, 60_000);
   afterAll(async () => { await dropInstance(); }, 60_000);
 
-  for (const verb of ["PUT", "write-back"] as const) {
-    for (const [change, record, error, status] of [
-      ["removed", { role: "agent", admin: false }, verb === "PUT" ? "agent_put_admin_only" : "agent_principal_write_back_forbidden", "agent"],
-      ["deactivated", { status: "deactivated" }, verb === "PUT" ? "agent_put_admin_only" : "agent_principal_write_back_forbidden", "admin"],
+  for (const [verb, error] of [
+    ["PUT", "agent_put_admin_only"],
+    ["home stamp", "agent_home_stamp_forbidden"],
+    ["write-back", "agent_principal_write_back_forbidden"],
+  ] as const) {
+    for (const [change, record, status] of [
+      ["removed", { role: "agent", admin: false }, "agent"],
+      ["deactivated", { status: "deactivated" }, "admin"],
     ] as const) {
       test(`${verb}: an administrator ${change} while its own write waits is refused 403 and the change stands`, async () => {
         const admin = await adminAgent("verb2-own");
@@ -1034,6 +1103,7 @@ describe("slice 3 part 2 — the caller's own authority under the key", () => {
         expect(after?.role, "the change stands").toBe(status);
         expect(after?.runtime, "nothing else was stored").toBe("stored-runtime");
         expect(after?.displayName, "nothing else was stored").toBe("stored");
+        expect(after?.originatorInstanceId ?? null, "nothing else was stored").toBeNull();
       }, 60_000);
     }
   }
@@ -1049,6 +1119,11 @@ describe("slice 3 part 2 — the fence, an expired hold, a list, and a nested ca
       const before = await rowIn(admin.id);
       await run({ op: "mark", id: admin.id });
       try {
+        if (verb.name === "PUT") {
+          // A trusted internal PUT has the priority, not the fence exemption.
+          expect(await run({ op: "internal-put", id: admin.id, data: { id: admin.id, name: admin.id } })).toEqual({ refused: 503, thrown: true, error: "write_outcome_unknown" });
+          expect(await rowIn(admin.id), "the refused internal PUT changed the row").toEqual(before);
+        }
         const res = await sendVerb(verb.name, admin.id, admin);
         if (verb.name === "PUT") {
           expect(res.status, res.text.slice(0, 300)).toBe(204);
@@ -1106,6 +1181,21 @@ describe("slice 3 part 2 — the fence, an expired hold, a list, and a nested ca
     expect(res.status, res.text.slice(0, 300)).toBe(400);
     expect((await rowIn(good.id))?.runtime, "the valid element was not stored").toBe("list-runtime");
     expect((await rowIn(bad.id))?.runtime, "the refused element was stored").toBe("stored-runtime");
+  }, 60_000);
+
+  test("PUT /Agent/ with an element without a record, or with an id outside the rule, answers 200 and stores only the other element", async () => {
+    const admin = await adminAgent("verb2-list-returned");
+    for (const id of [`verb2-list-absent-${randomUUID().slice(0, 8)}`, "outside the rule"]) {
+      const good = mkAgent("verb2-list-beside");
+      await seed(good);
+      const res = await putList([
+        { id: good.id, name: good.id, kind: "agent", runtime: "list-runtime" },
+        { id, name: id, kind: "agent", runtime: "list-runtime" },
+      ], admin);
+      expect(res.status, res.text.slice(0, 300)).toBe(200);
+      expect((await rowIn(good.id))?.runtime, "the valid element was not stored").toBe("list-runtime");
+      expect(await rowIn(id), "an element without a record created one").toBeNull();
+    }
   }, 60_000);
 
   test("PUT /Agent/ with one element changed at its staged commit answers 409 and stores the other", async () => {

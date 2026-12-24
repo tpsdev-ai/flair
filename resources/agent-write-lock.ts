@@ -5,8 +5,9 @@
  * registration already uses (resources/AgentKeyRegister.ts), so a converted
  * writer interlocks with registration from its first deploy. This slice adds
  * the helper, its admission markers and the writer census. Its callers are
- * `AgentAdminMutation.post` and the ordinary `PATCH /Agent/<id>`
- * (resources/agent-verb-write.ts); the remaining writers are deferred.
+ * `AgentAdminMutation.post` and, through resources/agent-verb-write.ts, the
+ * Agent resource's PATCH, PUT, home stamp and principal write-back; the
+ * remaining writers are deferred.
  *
  * Evaluation order: a call on an id its own async call chain already holds
  * throws first (re-entrancy, below). Otherwise each attempt checks the outcome

@@ -638,7 +638,7 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
     expect((await rowIn("Agent", id)).originatorInstanceId).toBe(LOCAL_ID);
   }, 60_000);
 
-  test("provenance committed after the staged stamp, before the commit, answers 409 (no home written)", async () => {
+  test("provenance committed after the staged stamp, before the commit, stands and no home is written", async () => {
     // The resource STAGES the write of the home and updatedAt; the helper's guard
     // refuses it 409 when the row it read is no longer the stored row. The
     // competing raw provenance update lands in exactly that gap.

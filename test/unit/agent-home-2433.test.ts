@@ -1106,11 +1106,15 @@ describe("runAgentHomeStamp — a refused stamp is sent again at once", () => {
   for (const [name, answer] of [
     ["409 agent_home_stamp_no_instance", () => jsonResponse({ error: "agent_home_stamp_no_instance" }, 409)],
     ["503 agent_lock_unavailable", () => jsonResponse({ error: "agent_lock_unavailable" }, 503)],
+    ["409 agent_busy", () => jsonResponse({ error: "agent_busy" }, 409)],
+    ["503 stored_row_changed", () => jsonResponse({ error: "stored_row_changed" }, 503)],
     ["a body that is not JSON", () => new Response("not json", { status: 503 })],
   ] as const) {
     test(`${name} is sent once`, async () => {
       const { fetchImpl, sent } = refusingFake([answer]);
-      await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("Failed to stamp the home on agent 'agent-a'");
+      const error = await runAgentHomeStamp({ ...base, fetchImpl }).then(() => null, (err: Error) => err);
+      expect(error?.message).toContain("Failed to stamp the home on agent 'agent-a'");
+      expect(error?.message, "only an unknown outcome names the confirming command").not.toContain("principal recheck");
       expect(sent()).toBe(1);
     });
   }
