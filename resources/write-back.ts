@@ -201,7 +201,7 @@ export class CommittedRowChanged extends Error {
   /** The answer when it leaves a commit Harper runs for the request, past any catch here. */
   readonly statusCode = 409;
   readonly code = "stored_row_changed";
-  /** Private: Harper answers and logs the error's own fields. */
+  /** Private, so that no copy, answer or log of the error carries it. */
   readonly #row: any;
   constructor(row?: any) {
     super("committed row changed after the write was staged");

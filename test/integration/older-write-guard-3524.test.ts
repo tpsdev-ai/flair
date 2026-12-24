@@ -606,10 +606,13 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
 
   test("POST that cites a memory: a change after its own commit is seen, the answer is 409, and the memory stays stored", async () => {
     const beside = await seedMemory();
+    const before = await storedMemory(beside.id);
     const id = `mem-${randomUUID()}`;
     const run = () => call(owner, "POST", "/Memory", { id, agentId: owner.id, content: "mine", durability: "standard", usedMemoryIds: [beside.id] });
     expect(await withLaterWrite("memory-post-verify", run, () => update("Memory", { id, content: "theirs" }), 0)).toMatchObject(changed);
     expect(await storedMemory(id)).toMatchObject({ agentId: owner.id, content: "theirs" });
+    expect(await storedMemory(beside.id)).toEqual(before);
+    expect(await rows("MemoryUsage", "memoryId", beside.id)).toEqual([]);
   }, 60_000);
 
   test("a PUT composed into its caller's transaction is not run again: a row that changed before the PUT stages its write is refused once", async () => {

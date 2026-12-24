@@ -419,7 +419,7 @@ async function repeatChangedWrite<T>(
     const now = await (databases as any).flair.Memory.get(String(refused.changed.id), {}).catch(() => null);
     if (!sameMemory(now, refused.changed)) return outcome;
     // The request's own text would replace a changed one: no other run.
-    if (sendsText && String(refused.changed.id) === String(refused.own?.id) && now.content !== refused.own.content) return outcome;
+    if (sendsText && refused.own && String(refused.changed.id) === String(refused.own.id) && now.content !== refused.own.content) return outcome;
     console.warn("[Memory] %s %s: a stored row changed before the commit; run %d", verb, id, attempt);
     outcome = await run(replayWriteBody(pristine), { own: refused.own, sendsText });
   }
