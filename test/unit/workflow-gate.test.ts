@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { load as loadYaml } from "js-yaml";
 import { ROOT } from "../../scripts/ci/lane-shards.mjs";
+import { evaluateValue, toText } from "../helpers/gha-expression.ts";
 import { checkCoverageGate, type Gate, type WorkflowDoc } from "../helpers/workflow-gate";
 
 const FIXTURES = join(ROOT, "test", "fixtures", "workflow-gate");
@@ -145,13 +146,13 @@ function resultCombinations(jobs: string[]): Record<string, string>[] {
   return jobs.reduce<Record<string, string>[]>((combos, job) => combos.flatMap((combo) => DEPENDENCY_RESULTS.map((result) => ({ ...combo, [job]: result }))), [{}]);
 }
 
-/** The adapter script as real `bash -e` would run it. */
-function execute(script: string) {
-  return spawnSync("bash", ["-e", shellScript(script)]);
+/** The adapter script as real `bash -e` would run it, with `env` for its decision inputs. */
+function execute(script: string, env: Record<string, string>) {
+  return spawnSync("bash", ["-e", shellScript(script)], { encoding: "utf8", env: { ...process.env, ...env } });
 }
 
 describe("workflow coverage-gate checker — the adapter script on real bash", () => {
-  test.skipIf(!HAS_BASH)(`exits 0 only when all dependencies succeed${BASH_SKIP}`, () => {
+  test.skipIf(!HAS_BASH)(`exits 0 only when every dependency succeeded${BASH_SKIP}`, () => {
     const script = adapterScript(ADAPTER_WORKFLOW);
     const jobs = dependencyJobs(script);
     expect(jobs.sort()).toEqual(["custody-denial-root", "test-darwin-gated", "test-unit"]);
@@ -159,7 +160,12 @@ describe("workflow coverage-gate checker — the adapter script on real bash", (
       .map((results) => {
         const label = jobs.map((job) => `${job}=${results[job]}`).join(", ");
         const allSuccess = jobs.every((job) => results[job] === "success");
-        const status = execute(substitute(script, results)).status;
+        const status = execute(substitute(script, results), {
+          DARWIN_RESULT: results["test-darwin-gated"],
+          FILTER_RESULT: "success",
+          FILTER_MAC_TESTS: "main",
+          EVENT_NAME: "push",
+        }).status;
         return { label, allSuccess, status };
       })
       .filter(({ allSuccess, status }) => (allSuccess ? status !== 0 : status === 0));
@@ -171,9 +177,98 @@ describe("workflow coverage-gate checker — the adapter script on real bash", (
     const jobs = dependencyJobs(script);
     expect(jobs.sort()).toEqual(["custody-denial-root", "test-darwin-gated", "test-unit"]);
     const failedUnit = { "test-unit": "failure", "test-darwin-gated": "success", "custody-denial-root": "success" };
-    expect(execute(substitute(script, failedUnit)).status).toBe(0);
+    expect(
+      execute(substitute(script, failedUnit), {
+        DARWIN_RESULT: "success",
+        FILTER_RESULT: "success",
+        FILTER_MAC_TESTS: "main",
+        EVENT_NAME: "pull_request",
+      }).status,
+    ).toBe(0);
     expect(() => checkCoverageGate(fixture("refused-adapter-joined-exit.yml"), GATE)).toThrow(
       `the required "Unit Tests" job "${ADAPTER_JOB_ID}" must run the canonical adapter script`,
     );
   });
+});
+
+// The two allowed skips of test-darwin-gated (flair#3559): in the merge queue,
+// and on a pull request whose filter job succeeded and answered main. Every
+// other result but success fails, and so does a skipped Mac job on any other
+// event or beside any other filter answer on a pull request.
+const EVENTS = ["pull_request", "merge_group", "push", "workflow_dispatch"];
+const DARWIN_RESULTS = ["success", "skipped", "failure", "cancelled", ""];
+const FILTER_RESULTS = ["success", "skipped", "failure", "cancelled", ""];
+const MAC_TESTS = ["main", "here", "main ", "MAIN", undefined];
+
+const ADAPTER_ENV = (loadYaml(readFileSync(ADAPTER_WORKFLOW, "utf8")) as WorkflowDoc).jobs?.[ADAPTER_JOB_ID]?.steps?.[0]?.env;
+
+/** The adapter step's own `env:` in test.yml, evaluated for one event and one set of job results. */
+function adapterEnv(event: string, darwin: string, filterResult: string, macTests: string | undefined): Record<string, string> {
+  const ctx = {
+    github: { event_name: event },
+    needs: {
+      "test-darwin-gated": { result: darwin },
+      "launchd-lane-changes": { result: filterResult, outputs: macTests === undefined ? {} : { mac_tests: macTests } },
+    },
+  };
+  return Object.fromEntries(Object.entries(ADAPTER_ENV ?? {}).map(([name, value]) => [name, toText(evaluateValue(value, ctx))]));
+}
+
+describe("workflow coverage-gate checker — the two allowed skips", () => {
+  test.skipIf(!HAS_BASH).each([
+    ["merge_group", "skipped", "skipped", undefined, "pass"],
+    ["pull_request", "skipped", "success", "main", "pass"],
+    ["pull_request", "skipped", "success", "here", "fail"],
+    ["pull_request", "skipped", "skipped", undefined, "fail"],
+    ["pull_request", "skipped", "failure", undefined, "fail"],
+    ["push", "skipped", "skipped", undefined, "fail"],
+    ["workflow_dispatch", "skipped", "skipped", undefined, "fail"],
+    ...EVENTS.flatMap((event) => ["failure", "cancelled"].map((darwin) => [event, darwin, "success", "main", "fail"] as const)),
+  ] as const)(`%s with the Mac job %s, the filter %s and its answer %s: %s${BASH_SKIP}`, (event, darwin, filterResult, macTests, expected) => {
+    const script = adapterScript(ADAPTER_WORKFLOW);
+    const result = execute(
+      substitute(script, { "test-unit": "success", "test-darwin-gated": darwin, "custody-denial-root": "success" }),
+      adapterEnv(event, darwin, filterResult, macTests),
+    );
+    expect(result.status).toBe(expected === "pass" ? 0 : 1);
+  });
+
+  test.skipIf(!HAS_BASH)(`passes only for success or one of the two allowed skips${BASH_SKIP}`, () => {
+    const script = adapterScript(ADAPTER_WORKFLOW);
+    const wrong: string[] = [];
+    for (const event of EVENTS) {
+      for (const darwin of DARWIN_RESULTS) {
+        for (const filterResult of FILTER_RESULTS) {
+          for (const macTests of MAC_TESTS) {
+            const allowed =
+              darwin === "success" ||
+              (darwin === "skipped" && event === "merge_group") ||
+              (darwin === "skipped" && event === "pull_request" && filterResult === "success" && macTests === "main");
+            const result = execute(
+              substitute(script, { "test-unit": "success", "test-darwin-gated": darwin, "custody-denial-root": "success" }),
+              adapterEnv(event, darwin, filterResult, macTests),
+            );
+            if ((result.status === 0) !== allowed) {
+              wrong.push(`event=${event} darwin=${darwin} filter=${filterResult} mac_tests=${JSON.stringify(macTests)} status=${String(result.status)}`);
+            }
+          }
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  }, 30_000); // one bash per combination, 500 in all
+
+  for (const [event, filterResult, macTests, notice] of [
+    ["pull_request", "success", "main", "The Mac tests of this pull request run on main after the merge."],
+    ["merge_group", "skipped", undefined, "The Mac tests do not run in the merge queue. They run on main after the merge."],
+  ] as const) {
+    test.skipIf(!HAS_BASH)(`an allowed skip on ${event} runs the adapter to its end and prints its notice${BASH_SKIP}`, () => {
+      const script = adapterScript(ADAPTER_WORKFLOW);
+      const run = (custody: string) =>
+        execute(substitute(script, { "test-unit": "success", "test-darwin-gated": "skipped", "custody-denial-root": custody }), adapterEnv(event, "skipped", filterResult, macTests));
+      expect(run("success").status).toBe(0);
+      expect(run("success").stdout.split("\n").filter((line) => line.startsWith("::"))).toEqual([`::notice::${notice}`]);
+      expect(run("failure").status).toBe(1);
+    });
+  }
 });
