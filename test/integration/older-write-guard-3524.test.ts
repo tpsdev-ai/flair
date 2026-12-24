@@ -171,6 +171,17 @@ async function seedSkill(): Promise<string> {
   return id;
 }
 const storedMemory = async (id: string) => (await rows("Memory", "id", id))[0] ?? null;
+/** The ids the keyword index gives `who` for `q`. */
+async function keywordHits(who: TestAgent, q: string): Promise<string[]> {
+  const answer = await call(who, "POST", "/SemanticSearch", { agentId: who.id, q, limit: 20, includeLegs: true });
+  expect(answer.status, JSON.stringify(answer.body).slice(0, 300)).toBe(200);
+  return answer.body.legs?.bm25 ?? [];
+}
+/** Ask for up to 5 s until `who` finds exactly `ids` for `q`. */
+async function untilFound(who: TestAgent, q: string, ids: string[]): Promise<void> {
+  for (let i = 0; i < 50 && JSON.stringify(await keywordHits(who, q)) !== JSON.stringify(ids); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(await keywordHits(who, q), q).toEqual(ids);
+}
 
 beforeAll(async () => {
   pauseDir = mkdtempSync(join(tmpdir(), "flair-3524-pause-"));
@@ -184,7 +195,7 @@ beforeAll(async () => {
   harper = await startHarper({
     cwd: component.dir,
     harperBinDir: process.env.FLAIR_TEST_HARPER_BIN_DIR ?? component.sourceRoot,
-    serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
+    serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir, FLAIR_BM25_INDEX: "true", FLAIR_RETRIEVAL_MODE: "bm25-only" },
   });
   for (const url of [harper.httpURL, harper.opsURL]) {
     if (PROTECTED_PORTS.has(new URL(url).port)) throw new Error(`refusing to run against ${url}: not this test's instance`);
@@ -553,6 +564,7 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
     ["POST", (id: string) => call(owner, "POST", "/Memory", { id, agentId: owner.id, content: "mine", durability: "standard" })],
     ["POST to its URL", (id: string) => call(owner, "POST", `/Memory/${id}`, { agentId: owner.id, content: "mine", durability: "standard" })],
     ["POST from inside the process", (id: string) => call("admin", "POST", "/OlderWriteProbe3524", { create: { id, agentId: owner.id, content: "mine", durability: "standard" } })],
+    ["an administrator's PATCH", (id: string) => call(operator, "PATCH", `/Memory/${id}`, { agentId: owner.id, content: "mine", durability: "standard" })],
   ] as const) {
     test(`${name} that creates a memory: one that appeared under its id stays, and the answer is 409`, async () => {
       const id = `mem-${randomUUID()}`;
@@ -562,10 +574,24 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
       expect(await storedMemory(id)).toMatchObject({ agentId: other.id, visibility: "private", content: "theirs" });
       expect(repeats(id)).toEqual([]);
       const free = `mem-${randomUUID()}`;
-      expect([200, 201]).toContain((await run(free)).status);
+      const created = await run(free);
+      expect([200, 201, 204], JSON.stringify(created.body)).toContain(created.status);
       expect((await storedMemory(free))?.content).toBe("mine");
     }, 60_000);
   }
+
+  test("POST refused at the request's commit because its id was taken: the keyword search finds the stored memory and not the refused text", async () => {
+    const id = `mem-${randomUUID()}`;
+    const [mine, theirs] = [`mine${randomUUID().slice(0, 8)}`, `theirs${randomUUID().slice(0, 8)}`];
+    await untilFound(owner, mine, []);
+    const answer = await withLaterWrite(AT_COMMIT, () => call(owner, "POST", "/Memory", { id, agentId: owner.id, content: `${mine} text`, durability: "standard" }), async () => {
+      await insert("Memory", memory(id, { agentId: other.id, content: `${theirs} text` }));
+      await untilFound(other, theirs, [id]); // the index has the other write before the POST goes on
+    }, 0);
+    expect(answer).toMatchObject(changedAtRequestCommit);
+    await untilFound(other, theirs, [id]);
+    expect(await keywordHits(owner, mine)).toEqual([]);
+  }, 60_000);
 
   test("POST that creates a memory: one that appeared before its last read stays, and nothing of the POST is stored", async () => {
     const id = `mem-${randomUUID()}`;
@@ -739,6 +765,36 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
       expect((await storedMemory(old.id))?.validTo ?? null).toBeNull();
     }, 60_000);
 
+    for (const [name, changes] of [
+      ["after the closed memory changed", ["old"]],
+      ["after the caller's memory changed", ["target"]],
+      ["after the caller's memory changed in two runs", ["target", "target"]],
+    ] as const) {
+      test(`PUT over a memory of the caller: a memory to close that is replaced between two runs, ${name}, is not closed, and the answer is 409`, async () => {
+        await grantWrite();
+        const [old, target] = [await seedMemory(), await seedMemory({ agentId: other.id })];
+        const replaced = { ...old, instanceToken: randomUUID() };
+        // The second run of two is refused before it reads the memory to close.
+        const points = [AT_COMMIT, "memory-put"].slice(0, changes.length);
+        const answer = await withLaterWrite(AT_COMMIT, put(putBody(target, { summary: "edited", supersedes: old.id })), async () => {
+          for (const [index, change] of changes.entries()) {
+            await update("Memory", { id: change === "old" ? old.id : target.id, contentHash: `changed ${index}` });
+            const next = points[index + 1] ?? "memory-put-pre";
+            arm(next);
+            release(points[index]);
+            await paused(next);
+          }
+          await update("Memory", replaced);
+          release("memory-put-pre");
+        }, 0);
+        expect(answer).toMatchObject(changed);
+        expect(await storedMemory(old.id)).toMatchObject({ instanceToken: replaced.instanceToken });
+        expect((await storedMemory(old.id))?.validTo ?? null).toBeNull();
+        expect((await storedMemory(target.id))?.summary).toBe("stored");
+        expect(repeats(target.id)).toEqual(changes.map((_, index) => index + 2));
+      }, 60_000);
+    }
+
     test("PUT over a memory of the caller: a later write on it is kept, and the close and the PUT are stored once", async () => {
       await grantWrite();
       const [old, target] = [await seedMemory(), await seedMemory({ agentId: other.id })];
@@ -763,6 +819,22 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
         expect((await run()).status).toBe(201);
       }, 60_000);
     }
+
+    test("POST refused at the request's commit: the keyword search still finds the memory it would have closed, and not the refused text", async () => {
+      await grantWrite();
+      const [mine, theirs] = [`mine${randomUUID().slice(0, 8)}`, `theirs${randomUUID().slice(0, 8)}`];
+      const old = await seedMemory({ content: `${theirs} text` });
+      await untilFound(owner, theirs, [old.id]);
+      const body = { ...successor(old), content: `${mine} text` };
+      const answer = await withLaterWrite(AT_COMMIT, () => call(other, "POST", "/Memory", body), async () => {
+        const again = `again${randomUUID().slice(0, 8)}`;
+        await update("Memory", { id: old.id, content: `${theirs} text ${again}` });
+        await untilFound(owner, again, [old.id]); // the index has the other write before the POST goes on
+      }, 0);
+      expect(answer).toMatchObject(changedAtRequestCommit);
+      await untilFound(owner, theirs, [old.id]);
+      expect(await keywordHits(other, mine)).toEqual([]);
+    }, 60_000);
 
     test("POST over a private memory: neither the 409 nor the server's log holds that memory", async () => {
       await grantWrite();

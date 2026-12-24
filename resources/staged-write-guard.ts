@@ -26,9 +26,11 @@ export function stagedWrites(c: any): Pick<WriteJournal, "entries"> {
  * a row that is not `basis`, which aborts the transaction. A row with a version
  * above `start` is not refused here: the caller's read after the commit decides
  * on that one. A caller whose read does not compare every field passes
- * `Infinity`, and every changed row is refused here.
+ * `Infinity`, and every changed row is refused here. `refusedAtCommit` is called
+ * when the check at the commit refuses, for what the caller did before a commit
+ * it does not own.
  */
-export async function guardStagedWrite(journal: Pick<WriteJournal, "entries">, store: any, id: string, basis: any, start: number): Promise<void> {
+export async function guardStagedWrite(journal: Pick<WriteJournal, "entries">, store: any, id: string, basis: any, start: number, refusedAtCommit?: () => void): Promise<void> {
   const staged = journal.entries.filter((entry) => entry.operation.store === store && String(entry.operation.key) === id);
   // Every one is guarded: for a POST to a row's URL Harper stages a mark without
   // changes before the write, and drops it at the commit.
@@ -40,7 +42,10 @@ export async function guardStagedWrite(journal: Pick<WriteJournal, "entries">, s
     operation.commit = (...args: any[]) => {
       const found = args[1];
       const same = found?.version === committed?.version && sameFullStoredRow(found?.value, basis);
-      if (!same && !(found?.version > start)) throw new CommittedRowChanged(basis);
+      if (!same && !(found?.version > start)) {
+        refusedAtCommit?.();
+        throw new CommittedRowChanged(basis);
+      }
       return commit.apply(operation, args);
     };
   }

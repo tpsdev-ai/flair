@@ -42,6 +42,7 @@ mock.module("../../resources/embeddings-provider.ts", () => ({
 let lexicalUpserts: any[] = [];
 mock.module("../../resources/bm25-index-service.ts", () => ({
   noteMemoryDelete: () => {},
+  noteStoredMemories: async () => {},
   noteMemoryUpsert: (row: any) => {
     lexicalUpserts.push(row);
   },

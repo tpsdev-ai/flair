@@ -36,6 +36,7 @@ let discardCommit: boolean;
 
 mock.module("../../resources/bm25-index-service.ts", () => ({
   noteMemoryDelete: () => {},
+  noteStoredMemories: async () => {},
   noteMemoryUpsert: (row: any) => {
     lexicalUpserts.push({ row, readsBefore: getCalls.length });
   },
