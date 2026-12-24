@@ -3,9 +3,9 @@
 // gh-readonly-queue/main/* commit, and the queue waits for the required checks
 // to report there. These tests evaluate the committed workflows for that event
 // (test/helpers/gha-expression.ts). They fail when a trigger is removed; when
-// a required job or a job it needs is skipped (except First-publish preflight,
-// which is skipped on merge_group by design and tested as that exception) or
-// has an actions/checkout step that overrides ref or repository; when a Node matrix loses a leg; when an
+// a required job or a job it needs is skipped (except First-publish preflight
+// and the Darwin-gated job, which are skipped on merge_group by design and
+// tested as those exceptions) or has an actions/checkout step that overrides ref or repository; when a Node matrix loses a leg; when an
 // aggregate gate stops failing on a failed need; when two queue runs share a
 // concurrency group; or when a base binding loses its merge-group value.
 
@@ -24,7 +24,7 @@ const REPO_ROOT = join(import.meta.dir, "..", "..");
 const WORKFLOWS = join(REPO_ROOT, ".github", "workflows");
 
 type Step = { id?: string; name?: string; if?: unknown; run?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Job = { name?: string; needs?: string | string[]; if?: unknown; env?: Record<string, string>; permissions?: unknown; strategy?: { matrix?: Record<string, unknown> }; steps?: Step[] };
+type Job = { name?: string; needs?: string | string[]; if?: unknown; env?: Record<string, string>; outputs?: Record<string, string>; permissions?: unknown; strategy?: { matrix?: Record<string, unknown> }; steps?: Step[] };
 type Workflow = { name: string; on: Record<string, unknown>; env?: Record<string, string>; concurrency?: { group: string; "cancel-in-progress": unknown }; jobs: Record<string, Job> };
 
 const workflow = (file: string) => load(readFileSync(join(WORKFLOWS, file), "utf8")) as Workflow;
@@ -191,7 +191,11 @@ describe("required checks run on the merge-queue commit", () => {
       const ctx = eventContext("merge_group", { workflow: doc.name });
       // queue-verdict is skipped on every non-push event by design; its absent
       // output does not skip any of the required jobs checked here.
-      const skipped = needsClosure(doc, id).filter((job) => job !== "queue-verdict" && !evaluateIf(doc.jobs[job].if, ctx));
+      // launchd-lane-changes is the pull-request-only diff reader.
+      // test-darwin-gated runs on the pull request and on main, not in the queue
+      // (flair#3559); the Unit Tests gate accepts that skip.
+      const byDesign = ["queue-verdict", "launchd-lane-changes", "test-darwin-gated"];
+      const skipped = needsClosure(doc, id).filter((job) => !byDesign.includes(job) && !evaluateIf(doc.jobs[job].if, ctx));
       expect(skipped).toEqual([]);
     },
   );
@@ -245,7 +249,7 @@ describe("Node matrices and their aggregate gates on merge_group", () => {
   });
 
   test.each([
-    ["Unit Tests", ["custody-denial-root", "queue-verdict", "test-darwin-gated", "test-unit"]],
+    ["Unit Tests", ["custody-denial-root", "launchd-lane-changes", "queue-verdict", "test-darwin-gated", "test-unit"]],
     ["Integration Tests", ["agent-write-serialization", "queue-verdict", "test-integration", "test-mutations"]],
     ["Type Check", ["queue-verdict", "typecheck"]],
     ["Install-from-tarball smoke", ["pack-smoke", "queue-verdict"]],
@@ -257,16 +261,27 @@ describe("Node matrices and their aggregate gates on merge_group", () => {
     if (typeof script !== "string") throw new Error(`${gateName} has no run step`);
     const outcome = (failed: string | null, result = "failure") => {
       const ctx = eventContext("merge_group");
-      ctx.needs = Object.fromEntries(needsOf(gate).map((need) => [need, { result: need === failed ? result : "success" }]));
+      ctx.needs = Object.fromEntries(
+        needsOf(gate).map((need) => [need, { result: need === failed ? result : "success", outputs: { mac_tests: "" } }]),
+      );
       const runs = evaluateIf(gate.if, ctx);
-      const status = spawnSync("bash", ["-e", shellScript(String(evaluateValue(script, ctx)))], { encoding: "utf8" }).status;
+      const env = Object.fromEntries(
+        Object.entries(gate.steps?.[0]?.env ?? {}).map(([key, value]) => [key, String(evaluateValue(value, ctx))]),
+      );
+      const status = spawnSync("bash", ["-e", shellScript(String(evaluateValue(script, ctx)))], {
+        encoding: "utf8",
+        env: { ...process.env, ...env },
+      }).status;
       return { runs, status };
     };
     expect(outcome(null)).toEqual({ runs: true, status: 0 });
-    for (const need of needsOf(gate).filter((entry) => entry !== "queue-verdict")) {
+    // A failed launchd-lane-changes does not fail the adapter while the Mac job
+    // succeeded. On merge_group the Mac job is skipped by design.
+    for (const need of needsOf(gate).filter((entry) => entry !== "queue-verdict" && entry !== "launchd-lane-changes")) {
       for (const result of ["failure", "cancelled", "skipped", ""]) {
         const { runs, status } = outcome(need, result);
-        expect({ need, result, runs, status }).toEqual({ need, result, runs: true, status: 1 });
+        const expected = need === "test-darwin-gated" && result === "skipped" ? 0 : 1;
+        expect({ need, result, runs, status }).toEqual({ need, result, runs: true, status: expected });
       }
     }
   });
@@ -284,6 +299,101 @@ describe("concurrency on merge_group", () => {
     expect(evaluateValue(doc.concurrency?.group, other)).not.toBe(evaluateValue(doc.concurrency?.group, queue));
     expect(evaluateValue(doc.concurrency?.group, pr)).toBe(`${doc.name}-pr-3079`);
     expect(evaluateValue(doc.concurrency?.["cancel-in-progress"], pr)).toBe(true);
+  });
+});
+
+describe("where the Darwin-gated job runs (flair#3559)", () => {
+  const [DARWIN_ID, DARWIN] = jobNamed(workflow("test.yml"), "Darwin-gated unit tests");
+  const RESULTS = ["success", "skipped", "failure", "cancelled", ""];
+  const ANSWERS = ["main", "here", "", "main ", "MAIN"];
+  const PASSED = ["true", "false", ""];
+
+  /** The job's condition for one event and one set of helper results. */
+  function darwinRuns(
+    event: "merge_group" | "pull_request" | "push" | "workflow_dispatch",
+    answer: { filterResult: string; macTests: string; verdictResult?: string; passed?: string; headRef?: string },
+  ): boolean {
+    const ctx = eventContext(event, { headRef: answer.headRef });
+    ctx.needs = {
+      "queue-verdict": { result: answer.verdictResult ?? "skipped", outputs: { passed: answer.passed ?? "" } },
+      "launchd-lane-changes": { result: answer.filterResult, outputs: { mac_tests: answer.macTests } },
+    };
+    return evaluateIf(DARWIN.if, ctx);
+  }
+
+  /** The combinations of helper results for which the job's condition is not `expected`. */
+  function wrongFor(event: "merge_group" | "push" | "workflow_dispatch", expected: boolean): string[] {
+    const wrong: string[] = [];
+    for (const filterResult of RESULTS) for (const macTests of ANSWERS) for (const verdictResult of RESULTS) for (const passed of PASSED) {
+      if (darwinRuns(event, { filterResult, macTests, verdictResult, passed }) !== expected) {
+        wrong.push(`filter=${filterResult} mac_tests=${macTests} verdict=${verdictResult} passed=${passed}`);
+      }
+    }
+    return wrong;
+  }
+
+  test("a push to main always runs it, whatever the helper jobs answered", () => {
+    expect(wrongFor("push", true)).toEqual([]);
+  });
+
+  test("a push whose commit the queue passed skips the Unit Tests gate and still runs it", () => {
+    const [, gate] = jobNamed(workflow("test.yml"), "Unit Tests");
+    const ctx = eventContext("push");
+    ctx.needs = { "queue-verdict": { result: "success", outputs: { passed: "true" } }, "launchd-lane-changes": { result: "skipped", outputs: {} } };
+    expect({ gate: evaluateIf(gate.if, ctx), mac: evaluateIf(DARWIN.if, ctx) }).toEqual({ gate: false, mac: true });
+  });
+
+  test("a merge_group never runs it, whatever the helper jobs answered", () => {
+    expect(wrongFor("merge_group", false)).toEqual([]);
+  });
+
+  test("a workflow_dispatch always runs it", () => {
+    expect(wrongFor("workflow_dispatch", true)).toEqual([]);
+  });
+
+  test("a pull request skips it only when the helper answered main", () => {
+    expect(darwinRuns("pull_request", { filterResult: "success", macTests: "main" })).toBe(false);
+    for (const macTests of ["here", "", "main ", "queue"]) {
+      expect([macTests, darwinRuns("pull_request", { filterResult: "success", macTests })]).toEqual([macTests, true]);
+    }
+    // GitHub compares strings case-insensitively, so MAIN matches the lowercase
+    // literal; the script only ever writes `main`, and the Unit Tests gate still
+    // refuses the skip beside any other spelling.
+    expect(darwinRuns("pull_request", { filterResult: "success", macTests: "MAIN" })).toBe(false);
+  });
+
+  test("a pull request runs it when the helper failed, was cancelled or was skipped without an answer", () => {
+    for (const filterResult of ["failure", "cancelled", "skipped"]) {
+      expect([filterResult, darwinRuns("pull_request", { filterResult, macTests: "" })]).toEqual([filterResult, true]);
+    }
+  });
+
+  // The queue verdict is not among them: a job it needs could only delay or skip it.
+  test("needs the diff reader and nothing else", () => {
+    expect(needsOf(DARWIN)).toEqual(["launchd-lane-changes"]);
+  });
+
+  // A release needs this job's result: it runs on every push to main, and the
+  // tagger's list of checks that may fail does not name it.
+  test("is not in the tagger's advisory list, by its exact name", () => {
+    const list = JSON.parse(readFileSync(join(REPO_ROOT, ".github", "release-auto-tag-advisories.json"), "utf8")) as { allow: string[] };
+    expect(list.allow.length).toBeGreaterThan(0);
+    expect(list.allow).not.toContain(DARWIN.name);
+    expect(list.allow).not.toContain(DARWIN_ID);
+  });
+
+  test("the helper publishes mac_tests from the scope script's own step", () => {
+    const job = workflow("test.yml").jobs["launchd-lane-changes"];
+    expect(job.outputs).toEqual({
+      run: "${{ steps.filter.outputs.run }}",
+      mac_tests: "${{ steps.mac-tests.outputs.mac_tests }}",
+    });
+    const steps = job.steps ?? [];
+    const filter = steps.findIndex((entry) => entry.id === "filter");
+    const scope = steps.findIndex((entry) => entry.id === "mac-tests");
+    expect([filter, scope]).toEqual([1, 2]);
+    expect(steps[scope].run).toBe("node scripts/ci/mac-tests-scope.mjs");
+    expect(steps[scope].env).toEqual({ MAC_TESTS_BASE: "origin/${{ github.base_ref }}" });
   });
 });
 

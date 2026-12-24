@@ -55,7 +55,7 @@ const OPS_PORT = 19925;
 /** A non-local instance for the library form: its served origin and its operations URL. */
 const REMOTE_HTTP_URL = "https://remote.example/";
 const REMOTE_OPS_URL = "https://remote.example:19925/";
-/** A password given as `--admin-pass`, the only kind the credential guard sends to a non-local instance. */
+/** A password given as `--admin-pass`: the credential guard sends only that or `--admin-pass-file` to a non-local instance. */
 function operatorPass(): string {
   const opts = { adminPass: "s3cret" };
   applyAdminPassFile(opts);
@@ -575,11 +575,53 @@ describe("grantMcpClient — key files", () => {
       return writeSync(fd, bytes);
     } });
     const { fetchImpl, calls } = mockOpsFetch();
-    await expect(grantMcpClient(
+    const failure = await grantMcpClient(
       { name: "partial", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
       { fetchImpl },
-    )).rejects.toThrow("injected partial write; its key files were removed");
+    ).then(() => null, (error) => error as Error);
+    expect(failure?.message).toBe(
+      failAt === 1 ? "injected partial write" : `injected partial write; no key file is left at ${join(keysDir, "partial.key")}`,
+    );
     expect(readdirSync(keysDir)).toEqual([]);
+    expect(calls.some(call => call.op === "insertAgent")).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")("a keys directory moved away while the first key is written: the message says that the key was not unlinked, and claims no removal", async () => {
+    const privPath = join(keysDir, "moved.key");
+    const elsewhere = join(dir, "keys-moved-away");
+    setAgentKeyFileTestHooks({ afterPublish: () => {
+      renameSync(keysDir, elsewhere);
+      mkdirSync(keysDir, { mode: 0o700 });
+    } });
+    const { fetchImpl, calls } = mockOpsFetch();
+    const failure = await grantMcpClient(
+      { name: "moved", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
+      { fetchImpl },
+    ).then(() => null, (error) => error as Error);
+    expect(failure?.message).toEndWith(`cleanup did not unlink ${privPath}. Retry once the directory is stable`);
+    expect(existsSync(join(elsewhere, "moved.key"))).toBe(true);
+    expect(calls.some(call => call.op === "insertAgent")).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")("a keys directory moved away while the second key is written: the message says that the private key was not removed", async () => {
+    const privPath = join(keysDir, "moved-later.key");
+    const elsewhere = join(dir, "keys-moved-away");
+    setAgentKeyFileTestHooks({ afterPublish: (finalPath) => {
+      if (finalPath === privPath) return;
+      renameSync(keysDir, elsewhere);
+      mkdirSync(keysDir, { mode: 0o700 });
+    } });
+    const { fetchImpl, calls } = mockOpsFetch();
+    const failure = await grantMcpClient(
+      { name: "moved-later", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
+      { fetchImpl },
+    ).then(() => null, (error) => error as Error);
+    expect(failure?.message).toEndWith(
+      `cleanup did not unlink ${join(keysDir, "moved-later.pub")}. Retry once the directory is stable` +
+        `; the private key written to ${privPath} is no longer there, and this grant did not remove it: ` +
+        "if the keys directory was moved, look for the key there. No Agent was created with it",
+    );
+    expect(existsSync(join(elsewhere, "moved-later.key"))).toBe(true);
     expect(calls.some(call => call.op === "insertAgent")).toBe(false);
   });
 

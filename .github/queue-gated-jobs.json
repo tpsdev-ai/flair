@@ -3,7 +3,6 @@
   "redaction-fixtures": { "name": "Launchd diagnostics redaction: fixture check", "legs": 1 },
   "test-unit": { "name": "Unit Tests (node ", "legs": 9 },
   "custody-denial-root": { "name": "Custody denial (root)", "legs": 1 },
-  "test-darwin-gated": { "name": "Darwin-gated unit tests", "legs": 1 },
   "test-integration": { "name": "Integration Tests (shard ", "legs": 4 },
   "test-mutations": { "name": "Mutation Manifests", "legs": 1 },
   "agent-write-serialization": { "name": "Agent write serialization (Harper ", "legs": 2 },

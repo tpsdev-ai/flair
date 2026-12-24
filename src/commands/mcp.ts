@@ -671,6 +671,8 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   const trackKeyFile = (path: string, identity: KeyFileIdentity) => {
     createdKeyFiles.push({ path, dev: identity.dev, ino: identity.ino });
   };
+  /** Paths the clean-up unlinked. A path that was already gone is not one of them. */
+  const unlinkedKeyFiles = new Set<string>();
   // File identity decides eligibility at the check: a path is removed (by path)
   // only if, when checked, it still names the file this grant created.
   const cleanupCreatedKeyFiles = (): string[] => {
@@ -692,6 +694,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       }
       try {
         (deps.unlinkKeyFile ?? unlinkSync)(created.path);
+        unlinkedKeyFiles.add(created.path);
       } catch (cleanupError) {
         const code = (cleanupError as NodeJS.ErrnoException).code;
         if (code !== "ENOENT") leftBehind.push(`${created.path} (not removed: ${code ?? "unlink failed"})`);
@@ -713,12 +716,27 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       : `key file(s) were kept: ${leftBehind.join("; ")}`;
   };
 
+  /** The private key's path as tracked, once that file was written. */
+  let writtenPrivateKey: string | undefined;
   try {
     createAgentKeyFile(privPath, Buffer.from(seed), trackKeyFile);
+    writtenPrivateKey = createdKeyFiles.at(-1)?.path;
     createAgentKeyFile(pubPath, Buffer.from(kp.publicKey), trackKeyFile);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`${message}; ${removed()}`, { cause: error });
+    // The error says what failed; only some errors also say whether that file was
+    // removed. Added here: every key file that was kept, or what became of the
+    // private key written before the file that failed.
+    const leftBehind = cleanupCreatedKeyFiles();
+    const rest = leftBehind.length > 0
+      ? `; key file(s) were kept: ${leftBehind.join("; ")}`
+      : writtenPrivateKey === undefined
+        ? ""
+        : unlinkedKeyFiles.has(writtenPrivateKey)
+          ? `; no key file is left at ${privPath}`
+          : `; the private key written to ${privPath} is no longer there, and this grant did not remove it: ` +
+            "if the keys directory was moved, look for the key there. No Agent was created with it";
+    throw new Error(`${message}${rest}`, { cause: error });
   }
 
   const insert = await insertAgentViaAdminMutation(target, name, "mcpClient", pubKeyB64url);

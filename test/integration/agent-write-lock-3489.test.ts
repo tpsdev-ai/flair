@@ -1416,6 +1416,29 @@ describe("flair#3489 slice 2b-ii — rotateKey under the Agent lock", () => {
     expect(holder.status, "the holder outlived its hold limit").toBe(503);
   }, 90_000);
 
+  test("a held id refuses the IdP principal create with agent_busy and leaves the row unchanged", async () => {
+    const id = "agent-s2c-idp-busy";
+    await seedAgent(id, { kind: "agent", status: "active", publicKey: seededKey(1) });
+    const before = await storedAgent(id);
+    const point = STAGE_POINT["after-read"];
+    clearPoint(pauseDir, point);
+    armPoint(pauseDir, point);
+    // A held status command, not a create: a held create of this id would hold
+    // the creation gate too, so the refusal would not show the id lock.
+    const held = mutate({ op: "status", id, status: "deactivated" });
+    try {
+      if (!(await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000))) throw new Error("fixture: the holder never paused");
+      const refused = await mutate({ op: "insertIdpPrincipal", id, kind: "human", idpProvider: "github", idpSubject: "octocat" });
+      expect(refused.status, JSON.stringify(refused.body)).toBe(503);
+      expect(refused.body.error).toBe("agent_busy");
+      expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
+    } finally {
+      writeFileSync(markerPath(pauseDir, `go.${point}`), "");
+    }
+    const holder = await held;
+    expect(holder.status, "the holder outlived its hold limit").toBe(503);
+  }, 90_000);
+
   test("a status change then a rotation prepared before it: B is not admitted during the sampled window of A's pause after its basis read, then answers 409 and leaves A's status and the old key", async () => {
     const obs = await runRotationExclusion(main(), pauseDir, false);
     expect(obs.admittedDuringHold, "B was admitted during A's pause").toBe(false);

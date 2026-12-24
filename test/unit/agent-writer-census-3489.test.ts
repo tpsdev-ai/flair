@@ -35,7 +35,7 @@ interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: 
 
 const ADMIN_MUTATION_CLIENT_RE = /postAgentAdminMutation\(\{/g;
 /** The calls onto the creation helpers, which themselves send the typed commands. */
-const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|insertAgentViaAdminMutation|addPrincipalViaAdminMutation)\(/g;
+const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|insertAgentViaAdminMutation|addPrincipalViaAdminMutation|insertIdpPrincipalViaAdminMutation)\(/g;
 /** The rotation command's two typed calls: its preparation and the version-bound rotation. */
 const ROTATION_CLIENT_RE = /\b(?:prepareAgentRotation|rotateAgentKey)\(/g;
 /** The removal command's typed calls: its two preparations and the version-bound removal. */
@@ -51,6 +51,7 @@ const CREATION_CLIENT_FILES = new Set([
   "src/commands/init.ts",
   "src/commands/import.ts",
   "src/commands/mcp.ts",
+  "src/lib/mcp-enable.ts",
 ]);
 const RAW_RE = /\.flair\.Agent\.(put|post|patch|delete)\s*\(/g;
 const SUPER_POST_RE = /super\.post\(/g;
@@ -169,7 +170,7 @@ const TABLE: Row[] = [
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-delete", sites: 1, label: "the removal command's one staged delete", status: "converted-slice-2b-ii" },
   { file: "src/commands/init.ts", kind: "creation-client", sites: 4, label: "local and remote init's bootstrap prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/import.ts", kind: "creation-client", sites: 2, label: "import's prepare and insert", status: "converted-slice-2b-i" },
-  { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 5, label: "administrator-command sends: prepare, insertAgent, addPrincipal, rotateKey, remove", status: "converted-slice-2b-i" },
+  { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 6, label: "administrator-command sends: prepare, insertAgent, addPrincipal, insertIdpPrincipal, rotateKey, remove", status: "converted-slice-2b-i" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-create", sites: 1, label: "the insert commands' one staged create", status: "converted-slice-2b-i" },
   { file: "src/commands/principal.ts", kind: "ops-update", sites: 1, label: "disable's operations fallback (deliberate compatibility exception: no Agent write lock)", status: "converted-slice-2a" },
   { file: "src/commands/principal.ts", kind: "admin-mutation-client", sites: 3, label: "the three principal command call sites: status and promote write, recheck reads only", status: "converted-slice-2a" },
@@ -181,7 +182,8 @@ const TABLE: Row[] = [
   { file: "src/commands/mcp.ts", kind: "sql-write", sites: 0, label: "grant rollback DELETE (now the version-bound remove command)", status: "converted-slice-2c-i" },
   { file: "src/commands/mcp.ts", kind: "creation-client", sites: 2, label: "grant preparation and insert", status: "converted-slice-2c-i" },
   { file: "src/commands/mcp.ts", kind: "removal-client", sites: 3, label: "revoke's preparation and removal, and grant's rollback removal", status: "converted-slice-2c-i" },
-  { file: "src/lib/mcp-enable.ts", kind: "ops-insert", sites: 1, label: "MCP enable insert", status: "pending-slice-2" },
+  { file: "src/lib/mcp-enable.ts", kind: "ops-insert", sites: 0, label: "MCP enable insert (now the insertIdpPrincipal command)", status: "converted-slice-2c-ii" },
+  { file: "src/lib/mcp-enable.ts", kind: "creation-client", sites: 2, label: "identity mapping's prepare and insertIdpPrincipal", status: "converted-slice-2c-ii" },
 ];
 
 /** Not matched by any pattern above: listed so the inventory names them, not checked against the source. */
@@ -230,6 +232,12 @@ const CONVERTED_SLICE_2C_I = [
 /** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
 const PENDING_2A_CLI: string[] = [];
 
+/** The (file, kind) keys slice 2c-ii converts. */
+const CONVERTED_SLICE_2C_II = [
+  "src/lib/mcp-enable.ts\u0000ops-insert",
+  "src/lib/mcp-enable.ts\u0000creation-client",
+];
+
 /** The classification problems of a census table (empty when it matches). */
 function censusClassificationProblems(table: Row[]): string[] {
   const problems: string[] = [];
@@ -242,6 +250,9 @@ function censusClassificationProblems(table: Row[]): string[] {
   }
   if (JSON.stringify(keyed("converted-slice-2b-i")) !== JSON.stringify([...CONVERTED_SLICE_2B_I].sort())) {
     problems.push(`converted 2b-i set is ${JSON.stringify(keyed("converted-slice-2b-i"))}`);
+  }
+  if (JSON.stringify(keyed("converted-slice-2c-ii")) !== JSON.stringify([...CONVERTED_SLICE_2C_II].sort())) {
+    problems.push(`converted 2c-ii set is ${JSON.stringify(keyed("converted-slice-2c-ii"))}`);
   }
   if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
     problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
