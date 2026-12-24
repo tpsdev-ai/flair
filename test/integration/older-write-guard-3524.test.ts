@@ -10,7 +10,8 @@
  *     time gets a version above the competing one;
  *   - the competing write starts EARLIER (a test-only resource holds its
  *     transaction before the commit) and commits once the owned transaction
- *     has made its last check of the row.
+ *     has made its last check of the row. When a newer write is already stored,
+ *     Harper merges it into that row and the row's version stays.
  * Every case checks the answer and the stored rows.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -105,13 +106,15 @@ async function withLaterWrite(point: string, run: () => Promise<Answer>, compete
   return answer;
 }
 
-/** Start `older` first and hold it before its commit; hold `run` at `point`, commit `older`, then let `run` finish. */
-async function withEarlierWrite(point: string, run: () => Promise<Answer>, older: Record<string, unknown>): Promise<Answer> {
+/** Start `older` first and hold it before its commit; hold `run` at `point`, commit `older`, then let `run` finish.
+ *  `newer` commits while `older` is held and before `run` starts: Harper then merges `older` into the newer row, whose version stays. */
+async function withEarlierWrite(point: string, run: () => Promise<Answer>, older: Record<string, unknown>, newer?: () => Promise<unknown>): Promise<Answer> {
   arm("older-write");
   const competing = call("admin", "POST", "/OlderWriteProbe3524", older);
   let pending: Promise<Answer> | undefined;
   try {
     await paused("older-write");
+    await newer?.();
     arm(point);
     pending = run();
     await paused(point);
@@ -193,11 +196,11 @@ describe("a write that started later than the owned transaction (held 11 s)", ()
     expect(await rows("MemoryDeletionHistory", "memoryId", id)).toEqual([]);
   }, 60_000);
 
-  test("archive: a changed field keeps its newer value beside the archive fields", async () => {
+  test("archive: a changed row stays as it is, and the answer is 409", async () => {
     const { id } = await seedMemory();
     const answer = await withLaterWrite("memory-put", () => call(owner, "POST", "/MemoryArchive", { id, action: "basement" }), () => update("Memory", { id, summary: "newer" }));
-    expect(answer).toMatchObject({ status: 200, body: { id, written: true } });
-    expect(await storedMemory(id)).toMatchObject({ summary: "newer", archived: true, archivedBy: owner.id });
+    expect(answer).toMatchObject({ status: 409, body: { error: "stored_row_changed" } });
+    expect(await storedMemory(id)).toMatchObject({ summary: "newer", archived: false });
   }, 60_000);
 
   test("archive: a replaced row stays as it is, and the answer is 409", async () => {
@@ -283,6 +286,33 @@ describe("a write that started earlier and commits after the last check", () => 
       expect(await storedMemory(id)).toMatchObject({ summary: "older", archived });
     }, 60_000);
   }
+
+  describe("merged into a newer row, whose version stays", () => {
+    test("owner delete: a row that went to another owner stays, and the answer is 409", async () => {
+      const id = `row-${randomUUID()}`;
+      await insert("MemoryGrant", { id, ownerId: owner.id, granteeId: other.id, scope: "read", createdAt: PAST });
+      const answer = await withEarlierWrite("owner-delete-guarded", () => call(owner, "DELETE", `/MemoryGrant/${id}`),
+        { table: "MemoryGrant", id, patch: { id, ownerId: other.id } }, () => update("MemoryGrant", { id, scope: "write" }));
+      expect(answer).toMatchObject({ status: 409, body: { error: "stored_row_changed" } });
+      expect((await rows("MemoryGrant", "id", id))[0]).toMatchObject({ ownerId: other.id, scope: "write" });
+    }, 60_000);
+
+    test("purge: a row made permanent stays, and the answer is 409", async () => {
+      const { id } = await seedMemory();
+      const answer = await withEarlierWrite("memory-purge-commit", () => call("admin", "POST", "/MemoryPurge", { ids: [id] }),
+        { table: "Memory", id, patch: { id, durability: "permanent" } }, () => update("Memory", { id, subject: "newer" }));
+      expect(answer).toMatchObject({ status: 409, body: { error: "memory_purge_targets_changed", ids: [id] } });
+      expect(await storedMemory(id)).toMatchObject({ durability: "permanent", subject: "newer" });
+    }, 60_000);
+
+    test("archive: the changed row stays as it is, and the answer is 409", async () => {
+      const { id } = await seedMemory();
+      const answer = await withEarlierWrite("memory-locked-staged", () => call(owner, "POST", "/MemoryArchive", { id, action: "basement" }),
+        { table: "Memory", id, patch: { id, summary: "older" } }, () => update("Memory", { id, subject: "newer" }));
+      expect(answer).toMatchObject({ status: 409, body: { error: "stored_row_changed" } });
+      expect(await storedMemory(id)).toMatchObject({ summary: "older", subject: "newer", archived: false });
+    }, 60_000);
+  });
 
   test("usage: a ledger row stored by another write stays, and the count does not change", async () => {
     const { id } = await seedMemory({ usageCount: 0 });

@@ -28,7 +28,7 @@ const locks = new Set<string>();
   async create(row: any, shared: any) { shared.transaction.staged.push(() => versions.set(row.id, { ...row })); },
 };
 const { Memory } = await installMemoryHarperMock();
-const { patchMemoryWithLock } = await import("../../resources/Memory.ts");
+const { patchMemoryWithLock, putMemoryWithLock } = await import("../../resources/Memory.ts");
 const { withMemoryWriteLock } = await import("../../resources/memory-write-lock.ts");
 const { withLockedMemoryTransaction } = await import("../../resources/memory-write-transaction.ts");
 const table = databasesMock.flair.Memory as any;
@@ -101,13 +101,15 @@ test("a PUT composed into its caller's transaction leaves that transaction's tim
   expect(staged).toEqual([{ id: "m1", closes: false, time: undefined }]);
 });
 
-test("a checked PATCH leaves the time of its locked transaction as it is", async () => {
-  stored("m1");
-  const outcome = await withMemoryWriteLock(table.primaryStore, ["m1"], (held) =>
-    withLockedMemoryTransaction(held, operator(), (tx) => patchMemoryWithLock(held, tx, { id: "m1", content: { summary: "edited" } })), { phase: "test" });
-  expect(outcome).toMatchObject({ kind: "done", value: { kind: "committed" } });
-  expect(staged).toEqual([{ id: "m1", closes: false, time: undefined }]);
-});
+for (const [verb, write, content] of [["PUT", putMemoryWithLock, body("m1")], ["PATCH", patchMemoryWithLock, { summary: "edited" }]] as const) {
+  test(`a checked ${verb} leaves the time of its locked transaction as it is`, async () => {
+    stored("m1");
+    const outcome = await withMemoryWriteLock(table.primaryStore, ["m1"], (held) =>
+      withLockedMemoryTransaction(held, operator(), (tx) => write(held, tx, { id: "m1", content })), { phase: "test" });
+    expect(outcome).toMatchObject({ kind: "done", value: { kind: "committed" } });
+    expect(staged).toEqual([{ id: "m1", closes: false, time: undefined }]);
+  });
+}
 
 test("the elements of a list PUT, which share one context, keep the time Harper gives them", async () => {
   stored("m1"); skill("s1");

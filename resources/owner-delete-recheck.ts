@@ -87,7 +87,7 @@ export class StoredRowConfirmationError extends Error {
 export interface OwnerDeleteTable {
   get(id: string, context?: unknown): Promise<Record<string, unknown> | null>;
   delete(id: string, context?: unknown): Promise<unknown>;
-  /** The table's store, for the version comparison at the commit. */
+  /** The table's store, for the row comparison at the commit. */
   primaryStore: any;
 }
 

@@ -150,7 +150,8 @@ describe("deleteOwnedRow — another write commits once the delete is staged (fl
     ["before the last check", (write: () => void) => { afterStage = write; }],
     ["after the last check", (write: () => void) => { beforeCommit = write; }],
   ] as const) {
-    for (const [order, version] of [["earlier", STARTED_AT - 1], ["at the same time", STARTED_AT], ["later", STARTED_AT + 1]] as const) {
+    // 1 is the version the row has already: Harper merges into a newer row without changing it.
+    for (const [order, version] of [["earlier than the row's last write", 1], ["earlier", STARTED_AT - 1], ["at the same time", STARTED_AT], ["later", STARTED_AT + 1]] as const) {
       it(`a write that started ${order} and commits ${when} keeps its row: 409 stored_row_changed`, async () => {
         install(moveTo("agent-b", version));
         const outcome = await deleteOwnedRow({}, spec);

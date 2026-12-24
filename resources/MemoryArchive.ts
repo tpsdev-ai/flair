@@ -38,11 +38,9 @@
  * writes through `putMemoryWithLock`. The scope commits, then
  * confirms the row's identity, the PUT's verified fields and the archive fields
  * (`archived`, `archivedAt`, `archivedBy`), and only then answers; the lock is
- * held throughout. A write that does not take the lock can change the row in
- * between (flair#3524). One that started later than the scope's read stays
- * above the archive's write: a changed field keeps its newer value, and a
- * replaced row fails the confirmation. One that started earlier refuses the
- * archive before its commit. Both refusals are 409 `stored_row_changed`. An
+ * held throughout. A write that does not take the lock can change the row
+ * between the re-read and the commit: the archive then writes nothing and
+ * answers 409 `stored_row_changed` (flair#3524). An
  * owner PUT or PATCH of a held id waits within its budget and, if the hold
  * outlasts it, answers `503 memory_busy` (an id with an unresolved write
  * outcome answers `503 write_outcome_unknown` first); when the archive cannot
@@ -59,7 +57,7 @@ import { Resource, databases } from "harper";
 import { isDeepStrictEqual } from "node:util";
 import { Memory, memoryLockCallerIdFor, putMemoryWithLock } from "./Memory.js";
 import { resolveAgentAuth, allowVerified } from "./agent-auth.js";
-import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
+import { withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import { memoryBusyResponse, memoryLockUnavailableResponse, withMemoryWriteLock, writeOutcomeUnknownResponse } from "./memory-write-lock.js";
 import { lockedTransactionContext, withLockedMemoryTransaction } from "./memory-write-transaction.js";
@@ -222,15 +220,14 @@ export class MemoryArchive extends Resource {
         const c = lockedTransactionContext(tx);
         const merged = await rereadAndMerge(id, c, persistedBasis, archived, auth.agentId);
         if (merged instanceof Response) return merged;
-        // The write carries every field of the row read above, so it must not
-        // land above a write that started after that read (flair#3524).
-        const start = keepStartTime(c);
         // Memory.put()'s write body, joined to this transaction: its ownership
         // gate (stampAttribution) applies, so a non-admin caller cannot flip
         // another agent's memory (403).
         const receipt = await putMemoryWithLock(held, tx, { id: targetId, content: merged, confirmFields: ARCHIVE_FIELDS });
-        // ...nor over one that started before it and committed since.
-        if (receipt.status === "staged") await guardStagedWrite(journal, memoryPrimaryStore(), targetId, persistedBasis, start);
+        // The write carries every field of the row read above, and the
+        // confirmation compares only some of them: any change of the row since
+        // that read refuses the archive (flair#3524).
+        if (receipt.status === "staged") await guardStagedWrite(journal, memoryPrimaryStore(), targetId, persistedBasis, Infinity);
         return receipt;
       }), { phase: `archive-${action}` })).catch((err) => {
       if (err instanceof CommittedRowChanged) return storedRowChangedRefusal("Memory");
