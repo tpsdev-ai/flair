@@ -460,8 +460,8 @@ function logFirstUseNotCreated(reason: string): void {
 
 function logFirstUseUnconfirmed(principalId: string): void {
   console.error(
-    `[flair] mcp first use: could not confirm the new principal ${principalId}. Its trust tier and key cannot be ` +
-      "changed until `flair principal recheck -- " + `${principalId}` + "` is run against this instance, or the server restarts.",
+    `[flair] mcp first use: could not confirm the new principal ${principalId}. Admin promote and rotate-key commands for it ` +
+      "are refused until `flair principal recheck -- " + `${principalId}` + "` is run against this instance, or the server restarts.",
   );
 }
 

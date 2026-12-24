@@ -2267,7 +2267,7 @@ describe("first use: BUSY, UNCONFIRMED, and a deactivated new principal", () => 
       expect(lastCall).toBeNull();
       const id = puts.find((p) => p.table === "Agent")!.record.id;
       expect(log.mock.calls.map((call) => String(call[0]))).toEqual([
-        `[flair] mcp first use: could not confirm the new principal ${id}. Its trust tier and key cannot be changed until ` +
+        `[flair] mcp first use: could not confirm the new principal ${id}. Admin promote and rotate-key commands for it are refused until ` +
           `\`flair principal recheck -- ${id}\` is run against this instance, or the server restarts.`,
       ]);
     } finally {

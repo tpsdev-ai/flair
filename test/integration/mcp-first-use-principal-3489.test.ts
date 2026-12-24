@@ -4,18 +4,21 @@
  * together, and parallel first calls share one principal.
  *
  * A test-only module is added to a private copy of the built component. It
- * mounts the SHIPPED `mcpHandler` the way resources/mcp-oauth.ts does —
- * `server.http(…, {urlPath, runFirst: true})`, where no request transaction is
- * open — and exports one Resource for reading rows, deleting a credential,
+ * mounts the SHIPPED `mcpHandler` as an HTTP listener of its own,
+ * `server.http(…, {urlPath, runFirst: true})`. Like the `/mcp` listener of
+ * resources/mcp-oauth.ts, which is placed with `after` instead of `runFirst`, it
+ * runs outside any Resource, where no request transaction is open. The module
+ * also exports one Resource for reading rows and their stored versions, writing
+ * and deleting a credential (at a given version when the case needs one),
  * running a transaction that writes one and waits before it commits, and
  * calling the handler inside that Resource's own request transaction (L7).
  *
  * Two Harper versions run via `FLAIR_TEST_HARPER_BIN_DIR` +
  * `FLAIR_TEST_EXPECT_HARPER_VERSION` (the `agent-write-serialization` lane).
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
@@ -65,9 +68,14 @@ export class McpFirstUse3489 extends Resource {
       }
       return { rows };
     }
-    if (data.op === "putCredential") { await Credential.put(data.record, {}); return { written: true }; }
+    // What is stored under an id: a deleted row leaves an entry with its version.
+    if (data.op === "entry") {
+      const entry = await databases.flair[data.table].primaryStore.getEntry(String(data.id), { uncachedRead: true });
+      return { entry: entry == null ? null : { version: entry.version, row: entry.value != null } };
+    }
+    if (data.op === "putCredential") { await Credential.put(data.record, data.at ? { timestamp: data.at } : {}); return { written: true }; }
     if (data.op === "putAgent") { await Agent.put(data.record, {}); return { written: true }; }
-    if (data.op === "deleteCredential") { await Credential.delete(String(data.id), {}); return { deleted: true }; }
+    if (data.op === "deleteCredential") { await Credential.delete(String(data.id), data.at ? { timestamp: data.at } : {}); return { deleted: true }; }
     if (data.op === "fence") {
       if (data.mark) markAgentWriteOutcomeUnknown(String(data.id));
       return { fenced: agentWriteOutcomeUnknown(String(data.id)) };
@@ -196,6 +204,9 @@ async function waitPaused(point: string, ms = 15_000): Promise<string | null> {
   return null;
 }
 
+/** Every pause point a case arms. */
+const PAUSE_POINTS = ["mcp-principal-scanned", "zz-earlier-credential-commit", "agent-create-before-commit", "agent-create-settled"];
+
 /** Delete one pause point's markers between cases. */
 function clearPause(point: string): void {
   for (const prefix of ["arm", "paused", "released", "go", "claimed", "fail"]) {
@@ -241,6 +252,21 @@ afterAll(async () => {
   if (failures.length > 0) throw failures[0];
 }, HARPER_STOP_BUDGET_MS * 2);
 
+// Runs after a failed case too: a call it left held goes on first, and its
+// markers do not reach the next case.
+afterEach(async () => {
+  for (const point of PAUSE_POINTS) {
+    if (existsSync(join(pauseDir, `paused.${point}`)) && !existsSync(join(pauseDir, `go.${point}`))) {
+      release(point);
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline && statSync(join(pauseDir, `released.${point}`), { throwIfNoEntry: false })?.size === 0) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    }
+    clearPause(point);
+  }
+});
+
 describe("first-use principals on a real Harper", () => {
   test("L1 two concurrent first calls create one principal", async () => {
     const sub = unique("l1-sub");
@@ -270,7 +296,6 @@ describe("first-use principals on a real Harper", () => {
     expect(credentials[0].id).toBe(credId(sub));
     expect(credentials[0].principalId).toBe(firstId);
     expect(credentials[0].idpSubject).toBe(sub);
-    clearPause("mcp-principal-scanned");
   }, 60_000);
 
   test("L2 a Credential stored under the derived id before the commit stops the create", async () => {
@@ -300,7 +325,6 @@ describe("first-use principals on a real Harper", () => {
     const next = await rpc(sub, { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "bootstrap", arguments: {} } });
     expect(next.error).toBeUndefined();
     expect(next.result.structuredContent.agentId).toBe(principalId);
-    clearPause("agent-create-before-commit");
   }, 60_000);
 
   test("L2 a writer that started before the call and commits first stops the create", async () => {
@@ -331,8 +355,6 @@ describe("first-use principals on a real Harper", () => {
     const next = await rpc(sub, { jsonrpc: "2.0", id: 24, method: "tools/call", params: { name: "bootstrap", arguments: {} } });
     expect(next.error).toBeUndefined();
     expect(next.result.structuredContent.agentId).toBe(principalId);
-    clearPause("zz-earlier-credential-commit");
-    clearPause("agent-create-before-commit");
   }, 60_000);
 
   test("L2 a Credential stored and deleted again before the commit stops the create", async () => {
@@ -344,7 +366,11 @@ describe("first-use principals on a real Harper", () => {
     expect(snapshot, "the call staged its rows").not.toBeNull();
     const staged = JSON.parse(snapshot as string);
     await op("putCredential", { record: { id, principalId: "agt_l2_gone", kind: "idp", idpSubject: sub, status: "active", idpProvider: "mcp-oauth", createdAt: new Date().toISOString() } });
-    await op("deleteCredential", { id });
+    // Harper may give this create a version as late as its commit, which the hold
+    // limit keeps within 1500 ms: a deletion two seconds ahead is newer either way.
+    const deletedAt = Date.now() + 2_000;
+    await op("deleteCredential", { id, at: deletedAt });
+    expect((await op("entry", { table: "Credential", id })).entry).toEqual({ version: deletedAt, row: false });
     release("agent-create-before-commit");
     const refused = await call;
     expect(refused.error.code).toBe(-32000);
@@ -354,10 +380,34 @@ describe("first-use principals on a real Harper", () => {
     expect((await op("credential", { id })).row).toBeNull();
     expect((await op("fence", { id: staged.id })).fenced).toBe(false);
 
+    // Past that deletion's version the same login's next call creates the pair.
+    await new Promise((r) => setTimeout(r, Math.max(0, deletedAt - Date.now()) + 100));
     const next = await rpc(sub, { jsonrpc: "2.0", id: 26, method: "tools/call", params: { name: "bootstrap", arguments: {} } });
     expect(next.error).toBeUndefined();
     expect((await op("credential", { id })).row.principalId).toBe(next.result.structuredContent.agentId);
-    clearPause("agent-create-before-commit");
+  }, 60_000);
+
+  test("L2 a deletion older than the create does not stop it, and both rows are stored", async () => {
+    const sub = unique("l2-older");
+    const id = credId(sub);
+    // Both versions are older than the call's transaction; both commit while it is held.
+    const deletedAt = Date.now() - 1_000;
+    arm("agent-create-before-commit");
+    const call = rpc(sub, { jsonrpc: "2.0", id: 27, method: "tools/call", params: { name: "bootstrap", arguments: {} } });
+    const snapshot = await waitPaused("agent-create-before-commit");
+    expect(snapshot, "the call staged its rows").not.toBeNull();
+    const staged = JSON.parse(snapshot as string);
+    await op("putCredential", { at: deletedAt - 1_000, record: { id, principalId: "agt_l2_older", kind: "idp", idpSubject: sub, status: "active", idpProvider: "mcp-oauth", createdAt: new Date().toISOString() } });
+    await op("deleteCredential", { id, at: deletedAt });
+    expect((await op("entry", { table: "Credential", id })).entry).toEqual({ version: deletedAt, row: false });
+    release("agent-create-before-commit");
+    const created = await call;
+    expect(created.error).toBeUndefined();
+    expect(created.result.structuredContent.agentId).toBe(staged.id);
+    expect((await op("agent", { id: staged.id })).row.publicKey).toBe(`mcp-oauth:${sub}`);
+    expect((await op("credential", { id })).row.principalId).toBe(staged.id);
+    expect((await op("entry", { table: "Agent", id: staged.id })).entry.version).toBeGreaterThan(deletedAt);
+    expect((await op("fence", { id: staged.id })).fenced).toBe(false);
   }, 60_000);
 
   test("L3 an Agent stored under the new id before the commit stops the create", async () => {
@@ -377,7 +427,6 @@ describe("first-use principals on a real Harper", () => {
     await expectServerLog(stoppedAtCommit(staged.id));
     expect((await op("agent", { id: staged.id })).row.publicKey).toBe("mcp-oauth:appeared");
     expect((await op("credentials", { subject: sub })).rows).toHaveLength(0);
-    clearPause("agent-create-before-commit");
   }, 60_000);
 
   test("L4 after its Credential row is deleted, the next call creates a new principal", async () => {
@@ -424,7 +473,6 @@ describe("first-use principals on a real Harper", () => {
     const promoted = await adminMutation({ op: "promote", id, defaultTrustTier: "corroborated" });
     expect(promoted.status).toBe(200);
     expect((await op("agent", { id })).row.defaultTrustTier).toBe("corroborated");
-    clearPause("agent-create-settled");
   }, 60_000);
 
   test("L6 the first call of a new principal can read the team directory", async () => {

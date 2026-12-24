@@ -39,9 +39,10 @@ export type AgentCreateOutcome =
 
 /**
  * The guard's error: by the time the staged create committed, a row was stored
- * under this id, or one was stored and deleted again. Harper checks a create for
- * "already exists" when it is staged; this is the answer at the commit, raised by
- * this module so a caller can tell it from any other failure.
+ * under this id, or a row there had been deleted with a version not older than
+ * this write's. Harper checks a create for "already exists" when it is staged;
+ * this is the answer at the commit, raised by this module so a caller can tell
+ * it from any other failure.
  */
 export class AgentRowStagedError extends Error {
   constructor(id: string) {
@@ -91,7 +92,11 @@ export async function createAgentWithRow(agent: CreateTableRow, also: CreateTabl
           // refused here, before Harper applies this pair. The arguments are this
           // write's version and the entry stored at that moment. A deleted row
           // leaves an entry with no value: Harper drops a write older than that
-          // deletion without an error, and the other row would land alone.
+          // deletion without an error, and the other row would land alone. A
+          // write newer than the deletion is stored, so it is let through. Which
+          // of the two holds is known only here: the version is the start of this
+          // transaction's read, or on Harper 5.4.x a later one that Harper takes
+          // at the commit (keepStartTime in request-transaction.ts says when).
           for (const entry of stagedEntries) {
             const operation = entry.operation;
             const commit = operation.commit;
