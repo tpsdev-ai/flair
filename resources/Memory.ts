@@ -35,7 +35,7 @@ import {
 import { putPointerRow, deletePointerRowViaTable, restorePointerRowIfAbsent, PointerAlreadyStoredError } from "./host-pointer-adapter.js";
 import { DECLARED_MEMORY_ATTRIBUTES, stripUndeclaredMemoryAttributes, stripServerStampedFields } from "./memory-declared-attributes.js";
 import { guardStagedWrite, stagedWrites } from "./staged-write-guard.js";
-import { WriteJournal } from "./write-journal.js";
+import { WriteJournal as MemoryWriteJournal } from "./write-journal.js";
 import { composesCallerWrite, CONCURRENT_WRITES, isJoinableTransaction, keepStartTime, withOwnedTransaction, withSharedWriteTransaction } from "./request-transaction.js";
 import { PredecessorVisibilityChanged, applyGrantedVisibility, committedVisibilityDiffers, predecessorVisibilityChangedRefusal } from "./grant-visibility.js";
 import { CommittedRowChanged, GrantedCloseRevoked, confirmCommittedRow, grantedCloseRevokedRefusal, sameFullStoredRow, sameStoredRow, storedRowChangedRefusal, verifyCommittedFields, withoutHarperManagedFields, writeGrantHeld } from "./write-back.js";
@@ -1356,7 +1356,7 @@ const SUPERSEDE_CLOSE_ATTEMPTS = 3;
 async function closeSupersededRecord(ctx: any, oldId: string, patch: Record<string, unknown>, expectedOwner?: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     let closedRow: any;
-    const journal = new WriteJournal();
+    const journal = new MemoryWriteJournal();
     try {
       closedRow = await journal.run(() => withOwnedTransaction(ctx, async (c) => {
         const existing = await (databases as any).flair.Memory.get(oldId, c);
@@ -3468,7 +3468,7 @@ export class Memory extends (databases as any).flair.Memory {
     // it share this commit. (A re-embed PATCH writes in its own inner owned
     // transaction instead, which also commits before the lock releases.)
     const ctx = (this as any).getContext?.();
-    const journal = new WriteJournal();
+    const journal = new MemoryWriteJournal();
     const patchScope = locked
       ? <R>(cx: any, fn: (c: any) => Promise<R>) => locked.admission.join(cx, fn)
       : <R>(cx: any, fn: (c: any) => Promise<R>) => journal.run(() => withOwnedTransaction(cx, fn));
@@ -3997,7 +3997,7 @@ export class Memory extends (databases as any).flair.Memory {
       const beforeReindex = txnPausePoint("memory-reindex-pre");
       if (beforeReindex) await beforeReindex;
       let reindexed: any;
-      const journal = new WriteJournal();
+      const journal = new MemoryWriteJournal();
       try {
         reindexed = await journal.run(() => withOwnedTransaction(ctx, async (c) => {
           const confirmPause = txnPausePoint("memory-reindex");
@@ -4103,7 +4103,7 @@ export class Memory extends (databases as any).flair.Memory {
     let putStaged: StoredMemoryText = {};
     let putGrantedClosed: Record<string, any> | null = null;
     let readRow: any = null;
-    const journal = new WriteJournal();
+    const journal = new MemoryWriteJournal();
     try {
       const writeScope = locked
         ? <R>(cx: any, fn: (c: any) => Promise<R>) => locked.admission.join(cx, fn)
