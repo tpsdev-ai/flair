@@ -49,6 +49,7 @@ import {
   verifyAgentAdminMutationBody,
   type AgentAdminMutationPostResult,
 } from "../lib/agent-admin-mutation.js";
+import { rowOrNull } from "../lib/missing-row.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { invalidAgentKindMessage, isActingPrincipalKind } from "../lib/principal-kind.js";
@@ -777,16 +778,15 @@ export function register(program: Command): void {
     .description("Show principal details")
     .option("--json", "Emit raw JSON response (also: pipe + FLAIR_OUTPUT=json)")
     .action(async (id: string, opts) => {
-      const result = await api("GET", `/Agent/${encodeRecordId(id)}`);
+      const result = await rowOrNull(api("GET", `/Agent/${encodeRecordId(id)}`));
       const mode = render.resolveOutputMode(opts);
-      if (mode === "json") {
-        console.log(render.asJSON(result));
+      if (mode === "json") console.log(render.asJSON(result));
+      if (!result) {
+        console.error(`Error: no principal '${id}' exists.`);
+        process.exitCode = 1;
         return;
       }
-      if (!result || (typeof result === "object" && !result.id)) {
-        console.log(`${render.icons.info} ${render.wrap(render.c.dim, `no principal ${id}`)}`);
-        return;
-      }
+      if (mode === "json") return;
       console.log(render.wrap(render.c.bold, String(result.id)));
       if (result.name) console.log(render.kv("name", String(result.name)));
       if (result.kind) console.log(render.kv("kind", render.wrap(result.kind === "human" ? render.c.cyan : render.c.magenta, String(result.kind))));
