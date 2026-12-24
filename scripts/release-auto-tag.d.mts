@@ -35,12 +35,14 @@ export const VERDICT: { TAG: "TAG"; SKIP: "SKIP"; REFUSE: "REFUSE" };
 export const WRITE_VERDICT: { TAGGED: "TAGGED"; SKIP: "SKIP"; REFUSE: "REFUSE" };
 export const VERSION_SHAPE: RegExp;
 export const CONCLUSION_WHITELIST: readonly string[];
+export const REQUIRED_SUCCESSES: readonly string[];
 export const DEFAULT_REVIEWERS: readonly string[];
 export const DEFAULT_VERSION_FILE: string;
 export const ADK_PYPROJECT_PATH: string;
 export const GIT_TIMEOUT_MS: number;
 export const DEFAULT_WORKFLOW_PATH: string;
 export const DEFAULT_WORKFLOW_NAME: string;
+export const TAGGER_WORKFLOW_PATH: string;
 export const DEFAULT_ADVISORY_ALLOWLIST: string;
 export const DEFAULT_POLL_SECONDS: number;
 export const RELEASE_PR_EXTRA_FILES: readonly string[];
@@ -96,6 +98,7 @@ export interface GitHubClient {
   readWorkflowMeta(path: string): Promise<{ name?: string } | null>;
   readWorkflowRun(runId: string | number): Promise<{ check_suite_id?: number } | null>;
   listCompletedWorkflowRunsForSha(fileName: string, sha: string): Promise<Array<{ check_suite_id?: number }>>;
+  listWorkflowRunsForSha(fileName: string, sha: string): Promise<Array<{ path?: string; check_suite_id?: number }>>;
   createTagRef(ref: string, sha: string): Promise<{ ok: boolean; status: number; body: unknown }>;
 }
 

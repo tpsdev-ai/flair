@@ -30,6 +30,7 @@ import {
   ADK_PYPROJECT_PATH,
   CONDITION,
   DEFAULT_POLL_SECONDS,
+  TAGGER_WORKFLOW_PATH,
   VERDICT,
   WRITE_VERDICT,
   adkVersionCheck,
@@ -59,6 +60,7 @@ const SHA = "a".repeat(40); // the release commit
 const HEAD = "b".repeat(40); // the release PR's final head
 const PREVIOUS = "0.56.0";
 const VERSION = "0.57.0";
+const MAC = "Darwin-gated unit tests";
 const TMP: string[] = [];
 
 function scratchDir(): string {
@@ -95,7 +97,11 @@ function reviews(over: ReviewShape[] = []): ReviewShape[] {
 }
 
 function checks(over: CheckRunShape[] = []): CheckRunShape[] {
-  return [{ name: "Unit Tests", status: "completed", conclusion: "success", check_suite: { id: 1 } }, ...over];
+  return [
+    { name: "Unit Tests", status: "completed", conclusion: "success", check_suite: { id: 1 } },
+    { name: MAC, status: "completed", conclusion: "success", check_suite: { id: 1 } },
+    ...over,
+  ];
 }
 
 function fixtureApi(over: Partial<GitHubClient> = {}): GitHubClient {
@@ -122,6 +128,8 @@ function fixtureApi(over: Partial<GitHubClient> = {}): GitHubClient {
     // check_suite id 1, so the default suite list makes condition 9's
     // CI-suite guard pass for a fixture that does not override it.
     listCompletedWorkflowRunsForSha: async () => [{ check_suite_id: 1 }],
+    // The tagger's own runs on the commit. Empty: the list may lag behind.
+    listWorkflowRunsForSha: async () => [],
     createTagRef: async () => ({ ok: true, status: 201, body: {} }),
     ...over,
   };
@@ -1025,6 +1033,18 @@ describe("release auto-tag — condition 9", () => {
     expect(result.verdict).toBe(VERDICT.TAG);
   });
 
+  test("condition 9: the macOS job needs a successful run, also when it is skipped, missing or on the allowlist", async () => {
+    for (const conclusion of ["skipped", "neutral", "failure", null]) {
+      const h = harness({
+        allowlist: [MAC],
+        api: { listCheckRuns: async () => [checks()[0], ...(conclusion ? [{ name: MAC, status: "completed", conclusion, check_suite: { id: 1 } }] : [])] },
+      });
+      const result = await decide({ sha: SHA, deps: h.deps, options: { allowlist: h.allowlist } });
+      expect([conclusion, result.verdict, result.condition]).toEqual([conclusion, VERDICT.REFUSE, CONDITION.CHECKS_MISSING]);
+      expect((result.summary ?? []).join(" ")).toContain(MAC);
+    }
+  });
+
   test("condition 9: an allowlisted failure is tolerated, listed, and does not refuse", async () => {
     const h = harness({
       allowlist: ["launchd adopt-then-upgrade (macOS, advisory)"],
@@ -1083,6 +1103,91 @@ describe("release auto-tag — condition 9", () => {
     const result = await decide({ sha: SHA, deps, options: { deadlineMs: 10 * 60_000, pollMs: 60_000 } });
     expect(result.verdict).toBe(VERDICT.TAG);
     expect(sleeps.length).toBe(1);
+  });
+});
+
+// ── condition 9: the checks of the tagger's other runs (flair#3565) ─────────────
+
+const TAGGER_RUN = { path: TAGGER_WORKFLOW_PATH, check_suite_id: 50 };
+const redCheck = (name: string, suite: number, conclusion = "failure"): CheckRunShape => ({ name, status: "completed", conclusion, check_suite: { id: suite } });
+
+describe("release auto-tag — condition 9 and the tagger's other runs (flair#3565)", () => {
+  /** The decision for green CI plus `extra`, with `taggerRuns` as the answer to the list of runs. */
+  async function decideWith(extra: CheckRunShape[], taggerRuns: () => Array<{ path?: string; check_suite_id?: number }>) {
+    const asked: string[] = [];
+    const h = harness({
+      api: {
+        listCheckRuns: async () => checks(extra),
+        listWorkflowRunsForSha: async (fileName, sha) => {
+          asked.push(`${fileName} ${sha}`);
+          return taggerRuns();
+        },
+      },
+    });
+    const result = await decide({ sha: SHA, deps: h.deps, options: { selfCheckSuiteId: 999, ciCheckSuiteIds: [1] } });
+    return { verdict: result.verdict, condition: result.condition, summary: (result.summary ?? []).join("\n"), sleeps: h.sleeps.length, asked };
+  }
+
+  test("the red checks of earlier tagger runs do not refuse", async () => {
+    const result = await decideWith(
+      [redCheck("Decide", 50), redCheck("Write the tag", 51), redCheck("Decide", 52, "cancelled")],
+      () => [TAGGER_RUN, { ...TAGGER_RUN, check_suite_id: 51 }, { path: `${TAGGER_WORKFLOW_PATH}@main`, check_suite_id: 52 }],
+    );
+    expect(result).toMatchObject({ verdict: VERDICT.TAG, asked: [`release-auto-tag.yml ${SHA}`] });
+  });
+
+  test("the same red check from another workflow refuses", async () => {
+    const other = await decideWith([redCheck("Decide", 60)], () => [TAGGER_RUN]);
+    expect(other).toMatchObject({ verdict: VERDICT.REFUSE, condition: CONDITION.CHECKS_FAILED });
+    expect(other.summary).toBe("not on the conclusion whitelist: Decide (failure)");
+    // Beside a red tagger run, only the other workflow's check is reported.
+    const both = await decideWith([redCheck("Decide", 50), redCheck("Poll pending releases", 60)], () => [TAGGER_RUN]);
+    expect(both.summary).toBe("not on the conclusion whitelist: Poll pending releases (failure)");
+  });
+
+  test("a listed run of another path, or of no path, hides nothing", async () => {
+    for (const path of [".github/workflows/test.yml", "release-auto-tag.yml", `x/${TAGGER_WORKFLOW_PATH}`, undefined]) {
+      const result = await decideWith([redCheck("Decide", 50)], () => [{ path, check_suite_id: 50 }]);
+      expect([path, result.condition]).toEqual([path, CONDITION.CHECKS_FAILED]);
+    }
+  });
+
+  test("a listed run without a check suite does not hide a check without one", async () => {
+    const result = await decideWith([{ name: "Lint", status: "completed", conclusion: "failure" }], () => [{ path: TAGGER_WORKFLOW_PATH }]);
+    expect(result).toMatchObject({ verdict: VERDICT.REFUSE, condition: CONDITION.CHECKS_FAILED });
+  });
+
+  test("an unreadable list leaves out this run only, and the refusal says why", async () => {
+    const fail = () => {
+      throw new Error("GET runs -> 502");
+    };
+    const own: CheckRunShape = { name: "Decide", status: "in_progress", conclusion: null, check_suite: { id: 999 } };
+    expect(await decideWith([own], fail)).toMatchObject({ verdict: VERDICT.TAG, sleeps: 0 });
+    const red = await decideWith([own, redCheck("Write the tag", 50)], fail);
+    expect(red).toMatchObject({ verdict: VERDICT.REFUSE, condition: CONDITION.CHECKS_FAILED });
+    expect(red.summary).toContain("Write the tag (failure)");
+    expect(red.summary).toContain(`could not list the runs of ${TAGGER_WORKFLOW_PATH}`);
+    expect(red.summary).toContain("GET runs -> 502");
+    const running = await decideWith([{ ...own, check_suite: { id: 50 } }], fail);
+    expect(running).toMatchObject({ verdict: VERDICT.REFUSE, condition: CONDITION.CHECKS_PENDING });
+    expect(running.summary).toContain("GET runs -> 502");
+  });
+
+  test("one failed read does not mark a later refusal", async () => {
+    let call = 0;
+    const running: CheckRunShape = { name: "Decide", status: "in_progress", conclusion: null, check_suite: { id: 50 } };
+    const result = await decideWith([running, redCheck("Lint", 60)], () => {
+      if (call++ === 0) throw new Error("GET runs -> 502");
+      return [TAGGER_RUN];
+    });
+    expect(result).toMatchObject({ condition: CONDITION.CHECKS_FAILED, summary: "not on the conclusion whitelist: Lint (failure)", sleeps: 1 });
+  });
+
+  test("another tagger run that is still running is not waited for, also when it is listed only later", async () => {
+    const running: CheckRunShape = { name: "Decide", status: "in_progress", conclusion: null, check_suite: { id: 50 } };
+    expect(await decideWith([running], () => [TAGGER_RUN])).toMatchObject({ verdict: VERDICT.TAG, sleeps: 0 });
+    let call = 0;
+    expect(await decideWith([running], () => (call++ === 0 ? [] : [TAGGER_RUN]))).toMatchObject({ verdict: VERDICT.TAG, sleeps: 1 });
   });
 });
 
@@ -2562,6 +2667,16 @@ describe("release auto-tag — the GitHub client", () => {
     expect(await client.listCompletedWorkflowRunsForSha("test.yml", SHA)).toEqual([run]);
   });
 
+  test("a workflow's runs: every status is asked for, and every page is read (flair#3565)", async () => {
+    const first = `${BASE}/repos/${REPO}/actions/workflows/release-auto-tag.yml/runs?head_sha=${SHA}&per_page=100`;
+    const mock = mockFetch({
+      [first]: { body: { total_count: 2, workflow_runs: [TAGGER_RUN] }, link: `<${first}&page=2>; rel="next"` },
+      [`${first}&page=2`]: { body: { total_count: 2, workflow_runs: [{ ...TAGGER_RUN, check_suite_id: 51 }] } },
+    });
+    const client = createClient({ repo: REPO, token: "t", fetchImpl: mock.impl });
+    expect(await client.listWorkflowRunsForSha("release-auto-tag.yml", SHA)).toEqual([TAGGER_RUN, { ...TAGGER_RUN, check_suite_id: 51 }]);
+  });
+
   test("pagination: the next link keeps the full path (a stripped /repos/ prefix would 404 and truncate)", async () => {
     const page1: CheckRunShape = { name: "page-1", status: "completed", conclusion: "success" };
     const page2: CheckRunShape = { name: "page-2", status: "completed", conclusion: "failure" };
@@ -2660,6 +2775,50 @@ describe("release auto-tag — the CLI surface", () => {
     const text = readFileSync(out, "utf8");
     expect(text).toContain("verdict=REFUSE");
     expect(text).toContain(`condition=${CONDITION.VERSION_ORIGIN_NOT_FOUND}`);
+  });
+
+  test("the CLI's nightly path REFUSEs checks-missing when only the merge-queue run checked the commit", async () => {
+    // A merge-queue run of test.yml is a completed CI run on the commit. Here it skipped the macOS job (flair#3559).
+    const nightly = async (push: CheckRunShape[]) => {
+      const out = join(scratchDir(), "out.txt");
+      const { deps } = harness({
+        fileHistory: [SHA],
+        api: {
+          listCheckRuns: async () => [
+            { name: "Unit Tests", status: "completed", conclusion: "success", check_suite: { id: 1 } },
+            { name: MAC, status: "completed", conclusion: "skipped", check_suite: { id: 1 } },
+            ...push,
+          ],
+        },
+      });
+      await main(["decide", "--repo", REPO, "--nightly", "--output", out], { deps });
+      return readFileSync(out, "utf8").split("\n").slice(0, 2);
+    };
+    expect(await nightly([])).toEqual(["verdict=REFUSE", `condition=${CONDITION.CHECKS_MISSING}`]);
+    expect(await nightly([{ name: MAC, status: "completed", conclusion: "success", check_suite: { id: 2 } }])).toEqual(["verdict=TAG", "condition="]);
+  });
+
+  // `decide` and the write job's repeated decision are this same command, on the
+  // push path and in the nightly. The write job sees its own run's green `Decide`
+  // and its own running job beside the red checks of the earlier runs.
+  test("the CLI tags beside an earlier refused run in both jobs and on both paths, and refuses for another workflow (flair#3565)", async () => {
+    const own = (status: string): CheckRunShape => ({ name: "Write the tag", status, conclusion: null, check_suite: { id: 999 } });
+    const cli = async (target: string[], extra: CheckRunShape[]) => {
+      const out = join(scratchDir(), "out.txt");
+      const { deps, sleeps } = harness({
+        fileHistory: [SHA],
+        api: { listCheckRuns: async () => checks(extra), listWorkflowRunsForSha: async () => [TAGGER_RUN, { ...TAGGER_RUN, check_suite_id: 51 }] },
+      });
+      expect(await main(["decide", "--repo", REPO, "--self-run-id", "7", ...target, "--output", out], { deps })).toBe(0);
+      expect(sleeps).toEqual([]);
+      return readFileSync(out, "utf8").split("\n").slice(0, 2);
+    };
+    const earlier = [redCheck("Decide", 50), redCheck("Write the tag", 51)];
+    for (const target of [["--sha", SHA, "--trigger-check-suite-id", "1"], ["--nightly"]]) {
+      expect(await cli(target, [...earlier, { ...own("in_progress"), name: "Decide" }])).toEqual(["verdict=TAG", "condition="]);
+      expect(await cli(target, [...earlier, { ...redCheck("Decide", 999), conclusion: "success" }, own("in_progress")])).toEqual(["verdict=TAG", "condition="]);
+      expect(await cli(target, [...earlier, redCheck("Decide", 60)])).toEqual(["verdict=REFUSE", `condition=${CONDITION.CHECKS_FAILED}`]);
+    }
   });
 
   test("the CLI rejects a tag invocation without --version", async () => {

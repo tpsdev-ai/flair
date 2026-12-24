@@ -88,10 +88,12 @@ If an allowlisted advisory job fails that CI run, the immediate path is skipped 
 nightly recovery makes the tag instead. It runs at **04:23 UTC daily**, so expect up
 to **24 hours plus run time**. It uses completed CI runs regardless of their overall
 conclusion and tolerates only exact names in [the advisory allowlist](../.github/release-auto-tag-advisories.json).
+Both paths need one successful run of `Darwin-gated unit tests` on the commit.
 All other release conditions must pass, and it targets the version still declared
 on `main`, so a newer version supersedes a missed release.
 
-If Release auto-tag refused, resolve what it reports; do not tag by hand. If it did not
+If Release auto-tag refused, resolve what it reports; do not tag by hand. The red check
+of the refused run does not block its next run. If it did not
 run, a repository admin tags by hand (a ruleset restricts creating `v*` tags) once the
 checks it applies pass. One of them is `Darwin-gated unit tests` in the CI run of the push
 to `main` for exactly this commit: the merge queue does not run the macOS tests. The first
