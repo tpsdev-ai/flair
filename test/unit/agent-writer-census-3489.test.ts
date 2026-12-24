@@ -153,9 +153,9 @@ function scan(): Map<string, number> {
 
 const TABLE: Row[] = [
   { file: "resources/Agent.ts", kind: "super-post", sites: 1, label: "POST", status: "pending-slice-3" },
-  { file: "resources/Agent.ts", kind: "super-put", sites: 2, label: "PUT (both forms)", status: "pending-slice-3" },
+  { file: "resources/Agent.ts", kind: "super-put", sites: 2, label: "PUT (both forms) through the verb helper", status: "converted-slice-3" },
   { file: "resources/Agent.ts", kind: "super-patch", sites: 2, label: "ordinary PATCH through the verb helper, and the non-object body's unanswered passthrough", status: "converted-slice-3" },
-  { file: "resources/Agent.ts", kind: "agent-table-update", sites: 2, label: "home-stamp and principal write-back PATCH", status: "pending-slice-3" },
+  { file: "resources/Agent.ts", kind: "agent-table-update", sites: 2, label: "home-stamp and principal write-back PATCH, through the verb helper", status: "converted-slice-3" },
   { file: "resources/AgentSeed.ts", kind: "raw", sites: 1, label: "seed write", status: "pending-slice-4" },
   { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration", status: "pending-slice-3" },
   { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
@@ -186,8 +186,8 @@ const DECLARED: DeclaredRow[] = [
   { file: "resources/Agent.ts", kind: "inherited-delete", sites: 1, label: "DELETE inherited from Harper (allowDelete)", status: "pending-slice-3", detection: "declared-not-detected" },
   { file: "resources/in-process-api.ts", kind: "delegated-write", sites: 2, label: "admin agent create and put through the Agent resource's POST", status: "pending-slice-3", detection: "declared-not-detected" },
 
-  { file: "src/lib/agent-home.ts", kind: "delegated-write", sites: 1, label: "home-stamp PATCH over REST", status: "pending-slice-2", detection: "declared-not-detected" },
-  { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
+  { file: "src/lib/agent-home.ts", kind: "delegated-write", sites: 1, label: "home-stamp PATCH over REST, retried on 503 agent_busy and 409 stored_row_changed", status: "converted-slice-3", detection: "declared-not-detected" },
+  { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "converted-slice-3", detection: "declared-not-detected" },
 ];
 
 /** The (file, kind) keys slice 2a converts, plus its named compatibility exception (disable's operations fallback). */
@@ -206,8 +206,12 @@ const CONVERTED_SLICE_2B_I = [
   "src/commands/import.ts\u0000creation-client",
 ];
 
-/** The (file, kind) keys slice 3 part 1 converts: the ordinary PATCH alone. */
-const CONVERTED_SLICE_3 = ["resources/Agent.ts\u0000super-patch"];
+/** The (file, kind) keys slice 3 converts: PATCH, PUT, the home stamp and the write-back. */
+const CONVERTED_SLICE_3 = [
+  "resources/Agent.ts\u0000super-patch",
+  "resources/Agent.ts\u0000super-put",
+  "resources/Agent.ts\u0000agent-table-update",
+];
 
 /** The (file, kind) keys slice 2b-ii converts. */
 const CONVERTED_SLICE_2B_II = [
@@ -276,7 +280,7 @@ test("every declared-not-detected row names an existing file, once, with a pendi
     const key = `${row.file}\u0000${row.kind}`;
     expect(keys.has(key), `duplicate declared row ${row.file} ${row.kind}`).toBe(false);
     keys.add(key);
-    expect(row.status).toMatch(/^pending-slice-[2-5]$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|converted-slice-3)$/);
     expect(row.sites).toBeGreaterThan(0);
     expect(readFileSync(row.file, "utf8").length, row.file).toBeGreaterThan(0);
   }

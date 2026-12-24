@@ -1,0 +1,5 @@
+- **Agent PUT, the home stamp and the principal write-back decide under the agent write lock.** They read the row under the record's per-id lock and refuse the staged write if another writer changed the row before it commits, so a concurrent update is answered instead of overwritten. Two refusals are new: `409 stored_row_changed` when the row changed, and `503 agent_busy` when another writer held the lock.
+
+  A `PUT /Agent/` with a list now stores each element on its own: a refused element answers the request with its refusal and the others are stored. `flair restore` prints the refusal name for a refused Agent row, as it already did for Soul rows. `flair agent stamp-home --apply` sends a stamp again at once, up to three more times, after `503 agent_busy` or `409 stored_row_changed`.
+
+  > **Heads-up:** a `503 write_outcome_unknown` during a home stamp now names the command that confirms the earlier write: `env -u FLAIR_URL flair principal recheck --ops-port <port> -- <id>`. Run it, then run the stamp again.

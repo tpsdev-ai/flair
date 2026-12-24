@@ -1285,7 +1285,34 @@ jobs:
             "a failed read of the stored row answers 500 stored_row_lookup_failed and stores nothing" \
             "while an administrator waits, an agent's PATCH answers agent_busy and a trusted internal PATCH is stored" \
             "a verb that stages two writes, or a write of another row, is refused and stores nothing" \
-            "a Basic administrator's PATCH of the row with its own name is not decided by that row's role"
+            "a Basic administrator's PATCH of the row with its own name is not decided by that row's role" \
+            "order 1: the PUT holds after its read and the command waits unadmitted, then both stand" \
+            "order 1: the home stamp holds after its read and the command waits unadmitted, then both stand" \
+            "order 1: the write-back holds after its read and the command waits unadmitted, then both stand" \
+            "order 2: the command holds after its read and the PUT waits unadmitted, then decides on the committed row" \
+            "order 2: the command holds after its read and the home stamp waits unadmitted, then decides on the committed row" \
+            "order 2: the command holds after its read and the write-back waits unadmitted, then decides on the committed row" \
+            "PUT: a later-started update committed before the staged commit answers 409 and stands" \
+            "home stamp: a later-started update committed before the staged commit answers 409 and stands" \
+            "write-back: a later-started update committed before the staged commit answers 409 and stands" \
+            "PUT: an earlier-started update committed before the staged commit answers 409 and stands" \
+            "home stamp: an earlier-started update committed before the staged commit answers 409 and stands" \
+            "write-back: an earlier-started update committed before the staged commit answers 409 and stands" \
+            "PUT: a delete committed before the staged commit answers 409 and the row stays absent" \
+            "home stamp: a delete committed before the staged commit answers 409 and the row stays absent" \
+            "write-back: a delete committed before the staged commit answers 409 and the row stays absent" \
+            "PUT: an administrator removed while its own write waits is refused 403 and the change stands" \
+            "write-back: an administrator removed while its own write waits is refused 403 and the change stands" \
+            "PUT: an administrator deactivated while its own write waits is refused 403 and the change stands" \
+            "write-back: an administrator deactivated while its own write waits is refused 403 and the change stands" \
+            "PUT on a fenced id: 204" \
+            "home stamp on a fenced id: 503 write_outcome_unknown, unchanged" \
+            "write-back on a fenced id: 503 write_outcome_unknown, unchanged" \
+            "a PUT whose hold expires answers 503 agent_busy and leaves the row unchanged" \
+            "PUT /Agent/ with a list stores each valid element" \
+            "PUT /Agent/ with a refused element answers its refusal and stores the other element" \
+            "PUT /Agent/ with one element changed at its staged commit answers 409 and stores the other" \
+            "a verb called inside a section of the same context throws for another id, and that id is writable afterwards"
           node scripts/ci/check-agent-write-lane.mjs report "$race_report" \
             "(a) an administrator's role \"admin\" committed while the agent's PATCH naming role \"agent\" is paused stays committed" \
             "(b) an administrator's deactivation committed while the agent's PATCH is paused leaves the agent deactivated"
