@@ -247,6 +247,21 @@ export function noteMemoryDelete(id: string): void {
   if (typeof id === "string" && id.length > 0) record({ kind: "delete", id });
 }
 
+/** For a write whose hook call came before its commit and whose commit was
+ *  refused (flair#3524): index each of `ids` as the store holds it now, or
+ *  remove it when the store has no such row. */
+export async function noteStoredMemories(ids: readonly string[]): Promise<void> {
+  try {
+    for (const id of ids) {
+      const row = await (databases as any).flair.Memory.get(id, {});
+      if (row) noteMemoryUpsert(row);
+      else noteMemoryDelete(id);
+    }
+  } catch {
+    markBm25IndexStale("the rows of a refused write could not be read");
+  }
+}
+
 /** Force the next query to rebuild — used when the feed reports a change we
  *  cannot express incrementally (a resync/base-copy `reload` marker). */
 export function markBm25IndexStale(reason: string): void {

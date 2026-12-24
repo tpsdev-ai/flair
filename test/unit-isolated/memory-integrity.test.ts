@@ -23,6 +23,7 @@ import { describe, it, expect, beforeEach, mock, spyOn } from "bun:test";
 import { agentStore, middlewareCapture } from "../helpers/harper-mock.js";
 import { createFakeReplayNonceTable } from "../helpers/fake-replay-store.ts";
 import { memoryLockDouble } from "../helpers/memory-lock-double";
+import { stagingTransaction, storeRow } from "../helpers/staged-write-double";
 
 // Defensive: `bun test <dir>` runs every file in one process, and
 // resources/rate-limiter.ts reads process.env LAZILY (not cached at import
@@ -166,11 +167,11 @@ class BaseMemory {
   // response for free, so an assertion on `response.visibility` passed
   // whether or not Memory.ts actually put it there. Returning the real shape
   // is what makes those assertions mean something.
-  async post(content: any) {
+  async post(content: any, ctx?: any) {
     const id = content.id ?? `mock-${++idCounter}`;
     content.id = id; // mutate in place — matches real Harper create() semantics
     callOrder.push(`post:${id}`);
-    memoryStore.set(id, { ...content });
+    storeRow(ctx, BaseMemory.primaryStore, memoryStore, id, { ...content });
     return id;
   }
   async put(content: any) {
@@ -200,7 +201,7 @@ class BaseMemory {
   async patch(content: any) {
     const id = content?.id ?? (this as any)._targetId;
     const merged = { ...(memoryStore.get(id) ?? {}), ...content };
-    memoryStore.set(id, merged);
+    storeRow((this as any).getContext?.(), BaseMemory.primaryStore, memoryStore, id, merged);
     return { ...merged };
   }
   async delete(id: any) {
@@ -220,9 +221,7 @@ class BaseMemory {
     // A put made through a transaction's context is staged and applied when
     // that transaction commits (see the `transaction` stand-in below), so a
     // read outside the transaction does not see it before then.
-    const staged = ctx?.transaction?.open === 1 ? ctx.transaction.staged : undefined;
-    if (Array.isArray(staged)) staged.push(rec);
-    else memoryStore.set(content.id, rec);
+    storeRow(ctx, BaseMemory.primaryStore, memoryStore, content.id, rec);
     return rec;
   }
   static search(query: any) {
@@ -232,8 +231,8 @@ class BaseMemory {
   // callables (databases.flair.Memory.post/delete), mirroring how Memory.ts's
   // own pre-existing fetches use the static `get`. Real Harper's table is
   // static-callable, so the double must be too.
-  static async post(content: any, _ctx?: any) {
-    return new BaseMemory().post(content);
+  static async post(content: any, ctx?: any) {
+    return new BaseMemory().post(content, ctx);
   }
   static async patch(content: any) {
     const id = content?.id ?? content;
@@ -247,8 +246,9 @@ class BaseMemory {
   }
   static async delete(id: any, ctx?: any) {
     const key = typeof id === "string" ? id : id?.id;
-    ctx?.transaction?.writes.push({ key, store: BaseMemory.primaryStore, chainsStagedState: true, commit() {} });
-    memoryStore.delete(key);
+    const commit = () => { memoryStore.delete(key); };
+    if (ctx?.transaction?.open === 1) ctx.transaction.addWrite({ key, store: BaseMemory.primaryStore, chainsStagedState: true, commit });
+    else commit();
     return true;
   }
 }
@@ -335,7 +335,8 @@ const { resolveAllowedOwners: scopeAllowedOwners, resolveReadScope } = await imp
 
 function makeMemory(ctxRequest: any) {
   const r: any = new (Memory as any)();
-  r.getContext = () => ({ request: ctxRequest });
+  const ctx = { request: ctxRequest };
+  r.getContext = () => ctx;
   return r;
 }
 const agentCtx = (agentId: string, isAdmin = false) => ({ tpsAgent: agentId, tpsAgentIsAdmin: isAdmin });
@@ -379,31 +380,7 @@ const FINDING_A_REWORDED =
 // flair#1940: Harper assigns `transaction` onto the global at load, and the
 // Memory write path creates one when a caller has no request context, refusing
 // to run a write unwrapped. Provide it in this isolated mock.
-(globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
-  if (ctx?.transaction && ctx.transaction.open === 1) return cb(ctx.transaction);
-  // Static puts made through this context are staged, applied at commit and
-  // discarded on abort.
-  const snapshot = { getTimestamp: () => 1_700_000_000_000 };
-  const txn: any = {
-    writes: [], getReadTxn: () => snapshot,
-    open: 1, saveCommits: false, staged: [] as any[],
-    abort() { this.open = 0; this.staged = []; },
-    commit() {
-      this.open = 0;
-      for (const rec of this.staged) memoryStore.set(rec.id, rec);
-      this.staged = [];
-    },
-  };
-  const c = ctx && typeof ctx === "object" ? ctx : {};
-  c.transaction = txn;
-  let r: any;
-  try { r = cb(txn); } catch (e) { txn.abort(); throw e; }
-  if (r && typeof r.then === "function") {
-    return r.then((v: any) => { txn.commit(); return v; }, (e: any) => { txn.abort(); throw e; });
-  }
-  txn.commit();
-  return r;
-};
+(globalThis as any).transaction = stagingTransaction();
 
 describe("dedup co-gate — pure math (resources/dedup.ts)", () => {
   it("topic collision: shares vocabulary but is substantively distinct → LOW jaccard", () => {
@@ -462,7 +439,7 @@ describe("Memory.post — server-side dedup gate never suppresses a write", () =
     const memory: any = new (Memory as any)();
     memory.getContext = () => ctx;
     const stagedPost = spyOn(BaseMemory, "post").mockImplementation(async (content: any, shared: any) => {
-      shared.transaction.staged.push(structuredClone(content));
+      storeRow(shared, BaseMemory.primaryStore, memoryStore, content.id, structuredClone(content));
       return { id: content.id };
     });
     try {

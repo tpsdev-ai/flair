@@ -12,10 +12,10 @@
  * field differs from the row the request was validated against, at either
  * pre-commit check: before the row is built and staged, and again before the
  * commit. "Nothing was written" holds for a pre-commit refusal; a refusal by the
- * post-commit verification can follow a committed write. This re-PUT's final
- * confirmation and its commit are separate operations, so a change after the
- * final confirmation is not covered. The competitor below is a raw
- * operations-API `update`, which takes no Memory write lock.
+ * post-commit verification can follow a committed write. A change after the
+ * second check is refused at the commit (flair#3524); its cases are in
+ * older-write-guard-3524.test.ts. The competitor below is a raw operations-API
+ * `update`, which takes no Memory write lock.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -119,59 +119,6 @@ async function indexState(): Promise<{
   const res = await fetch(`${harper.httpURL}/HealthDetail`, { headers: { Authorization: basicAuth() } });
   expect(res.status).toBe(200);
   return (await res.json()).bm25 ?? {};
-}
-
-/** Insert a fresh string-id Memory row and wait until the change feed has
- *  APPLIED it to an index that was already `ready`. Ready alone does not prove
- *  the feed was drained: a rebuild by table scan admits a row whose feed event
- *  is still queued. Acceptance requires the same ready worker, unchanged
- *  `startedAt` and `built`, a larger index, and the row in the search results
- *  — properties of an incremental apply, not of a scan. A rebuild or an
- *  invalidation restarts the barrier with a fresh marker. */
-async function drainFeed(term: string): Promise<void> {
-  const deadline = Date.now() + 90_000;
-  for (;;) {
-    // Ready BEFORE the marker insert, so the marker can only enter through the
-    // feed; a scan rebuild admits it in `built` and is rejected below.
-    let before = await indexState();
-    while (Date.now() < deadline && (before.state !== "ready" || before.startedAt == null)) {
-      await search(term); // a query is what starts a rebuild of an empty index
-      before = await indexState();
-      if (before.state !== "ready") await new Promise((r) => setTimeout(r, 100));
-    }
-    if (before.state !== "ready" || before.startedAt == null) {
-      throw new Error(`the lexical index did not become ready: state ${JSON.stringify(before)}`);
-    }
-    const id = `frr2-drain-${Date.now()}-${randomUUID().slice(0, 8)}`;
-    await insertRow("Memory", {
-      id, agentId: owner.id, content: `${term} ${id}`, contentHash: id,
-      durability: "persistent", visibility: "shared", archived: false,
-      createdAt: new Date().toISOString(),
-    });
-    let seen = before;
-    let found = false;
-    while (Date.now() < deadline) {
-      const ids = await search(term);
-      const after = await indexState();
-      found = ids.includes(id);
-      if (after.state === "ready" && found &&
-        after.workerThreadId === before.workerThreadId &&
-        after.startedAt === before.startedAt &&
-        after.built === before.built &&
-        (after.size ?? 0) > (before.size ?? 0)) return;
-      seen = after;
-      // Any rebuild or invalidation since the snapshot: start over with a
-      // fresh marker under the same deadline.
-      if (after.state !== "ready" ||
-        after.workerThreadId !== before.workerThreadId ||
-        after.startedAt !== before.startedAt ||
-        after.built !== before.built) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`the lexical feed did not drain: state ${JSON.stringify(seen)}, barrier row found ${found}`);
-    }
-  }
 }
 
 /** Remove every marker a pause point may have left, so the next hold arms. */
@@ -331,30 +278,6 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     expect(after, "the refused explicit-null re-PUT changed the stored row").toEqual(before);
   }, 90_000);
 
-  it("an omitted-id re-PUT of a row stored with a single-element array id keeps the stored id", async () => {
-    const suffix = `${Date.now()}`;
-    const storedId = [`frr2-array-${suffix}`];
-    const address = storedId[0];
-    await insertRow("Memory", {
-      id: storedId, agentId: admin.id, content: `reindex array ${suffix}`, contentHash: address,
-      durability: "persistent", visibility: "shared", archived: false,
-      createdAt: new Date(Date.now() - 60_000).toISOString(), retrievalCount: 3,
-    });
-    const before = await readRow("Memory", address);
-    expect(before, "the array-id row was not stored").not.toBeNull();
-    expect(before?.id, "the row was not stored with the array id").toEqual(storedId);
-    const res = await reindexPutWithoutId(address, { retrievalCount: 9 });
-    const text = await res.clone().text();
-    expect(res.status, text.slice(0, 300)).toBe(204);
-    const after = await readRow("Memory", address);
-    expect(after?.id, "the re-PUT changed the stored id").toEqual(storedId);
-    expect(after?.retrievalCount, "the re-PUT's bookkeeping change was not stored").toBe(9);
-    // This row's non-string id makes the feed consumer drop the index to
-    // `empty`; drain it here — this row's events can invalidate the next case's
-    // index — before the next case starts.
-    await drainFeed("zebradrain");
-  }, 120_000);
-
   it("a sparse reindex re-PUT keeps the row's lexical entry (held feed)", async () => {
     const id = `frr2-lex-${Date.now()}`;
     const term = "zebraterm";
@@ -445,4 +368,26 @@ describe("flair#3476 — the _reindex re-PUT builds from the row it reads and re
     expect(row?.metadata, "the re-PUT dropped the stored metadata").toBe("v");
     expect(row?.retrievalCount, "the re-PUT did not store the supplied retrievalCount").toBe(7);
   }, 90_000);
+
+  // Last on purpose: this row's non-string id makes the feed consumer drop the
+  // lexical index to `empty` at some later time, and no case after it needs one.
+  it("an omitted-id re-PUT of a row stored with a single-element array id keeps the stored id", async () => {
+    const suffix = `${Date.now()}`;
+    const storedId = [`frr2-array-${suffix}`];
+    const address = storedId[0];
+    await insertRow("Memory", {
+      id: storedId, agentId: admin.id, content: `reindex array ${suffix}`, contentHash: address,
+      durability: "persistent", visibility: "shared", archived: false,
+      createdAt: new Date(Date.now() - 60_000).toISOString(), retrievalCount: 3,
+    });
+    const before = await readRow("Memory", address);
+    expect(before, "the array-id row was not stored").not.toBeNull();
+    expect(before?.id, "the row was not stored with the array id").toEqual(storedId);
+    const res = await reindexPutWithoutId(address, { retrievalCount: 9 });
+    const text = await res.clone().text();
+    expect(res.status, text.slice(0, 300)).toBe(204);
+    const after = await readRow("Memory", address);
+    expect(after?.id, "the re-PUT changed the stored id").toEqual(storedId);
+    expect(after?.retrievalCount, "the re-PUT's bookkeeping change was not stored").toBe(9);
+  }, 120_000);
 });

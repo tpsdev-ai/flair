@@ -213,14 +213,15 @@ export class BaseMemory {
   async post(content: any, ctx?: any) {
     const id = content.id ?? `mem-${Math.random().toString(36).slice(2)}`;
     content.id = id;
-    stageOrRun(ctx, () => harnessState.memoryStore.set(id, { ...content }));
+    stageOrRun(ctx, () => harnessState.memoryStore.set(id, { ...content }), { key: id, store: BaseMemory.primaryStore, stored: storedMemoryEntry(id) });
     return { ...content };
   }
   async patch(content: any) {
-    const id = content?.id ?? content;
-    const prev = harnessState.memoryStore.get(id) ?? {};
-    harnessState.memoryStore.set(id, { ...prev, ...content });
-    return { ...harnessState.memoryStore.get(id) };
+    const id = content?.id ?? this.getId?.() ?? content;
+    const merged = () => ({ ...(harnessState.memoryStore.get(id) ?? {}), ...content });
+    const result = merged();
+    stageOrRun((this as any).getContext?.(), () => harnessState.memoryStore.set(id, merged()), { key: id, store: BaseMemory.primaryStore, stored: storedMemoryEntry(id) });
+    return result;
   }
   async update(id: string, row: any, ctx?: any) {
     // Real Harper's `update` is an INCREMENTAL patch: it merges `row` into the

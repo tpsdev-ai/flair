@@ -198,10 +198,18 @@ export class WriteBackConflictError extends Error {
  *  a writer that runs {@link confirmCommittedRow} itself (Memory.put) catches it
  *  outside its transaction and answers with {@link storedRowChangedRefusal}. */
 export class CommittedRowChanged extends Error {
-  constructor() {
+  /** The answer when it leaves a commit Harper runs for the request, past any catch here. */
+  readonly statusCode = 409;
+  readonly code = "stored_row_changed";
+  /** Private, so that no copy, answer or log of the error carries it. */
+  readonly #row: any;
+  constructor(row?: any) {
     super("committed row changed after the write was staged");
     this.name = "CommittedRowChanged";
+    this.#row = row;
   }
+  /** The row the refused write was over, null for none (guardStagedWrite names it). */
+  get row(): any { return this.#row; }
 }
 
 /**

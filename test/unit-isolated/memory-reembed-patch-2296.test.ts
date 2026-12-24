@@ -19,6 +19,7 @@ let embedImpl: (text: string) => Promise<Array<number[]>> = async () => [[0.25, 
 let lexicalUpserts: any[] = [];
 mock.module("../../resources/bm25-index-service.ts", () => ({
   noteMemoryDelete: () => {},
+  noteStoredMemories: async () => {},
   noteMemoryUpsert: (row: any) => {
     lexicalUpserts.push(row);
   },

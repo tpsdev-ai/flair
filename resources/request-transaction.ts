@@ -122,8 +122,8 @@ export class StartTimeRefused extends Error {
  * What this does not cover: a writer that started earlier, keeps its older
  * version and commits after our last check can still be overwritten, including
  * by the OrgEvent sweep, as on Harper 5.3.6. A call site that must not do that
- * also calls guardStagedWrite (resources/staged-write-guard.ts); the Memory
- * PUT and PATCH and the skill version writer do not, and Harper 5.3.6 has the
+ * also calls guardStagedWrite (resources/staged-write-guard.ts), as the Memory
+ * PUT and PATCH do; the skill version writer does not, and Harper 5.3.6 has the
  * same window there.
  * Request-owned transactions are not changed here.
  *
@@ -154,9 +154,9 @@ export function keepStartTime(c: any): number {
   return start;
 }
 
-/** Marks a request context whose writes run at the same time (the elements of
- *  a list PUT): its `transaction` can be another element's, so those writes
- *  keep the time Harper gives them. A Symbol, so no request body can set it. */
+/** Marks the request context that the elements of a list PUT share: their
+ *  writes keep the time Harper gives them. Memory.put runs them one after the
+ *  other. A Symbol, so no request body can set it. */
 export const CONCURRENT_WRITES = Symbol("flair.concurrentWrites");
 
 /** Marks a context whose OPEN write transaction belongs to an in-process

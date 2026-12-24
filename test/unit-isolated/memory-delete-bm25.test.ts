@@ -251,3 +251,25 @@ describe("DELETE checks the identity from the original read", () => {
     });
   }
 });
+
+describe("flair#3524 — the index after a refused write", () => {
+  it("takes each row as the store holds it, removes one the store does not have, and is rebuilt when a row cannot be read", async () => {
+    const kept = seedMemory({ id: "mem-kept" });
+    expect(await lexicalIds()).toEqual([kept.id]);
+    bm25.noteMemoryUpsert({ ...kept, archived: true });
+    bm25.noteMemoryUpsert({ ...kept, id: "mem-refused" });
+    expect(await lexicalIds()).toEqual(["mem-refused"]);
+    await bm25.noteStoredMemories(["mem-refused", kept.id]);
+    expect(await lexicalIds()).toEqual([kept.id]);
+
+    bm25.noteMemoryUpsert({ ...kept, archived: true });
+    const failing = spyOn(databasesMock.flair.Memory, "get").mockImplementation(async () => { throw new Error("read failed"); });
+    try {
+      await bm25.noteStoredMemories([kept.id]);
+    } finally {
+      failing.mockRestore();
+    }
+    expect(bm25.bm25IndexStatus().state).toBe("empty");
+    expect(await lexicalIds()).toEqual([kept.id]);
+  });
+});
