@@ -14,9 +14,8 @@
  * test/unit-isolated/principal-add-invalid-id-2359.test.ts and
  * test/unit/mcp-enable-idp-principal-2359.test.ts.
  *
- * Harper strips a recognized property suffix: `/Agent/bad.id` targets `bad`. The
- * PUT/PATCH cases therefore use an over-long id, which the path parser keeps
- * whole. The collection POST cases carry the id in the body.
+ * The PUT/PATCH cases use an over-long id; an id with a dot in the path is in
+ * path-id-endings-3562.test.ts. The collection POST cases carry the id in the body.
  */
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import nacl from "tweetnacl";

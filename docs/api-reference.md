@@ -39,10 +39,10 @@ Flair is a Harper application. Two things become HTTP paths:
    The text after `/<TypeName>/` is the row id, dots included:
    `/Soul/<agentId>:style.json` names the row `<agentId>:style.json`, not the row
    `<agentId>:style` as JSON. Ask for a format with the `Accept` header and for
-   one column with `?select(<column>)`; `/Credential`, and `/Memory` for a
-   non-admin agent, answer that with the row. On `Memory`, `MemoryHostSource`,
-   `InstructionVersion` and `AgentKeyRegistration`, `GET /<TypeName>/<id>.<column>`
-   still addresses the row `<id>`.
+   one column with `?select(<column>)`; a table with its own read rule for agents
+   may answer that with the whole row or with 404. `Memory` is the exception:
+   `/Memory/<id>.<column>` addresses the row `<id>` on every method, and a write
+   to it is refused.
 2. **`export class Foo extends Resource`** in `resources/` — Harper mounts the
    class name as `/Foo`. Custom verbs are whatever the class implements
    (`post()` for actions, `get()` for reads).

@@ -3,10 +3,10 @@
 // Authorization must run on the readable set, not on the paged/projected result:
 // with N readable and M unreadable rows interleaved, `limit(k)` returns the first
 // min(k, N) readable rows and `offset` pages through exactly the readable set; a
-// `select`/single-property read returns a row the caller may read (owner and admin)
-// and nothing a non-owner may not. Rows are seeded through the administrator
-// operations API (InstructionVersion refuses every REST write), and the read path
-// is exercised over real HTTP.
+// `select` of one column returns it to a caller who may read the row and nothing to
+// one who may not. Rows are seeded through the administrator operations API
+// (InstructionVersion refuses every REST write), and the read path is exercised
+// over real HTTP.
 //
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import nacl from "tweetnacl";
@@ -164,7 +164,7 @@ describe("flair#2273 — read scope applies before paging and projection", () =>
     for (const id of UNREADABLE) expect(pages.flat()).not.toContain(id);
   }, 120_000);
 
-  test("select and single-property reads authorize the full row before projecting", async () => {
+  test("a select of one column authorizes the full row before projecting", async () => {
     const subject = `rs-skill-${sfx}`;
     const memId = `mem-${subject}`;
     const id = `skill:${subject}:1`;
@@ -179,7 +179,7 @@ describe("flair#2273 — read scope applies before paging and projection", () =>
     expect(ownerSelect.status, ownerSelect.text.slice(0, 200)).toBe(200);
     expect(JSON.parse(ownerSelect.text)).toBe(id);
 
-    const ownerProp = await call(OWNER, "GET", `${byId}.subjectType`);
+    const ownerProp = await call(OWNER, "GET", `${byId}?select(subjectType)`);
     expect(ownerProp.status, ownerProp.text.slice(0, 200)).toBe(200);
     expect(ownerProp.text.trim()).toBe("\"skill\"");
 
@@ -187,13 +187,13 @@ describe("flair#2273 — read scope applies before paging and projection", () =>
     const adminSelect = await call(ADMIN, "GET", `${byId}?select(id)`);
     expect(adminSelect.status).toBe(200);
     expect(JSON.parse(adminSelect.text)).toBe(id);
-    const adminProp = await call(ADMIN, "GET", `${byId}.subjectType`);
+    const adminProp = await call(ADMIN, "GET", `${byId}?select(subjectType)`);
     expect(adminProp.status).toBe(200);
     expect(JSON.parse(adminProp.text)).toBe("skill");
 
     // A non-owner may not, with or without a selection.
     expect((await call(OTHER, "GET", `${byId}?select(id)`)).status).toBe(404);
-    expect((await call(OTHER, "GET", `${byId}.subjectType`)).status).toBe(404);
+    expect((await call(OTHER, "GET", `${byId}?select(subjectType)`)).status).toBe(404);
 
     // A Soul row is readable by any verified agent, and its selection is honored.
     const soulId = `rs-soul-${sfx}`;
@@ -201,7 +201,7 @@ describe("flair#2273 — read scope applies before paging and projection", () =>
     const soulSelect = await call(OTHER, "GET", `/InstructionVersion/${encodeURIComponent(soulId)}?select(id)`);
     expect(soulSelect.status).toBe(200);
     expect(JSON.parse(soulSelect.text)).toBe(soulId);
-    const soulProp = await call(OTHER, "GET", `/InstructionVersion/${encodeURIComponent(soulId)}.subjectType`);
+    const soulProp = await call(OTHER, "GET", `/InstructionVersion/${encodeURIComponent(soulId)}?select(subjectType)`);
     expect(soulProp.status).toBe(200);
     expect(JSON.parse(soulProp.text)).toBe("soul");
   }, 120_000);

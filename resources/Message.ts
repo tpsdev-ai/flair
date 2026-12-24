@@ -21,6 +21,7 @@ import { resolveAgentAuth, allowVerified } from "./agent-auth.js";
 import { makeAuthGate, makeScopedSearch, FORBIDDEN, UNAUTH, NOT_FOUND } from "./record-type-kit.js";
 import { localInstanceId } from "./instance-identity.js";
 import { refuseRewrittenAgentId } from "./path-id-rewrite.js";
+import { wholePathId } from "./path-id.js";
 import {
   relaySend,
   relayInbox,
@@ -225,5 +226,4 @@ export class MessageSweep extends Resource {
 
 // flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
 import { admitResourceSubscriptions } from "./subscribe-admission.js";
-import { wholePathId } from "./path-id.js";
 admitResourceSubscriptions(MessageAck, MessageDeadLetter, MessageInbox, MessageSweep);

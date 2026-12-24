@@ -3,10 +3,10 @@
  * path names (flair#3562).
  *
  * Harper's own `parsePath` cuts an id at its first dot for a content type or a
- * column, so a write to `x.json` reaches the row `x`. resources/path-id.ts has
- * the two rules a table class may use instead. This file reads the sources: a
- * class added without a rule fails here, and so does an `@export` table without
- * a class. The behaviour is in test/integration/path-id-endings-3562.test.ts.
+ * column, so a write to `x.json` reaches the row `x`. resources/path-id.ts says
+ * what a table class sets instead. This file reads the sources: a class added
+ * without a rule fails here, and so does an `@export` table without a class. The
+ * behaviour is in test/integration/path-id-endings-3562.test.ts.
  */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
@@ -17,9 +17,8 @@ import { resourceClasses, type ResourceClass } from "../helpers/owner-scoped-res
 const ROOT = join(import.meta.dir, "..", "..");
 const RESOURCES = join(ROOT, "resources");
 const WHOLE_ID = "static parsePath = wholePathId;";
-const COLUMN_RULE = "static parsePath(path: string, _context: unknown, query: unknown) { return super.parsePath(path, undefined, query); }";
-/** Memory has its own rule for a column after the dot; the others refuse every write over REST. */
-const COLUMN_RULE_TABLES = ["AgentKeyRegistration", "InstructionVersion", "Memory", "MemoryHostSource"];
+/** Memory has its own rule for a column after the dot (resources/memory-id-guard.ts). */
+const MEMORY_RULE = "static parsePath(path: string, _context: unknown, query: unknown) { return super.parsePath(path, undefined, query); }";
 
 const tableClasses = resourceClasses(RESOURCES).filter((c) => c.table !== null);
 
@@ -47,14 +46,14 @@ describe("each table served over REST says which row a path names (#3562)", () =
 
   for (const c of tableClasses) {
     test(`${c.className} (${c.file}) sets parsePath to its rule`, () => {
-      expect(parsePathSource(c)).toBe(COLUMN_RULE_TABLES.includes(c.table as string) ? COLUMN_RULE : WHOLE_ID);
+      expect(parsePathSource(c)).toBe(c.table === "Memory" ? MEMORY_RULE : WHOLE_ID);
     });
   }
 
   test("each @export table has such a class", () => {
     const exported = readdirSync(join(ROOT, "schemas")).filter((f) => f.endsWith(".graphql")).flatMap((f) =>
-      [...readFileSync(join(ROOT, "schemas", f), "utf8").matchAll(/^type\s+(\w+)\s+@table\b([^{]*)\{/gm)]
-        .filter(([, , directives]) => /@export\b/.test(directives))
+      [...readFileSync(join(ROOT, "schemas", f), "utf8").matchAll(/^type\s+(\w+)\s+([^{]*)\{/gm)]
+        .filter(([, , directives]) => /@table\b/.test(directives) && /@export\b/.test(directives))
         .map(([, table]) => table));
     expect(exported.length).toBeGreaterThan(10);
     const served = new Set(tableClasses.map((c) => c.table));

@@ -171,18 +171,24 @@ describe("a path names the row with that whole id (#3562)", () => {
   }
 
   for (const c of CASES.filter((x) => x.writer === "nobody")) {
-    test(`${c.table}: GET of x.json answers with that row; x.${c.column} still answers with the column of x`, async () => {
-      const x = newId(c);
-      for (const ending of CONTENT_ENDINGS) {
-        await insert(c.table, c.row(`${x}${ending}`, agentA.id));
-        const got = await send("admin", "GET", c.table, `${x}${ending}`);
+    for (const ending of [...CONTENT_ENDINGS, `.${c.column}`, "-json"]) {
+      test(`${c.table}: GET of x${ending} answers with that row, and POST, PUT, PATCH and DELETE are refused with 403`, async () => {
+        const x = newId(c);
+        const named = `${x}${ending}`;
+        await insert(c.table, c.row(x, agentA.id), c.row(named, agentA.id));
+        const before = [await stored(c, x), await stored(c, named)];
+        const got = await send("admin", "GET", c.table, named);
         expect(got.status, got.text.slice(0, 200)).toBe(200);
-        expect(JSON.parse(got.text)[c.pk ?? "id"]).toBe(`${x}${ending}`);
-      }
-      await insert(c.table, c.row(x, agentA.id));
-      const column = await send("admin", "GET", c.table, `${x}.${c.column}`);
-      expect([column.status, column.text]).toEqual([200, JSON.stringify(c.row(x, agentA.id)[c.column])]);
-    }, 60_000);
+        expect(JSON.parse(got.text)[c.pk ?? "id"]).toBe(named);
+        for (const caller of ["admin", agentA] as const) {
+          for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+            const res = await send(caller, method, c.table, named, method === "DELETE" ? undefined : c.row(named, agentA.id));
+            expect(res.status, `${method}: ${res.text.slice(0, 200)}`).toBe(403);
+          }
+        }
+        expect([await stored(c, x), await stored(c, named)]).toEqual(before);
+      }, 60_000);
+    }
   }
 
   for (const c of CASES.filter((x) => x.owned)) {

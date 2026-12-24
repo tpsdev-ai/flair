@@ -10,7 +10,8 @@
  *      id that contains `/` is refused and the row is unchanged, while an
  *      owner's mutation of a slash-containing id succeeds; a non-owner PATCH of an
  *      id that ends in `.json` answers the middleware's own named 503 when its
- *      stored-owner read of that id fails.
+ *      stored-owner read of that id fails, and one of `/Memory/<id>.<column>` when
+ *      its read of `<id>` fails.
  *   2. Routed resource name. The OAuth rate-limit policy and the public-path
  *      allowance decide on the resource Harper routes to, including its
  *      file-type-suffix fallback: a suffixed form of a rate-limited route is
@@ -300,6 +301,26 @@ describe("(1) the owner guard decides on the full routed record id", () => {
       disarm();
     }
     expect(await readRow("Asset", id, ["id", "agentId", "memoryId"]), "the PATCH changed the other-owned row").toEqual(before);
+  }, 60_000);
+
+  it("a non-owner PATCH of `/Memory/<id>.summary` is decided by the middleware's stored-owner read of `<id>`", async () => {
+    // Memory keeps Harper's rule for a column after the dot, so this path names
+    // the row `<id>`. The failure is armed for `<id>` only: a middleware that read
+    // the owner of the text in the path would not answer its named 503.
+    const id = `${LOAD_FAILURE_MARKER}-column-${randomUUID()}`;
+    await seed("Memory", { id, agentId: other.id, content: "victim", summary: "s", durability: "standard", createdAt: NOW, updatedAt: NOW });
+    const before = await readRow("Memory", id, ["id", "agentId", "summary"]);
+    expect(before?.agentId, "the other-owned row was not seeded").toBe(other.id);
+
+    arm(id);
+    try {
+      const res = await signed(owner, "PATCH", `/Memory/${id}.summary`, { summary: "changed" });
+      expect(res.status, `/Memory/${id}.summary → ${res.status}: ${res.body.slice(0, 200)}`).toBe(503);
+      expect(JSON.parse(res.body).error, "must answer with the middleware's named refusal").toBe("owner_lookup_failed");
+    } finally {
+      disarm();
+    }
+    expect(await readRow("Memory", id, ["id", "agentId", "summary"]), "the PATCH changed the other-owned row").toEqual(before);
   }, 60_000);
 
   it("a non-admin mutation of a trailing-slash collection target is not decided as the row whose id ends in `/`", async () => {

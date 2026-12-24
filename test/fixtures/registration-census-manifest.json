@@ -356,7 +356,7 @@
         "dist/resources/AgentKeyRegistration.js#AgentKeyRegistration"
       ],
       "static": [
-        "AgentKeyRegistration parsePath",
+        "AgentKeyRegistration parsePath=assigned",
         "AgentKeyRegistration @table.static",
         "Resource @Resource.static"
       ],
@@ -914,7 +914,7 @@
         "dist/resources/InstructionVersion.js#InstructionVersion"
       ],
       "static": [
-        "InstructionVersion parsePath",
+        "InstructionVersion parsePath=assigned",
         "InstructionVersion @table.static",
         "Resource @Resource.static"
       ],
@@ -1205,7 +1205,7 @@
         "dist/resources/MemoryHostSource.js#MemoryHostSource"
       ],
       "static": [
-        "MemoryHostSource parsePath",
+        "MemoryHostSource parsePath=assigned",
         "MemoryHostSource @table.static",
         "Resource @Resource.static"
       ],

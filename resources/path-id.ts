@@ -7,16 +7,14 @@
  * addresses the row named before the dot. A write to `x.json` then reaches the
  * row `x`.
  *
- * Every exported table class therefore sets its own `parsePath`, in one of two
- * forms (test/unit/path-id-coverage-3562.test.ts checks each class):
+ * Every exported table class therefore sets its own `parsePath`
+ * (test/unit/path-id-coverage-3562.test.ts checks each class):
  *
  *   - `static parsePath = wholePathId;` — the path is the row id.
- *   - `static parsePath(path, _context, query) { return super.parsePath(path, undefined, query); }`
- *     — a content-type name stays in the id, and Harper's column rule applies.
- *     Harper looks for a content type only when it is given a request context.
- *     For Memory, which has its own rule for a column after the dot
- *     (memory-id-guard.ts), and for the tables whose rows cannot be written
- *     over REST.
+ *   - Memory alone calls Harper's `parsePath` without the request context. Harper
+ *     looks for a content type only when it is given one, so a content-type name
+ *     stays in the id, and a column after the dot is still cut off: Memory has
+ *     its own rule for such a path (memory-id-guard.ts).
  *
  * A caller asks for a content type with the `Accept` header.
  *

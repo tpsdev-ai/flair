@@ -12,10 +12,11 @@
  */
 import { databases } from "harper";
 import { allowAdmin } from "./agent-auth.js";
+import { wholePathId } from "./path-id.js";
 
 export class AgentKeyRegistration extends (databases as any).flair.AgentKeyRegistration {
-  /** A content-type name stays in the row id; a column after the dot is Harper's rule (path-id.ts, flair#3562). */
-  static parsePath(path: string, _context: unknown, query: unknown) { return super.parsePath(path, undefined, query); }
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
 
   allowRead(): Promise<boolean> {
     return allowAdmin((this as any).getContext?.());
