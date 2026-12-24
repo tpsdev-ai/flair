@@ -5,13 +5,14 @@
 // a content type (`json`, `csv`, …), a name every JavaScript object has
 // (`constructor`) or a column, so a request for `x.json` reached the row `x`.
 // Each case stores a row `x`, sends requests for `x<ending>`, and compares the
-// stored row `x` afterwards (without its vector fields, see `stored`).
+// whole stored row `x` afterwards.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import nacl from "tweetnacl";
 import { ensureFlairAgentRole, ensureFlairAgentUser } from "../../src/cli";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
+import { getModelId } from "../../resources/embeddings-provider.ts";
 import { resourceClasses } from "../helpers/owner-scoped-resource-inventory";
 
 const NOW = "2026-01-01T00:00:00.000Z";
@@ -88,16 +89,19 @@ async function operation(op: Row): Promise<string> {
   return text;
 }
 
-const insert = (table: string, ...records: Row[]) => operation({ operation: "insert", database: "flair", table, records });
-
 /**
- * The stored row as JSON; "[]" when there is none. Without the three vector
- * fields: the embedding migration writes them to a Memory row that has no
- * vector, at a time no request here decides.
+ * A Memory row gets the current model's stamp: the embedding migration, which runs
+ * in the background, writes to every row without it (its vector fields, `updatedAt`
+ * and an `instanceToken`), at a time no request here decides.
  */
+const insert = (table: string, ...records: Row[]) => operation({
+  operation: "insert", database: "flair", table,
+  records: table === "Memory" ? records.map((record) => ({ ...record, embeddingModel: getModelId() })) : records,
+});
+
+/** The whole stored row as JSON; "[]" when there is none. */
 async function stored(c: TableCase, id: string): Promise<string> {
-  const rows = JSON.parse(await operation({ operation: "search_by_value", database: "flair", table: c.table, search_attribute: c.pk ?? "id", search_value: id, get_attributes: ["*"] })) as Row[];
-  return JSON.stringify(rows.map(({ embedding: _e, embeddingModel: _m, embeddedContentHash: _h, ...row }) => row));
+  return operation({ operation: "search_by_value", database: "flair", table: c.table, search_attribute: c.pk ?? "id", search_value: id, get_attributes: ["*"] });
 }
 
 async function send(caller: Caller, method: string, table: string, id: string, body?: unknown): Promise<{ status: number; text: string }> {
