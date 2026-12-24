@@ -213,8 +213,8 @@ export function isForbiddenOwnerMutation(
  * One constructor for every place the rule is enforced — the auth middleware
  * for `/<Table>/<id>` routes, resources/owner-scoped-write-policy.ts for a
  * non-admin addressed write (POST/PUT/PATCH/DELETE to `/<Table>/<id>`) to an
- * owner-scoped table, and resources/relay-ops.ts for a Message POST to the
- * collection that reuses an existing message id. Carries no stored-row content.
+ * owner-scoped table, resources/relay-ops.ts for a collection Message POST that
+ * reuses a message id, and resources/Memory.ts. Carries no stored-row content.
  */
 export function ownerMutationRefusal(table: string): Response {
   return new Response(JSON.stringify({

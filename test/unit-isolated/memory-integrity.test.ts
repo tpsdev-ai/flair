@@ -2650,11 +2650,23 @@ describe("flair#1965 r2 — Memory PUT resolves the URL-bound target; PATCH crea
 
   it("PATCH that CREATES a row (URL target has no stored row) stamps the local instance id", async () => {
     instanceRow = { id: "flair_local_test" };
-    const m: any = makeMemory(agentCtx("agent-1"));
+    // Only an administrator or an internal caller creates a row with a PATCH.
+    const m: any = makeMemory(agentCtx("agent-1", true));
     m._targetId = "mem-patch-create";
     const res: any = await m.patch({ agentId: "agent-1", content: "brand new via patch, long enough for the gate." });
     expect(res instanceof Response).toBe(false);
     expect(memoryStore.get("mem-patch-create").originatorInstanceId).toBe("flair_local_test");
+  });
+
+  it("an internal PATCH creates a row and changes an agent's row (flair#3524)", async () => {
+    const internal = { __flairInternal: true };
+    for (const content of ["brand new via patch, long enough for the gate.", "changed via patch, long enough for the gate."]) {
+      const m: any = makeMemory(internal);
+      m._targetId = "mem-patch-internal";
+      const res: any = await m.patch({ agentId: "agent-1", content });
+      expect(res instanceof Response).toBe(false);
+      expect(memoryStore.get("mem-patch-internal")).toMatchObject({ agentId: "agent-1", content });
+    }
   });
 });
 

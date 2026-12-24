@@ -11,7 +11,8 @@ import { patchRecord, withDetachedTxn } from "./table-helpers.js";
 import { annotatedCallerIsAdmin, resolveAgentAuth, type AgentAuthVerdict } from "./agent-auth.js";
 import { policyDecisionOrAnswer } from "./principal-policy.js";
 import { guardAuthorityFields } from "./authority-field-guard.js";
-import { isForbiddenOwnerMutation } from "./record-owner-guard.js";
+import { isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
+import { patchCreateRefusal } from "./table-patch-policy.js";
 import { guardOwnerFieldImmutable } from "./owner-field-guard.js";
 import { ownerChangedRefusal } from "./owner-delete-recheck.js";
 import { applyFederationBookkeeping, applyOriginatorInstanceId, dropClientFederationBookkeeping, keepStoredOriginator, resolveStoredRow, stampOriginatorOnCreate } from "./originator-instance.js";
@@ -2769,7 +2770,15 @@ export class Memory extends (databases as any).flair.Memory {
     if (contentSuffixDenial) return contentSuffixDenial;
     const attributeAddressDenial = refuseMemoryAttributeAddress(writeTargetIds(this, content), context);
     if (attributeAddressDenial) return attributeAddressDenial;
-    const authorityDenial = await guardAuthorityFields(() => super.get(), content, "Memory");
+    // flair#3524: a POST of a reserved seed id writes over its stored row, so
+    // its authority guard decides on that committed row, read here under the
+    // lock. Any other POST creates a row, without the stored row's authority
+    // fields.
+    const inPlaceTarget = writeTargetIds(this, content).find((id) => isReservedSeedId("Memory", id));
+    const inPlace = inPlaceTarget === undefined ? null
+      : await resolveStoredRow(null, "Memory", { id: String(inPlaceTarget) }, () => super.get(), {});
+    if (inPlace?.denial) return inPlace.denial;
+    const authorityDenial = await guardAuthorityFields(() => inPlace ? inPlace.row : super.get(), content, "Memory");
     if (authorityDenial) return authorityDenial;
     // Rate limiting — use authenticated agent ID, not client-supplied body field
     const ctx = (this as any).getContext?.();
@@ -3402,17 +3411,25 @@ export class Memory extends (databases as any).flair.Memory {
       // in its caller's transaction.
       if (!locked) keepStartTime(c);
       const existingForSkill = resolvedStored.row;
+      // flair#3524: the ownership check before the lock read an earlier row. The
+      // same rule and refusal apply to the row read here.
+      const auth = await resolveAgentAuth(ctx);
+      if (auth.kind === "agent" && !auth.isAdmin &&
+          isForbiddenOwnerMutation(existingForSkill, RECORD_TYPES.Memory.ownerField, auth.agentId)) {
+        return ownerMutationRefusal("Memory");
+      }
       if (!reembedRequest) {
         const { vector, stamp } = suppliedVectorFlags(content, existingForSkill);
         if (vector || stamp) {
-          discardSuppliedVector(content as Record<string, any>, await resolveAgentAuth(ctx), { vector, stamp }, existingForSkill);
+          discardSuppliedVector(content as Record<string, any>, auth, { vector, stamp }, existingForSkill);
         }
       }
-      // Authorize inside the transaction: the authority then owner guards read
-      // the stored row from this transaction's own snapshot.
-      const authorityDenial = await guardAuthorityFields(() => super.get(), content, "Memory");
+      // Authorize inside the transaction: the authority then owner guards decide
+      // on the row read above. `super.get()` would return the record Harper
+      // loaded before this request took the lock (flair#3524).
+      const authorityDenial = await guardAuthorityFields(() => existingForSkill, content, "Memory");
       if (authorityDenial) return authorityDenial;
-      const denial = await guardOwnerFieldImmutable(this, () => super.get(), content, "agentId");
+      const denial = await guardOwnerFieldImmutable(this, () => existingForSkill, content, "agentId");
       if (denial) return denial;
       // Preserve stored visibility on updates before applying write policy: a
       // null is no change (PATCH merges), and a present value goes through the
@@ -3435,15 +3452,12 @@ export class Memory extends (databases as any).flair.Memory {
             { status: 400, headers: { "content-type": "application/json" } },
           );
         }
-        // The stored row the tier guard compares against: the row this
-        // transaction's first read resolved. When the resolver found no
-        // URL-bound id to read by (an in-process harness), fall back to the
-        // resource's own bound-record read so an update still consults the
-        // stored visibility.
-        const stored = existingForSkill ?? ((await super.get()) as any);
+        // The stored row the tier guard compares against is the row this
+        // transaction's first read resolved; patch() refuses a PATCH without an
+        // id, so that read always had one to read by.
         const tierError = assertVisibilityAllowedForDurability(
-          content.durability ?? stored?.durability,
-          content.visibility ?? stored?.visibility,
+          content.durability ?? existingForSkill?.durability,
+          content.visibility ?? existingForSkill?.visibility,
         );
         if (tierError) {
           return new Response(
@@ -3487,11 +3501,6 @@ export class Memory extends (databases as any).flair.Memory {
       // compares the token; a storage Response returns before that read.
       if (reembedRequest) {
         if (!existingForSkill) return NOT_FOUND();
-        const auth = await resolveAgentAuth((this as any).getContext?.());
-        if (auth.kind === "agent" && !auth.isAdmin &&
-            isForbiddenOwnerMutation(existingForSkill, RECORD_TYPES.Memory.ownerField, auth.agentId)) {
-          return FORBIDDEN("forbidden: cannot write memory owned by another agent");
-        }
         const embedText = skillEmbedText(existingForSkill);
         if (typeof embedText !== "string" || embedText.length === 0) {
           return Response.json({ error: "reembed_no_text", message: "the stored row has no text to embed" }, { status: 422 });
@@ -3530,8 +3539,6 @@ export class Memory extends (databases as any).flair.Memory {
       // there is no new write to attribute. See resources/provenance.ts
       // (isSemanticPatch / MEMORY_SEMANTIC_FIELDS) for the field set.
       if (isSemanticPatch(content, existingForSkill, MEMORY_SEMANTIC_FIELDS)) {
-        const ctx = (this as any).getContext?.();
-        const auth = await resolveAgentAuth(ctx);
         content.provenance = buildProvenance(
           auth,
           content.createdAt ?? existingForSkill?.createdAt,
@@ -3543,9 +3550,9 @@ export class Memory extends (databases as any).flair.Memory {
       // has NO stored row is a CREATE when it reaches the table — Harper's patch
       // path has no existing-row requirement — so it must stamp the local id
       // rather than leave the new row un-stamped. Only an administrator's or a
-      // trusted internal PATCH gets that far; the table guard
-      // (resources/table-patch-policy.ts) refuses the rest. See
-      // resources/originator-instance.ts.
+      // trusted internal PATCH gets that far; the refusal before super.patch()
+      // below and the table guard (resources/table-patch-policy.ts) stop the
+      // rest. See resources/originator-instance.ts.
       await applyOriginatorInstanceId(content, existingForSkill);
       // flair#3293: Harper adds the primary key to a row a PATCH creates only
       // when the body carries it, so a create sets `id` to the URL-bound target.
@@ -3656,6 +3663,11 @@ export class Memory extends (databases as any).flair.Memory {
           previous: existingForSkill ?? null,
         }
         : null;
+      // flair#3524: super.patch() refuses to create a row by the record Harper
+      // loaded before the lock. The same refusal applies when the read above
+      // found no row; an administrator or an internal caller may create one.
+      const createRefusal = existingForSkill ? null : patchCreateRefusal("Memory", auth);
+      if (createRefusal) throw createRefusal;
       // flair#2478 slice 1: the ordinary PATCH runs in the transaction this call
       // already owns (opened in patchLocked); super.patch joins it, so the row
       // write commits when this callback returns, before the write lock releases.
@@ -4013,10 +4025,10 @@ export class Memory extends (databases as any).flair.Memory {
         if (!locked && !composed && !c[CONCURRENT_WRITES]) keepStartTime(c);
         const preExisting = resolvedExisting.row;
         // Authorize inside the transaction: the owner-field then authority guards
-        // read the stored row from this transaction's own snapshot.
-        const __ownerDenial = await guardOwnerFieldImmutable(this, () => super.get(), content, "agentId");
+        // decide on the row read above, as in patchLocked.
+        const __ownerDenial = await guardOwnerFieldImmutable(this, () => preExisting, content, "agentId");
         if (__ownerDenial) return __ownerDenial;
-        const authorityDenial = await guardAuthorityFields(() => super.get(), content, "Memory");
+        const authorityDenial = await guardAuthorityFields(() => preExisting, content, "Memory");
         if (authorityDenial) return authorityDenial;
         // Create/update ownership (same rule as post): a non-admin agent may only
         // write memories it owns, via resolveAgentAuth (gate annotation), not
