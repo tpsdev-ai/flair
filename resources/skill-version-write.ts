@@ -771,9 +771,10 @@ async function confirmSkillUpdate(args: {
 }
 
 /** A skill write's outcome. `confirm` is the pre-confirmation work a caller may
- *  run after its Memory lock releases (flair#2645). */
+ *  run after its Memory lock releases (flair#2645); `journal` holds its writes, for a
+ *  caller that undoes them itself (the DELETE, flair#3569). */
 export type SkillWriteOutcome =
-  | { ok: true; result: any; version: string; confirm?: () => Promise<Response | null> }
+  | { ok: true; result: any; version: string; journal?: WriteJournal; confirm?: () => Promise<Response | null> }
   | { ok: false; response: Response };
 
 /**
@@ -802,16 +803,16 @@ export async function runSkillVersionWrite(args: RunSkillVersionWriteArgs): Prom
       const confirm = result.confirm;
       return {
         ...result,
-        confirm: async () => {
+        // In the write's journal: a repeated close is undone with the successor it belongs to (flair#3569).
+        confirm: () => journal.run(async () => {
           const denial = await confirm();
-          if (!denial) return null;
+          if (!denial || journal.compensationAttempted) return denial;
           // The caller released the write's Memory locks before this ran.
-          const failure = await compensateUnlandedSkillUpdate({ ctx: args.ctx, journal });
-          return failure ?? denial;
-        },
+          return (await compensateUnlandedSkillUpdate({ ctx: args.ctx, journal })) ?? denial;
+        }),
       };
     }
-    return result;
+    return result.ok ? { ...result, journal } : result;
   } finally {
     restoreCreated();
   }

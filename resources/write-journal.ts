@@ -37,11 +37,24 @@ function materialize(value: any, seen = new WeakMap<object, any>()): any {
 }
 const copy = (value: any) => value == null ? undefined : materialize(value);
 const equal = (a: any, b: any) => isDeepStrictEqual(copy(a), copy(b));
+const live = (row: any): boolean => !!row && row.archived !== true && !row.validTo &&
+  (row.expiresAt == null || (typeof row.expiresAt === "string" && Date.parse(row.expiresAt) > Date.now()));
 function undoable(entry: Entry, current: any): boolean {
   if (!equal(current, entry.after)) return false;
   if (entry.before !== undefined || !entry.after?.tags?.includes("skill")) return true;
-  return current && current.archived !== true && !current.validTo &&
-    (current.expiresAt == null || (typeof current.expiresAt === "string" && Date.parse(current.expiresAt) > Date.now()));
+  return live(current);
+}
+/** Did this write end a row that was open? Its undo follows the stored row, not `after` (flair#3569). */
+const isClose = (entry: Entry): boolean => !!entry.before && !entry.before.validTo && !!entry.after?.validTo;
+/** `current` without the close: each field that still holds what the close put there goes back, every other one stays. */
+function reopened(entry: Entry, current: any): any {
+  const row = copy(current);
+  for (const key of new Set([...Object.keys(entry.before), ...Object.keys(entry.after)])) {
+    if (!equal(row[key], entry.after[key])) continue;
+    if (Object.hasOwn(entry.before, key)) row[key] = entry.before[key];
+    else delete row[key];
+  }
+  return row;
 }
 
 /** Captures every addWrite in the owned transaction, including caller hooks. */
@@ -150,14 +163,31 @@ export class WriteJournal {
     }
   }
 
-  async undo(ctx: any, transact: <T>(ctx: any, fn: (shared: any) => Promise<T>) => Promise<T>): Promise<boolean> {
+  /**
+   * Take back this journal's writes, newest first; `closesOnly` leaves out every
+   * other write. True when the stored rows confirm it. A close is undone by the
+   * stored row (flair#3569): one that no longer has this close's `validTo` was set
+   * by another write since, and nothing is left to undo for it. A closed row comes
+   * after all others, and stays closed while the version that replaced it is live.
+   */
+  async undo(ctx: any, transact: <T>(ctx: any, fn: (shared: any) => Promise<T>) => Promise<T>, closesOnly = false): Promise<boolean> {
     return active.run(null, async () => {
       this.assertCoverage();
       let confirmed = true;
-      const undone = new Map<any, Map<any, { read: (ctx: any) => Promise<any>; entry: Entry }>>();
+      const undone = new Map<any, Map<any, { read: (ctx: any) => Promise<any>; entry: Entry; settled: (value: any) => boolean }>>();
       const versions = new Map<any, Map<any, number | undefined>>();
-      for (const entry of [...this.entries].reverse()) {
-        if (!entry.applied) continue;
+      // Of several closes of one row only the newest counts: an older one holds an older state of the row.
+      const closes = this.entries.filter((entry) => entry.applied && isClose(entry)).reverse();
+      const closeOf = ({ operation }: Entry) => closes.find((other) =>
+        other.operation.store === operation.store && other.operation.key === operation.key);
+      const pending = [...this.entries.filter((entry) => closeOf(entry) && (!isClose(entry) || closeOf(entry) === entry)),
+        ...this.entries.filter((entry) => !closeOf(entry))];
+      let retries = 2;
+      while (pending.length) {
+        const entry = pending.pop()!;
+        const close = isClose(entry);
+        if (!entry.applied || (closesOnly && !close)) continue;
+        const settled = (value: any) => close ? value != null && value.validTo !== entry.after.validTo : equal(value, entry.before);
         const { operation } = entry;
         const table: any = Object.values(databases as any).flatMap((db: any) => Object.values(db))
           .find((t: any) => t?.primaryStore === operation.store);
@@ -177,21 +207,27 @@ export class WriteJournal {
         if (restore) await pause(txnPausePoint("skill-update-pointer-restore-start"));
         try {
           const current = await read({});
-          if (!undoable(entry, current)) {
+          if (close && settled(current)) continue;
+          const successors = this.entries.filter((other) => other.operation.store === operation.store && other.after?.supersedes === operation.key);
+          const replaced = () => successors.some((other) =>
+            live(operation.store.getEntry(other.operation.key, { uncachedRead: true })?.value));
+          const expected = (value: any) => close ? current != null && equal(value, current) && !replaced() : undoable(entry, value);
+          if (!expected(current)) {
             if (pointer && current?.hostSource != null) this.pointerChanged = true;
             confirmed = false; continue;
           }
           const journal = this;
           let undoVersion: number | undefined;
+          const target = close ? reopened(entry, current) : entry.before;
           const expectedVersion = versions.get(operation.store)?.get(operation.key) ?? entry.version;
           await transact(ctx, async (shared) => {
             const stored = await read(shared);
-            if (!undoable(entry, stored)) throw new Error("write journal: undo target changed");
+            if (!expected(stored)) throw new Error("write journal: undo target changed");
             const guard = {
               store: operation.store, key: operation.key, reloadCommitBase: true, entry: undefined as any,
               commit(time: number, value: any) {
                 undoVersion = time;
-                if (!undoable(entry, value?.value) || (value && value.version !== expectedVersion)) {
+                if (!expected(value?.value) || (!close && value && value.version !== expectedVersion)) {
                   if (pointer && value?.value?.hostSource != null) journal.pointerChanged = true;
                   throw new Error("write journal: undo target changed");
                 }
@@ -199,24 +235,34 @@ export class WriteJournal {
             };
             shared.transaction.addWrite(guard);
             if (guard.entry === undefined) guard.entry = null;
+            // Harper runs `guard` when it is staged, and again only if the commit conflicts, as it does with a newer
+            // write of this row. A successor is another row, so it is asked by a write that Harper runs at the commit.
+            if (close) for (const other of successors) shared.transaction.addWrite({
+              store: operation.store, key: other.operation.key, entry: null, deferSave: true,
+              commit() { if (replaced()) throw new Error("write journal: undo target changed"); },
+            });
             if (entry.before === undefined) await raw.delete.call(table, operation.key, shared);
             else if (restore) await restorePointerRowIfAbsent(copy(entry.before), shared);
-            else await raw.put.call(table, copy(entry.before), shared);
+            else await raw.put.call(table, copy(target), shared);
             if (version) await pause(txnPausePoint("skill-journal-version-rollback-staged"));
+            if (close) await pause(txnPausePoint("skill-journal-close-rollback-staged"));
             if (restore) await pause(txnPausePoint("skill-update-pointer-restore-staged"));
           });
           if (version) await pause(txnPausePoint("skill-journal-version-rollback-committed"));
           if (successor) await pause(txnPausePoint("skill-update-successor-rollback-committed"));
-          if (!equal(await read({}), entry.before)) confirmed = false;
+          if (close) await pause(txnPausePoint("skill-journal-close-rollback-committed"));
+          if (!settled(await read({}))) confirmed = false;
           const committedEntry = operation.store.getEntry(operation.key, { uncachedRead: true });
-          if (committedEntry && committedEntry.version !== undoVersion) confirmed = false;
+          if (!close && committedEntry && committedEntry.version !== undoVersion) confirmed = false;
           let byKey = undone.get(operation.store);
           if (!byKey) undone.set(operation.store, byKey = new Map());
-          byKey.set(operation.key, { read, entry });
+          byKey.set(operation.key, { read, entry, settled });
           let byVersion = versions.get(operation.store);
           if (!byVersion) versions.set(operation.store, byVersion = new Map());
           byVersion.set(operation.key, undoVersion);
         } catch {
+          // Another write changed the row under this undo: decide again on what is stored now.
+          if (close && retries-- > 0) { pending.push(entry); continue; }
           confirmed = false;
           try {
             const current = await read({});
@@ -224,12 +270,12 @@ export class WriteJournal {
           } catch {}
         }
       }
-      for (const byKey of undone.values()) for (const { read, entry } of byKey.values()) {
+      for (const byKey of undone.values()) for (const { read, entry, settled } of byKey.values()) {
         try {
           const current = await read({});
           const stored = entry.operation.store.getEntry(entry.operation.key, { uncachedRead: true });
           const version = versions.get(entry.operation.store)?.get(entry.operation.key);
-          if (!equal(current, entry.before) || (stored && stored.version !== version)) {
+          if (!settled(current) || (!isClose(entry) && stored && stored.version !== version)) {
             if (isMemoryHostSourceStore(entry.operation.store) && current?.hostSource != null) this.pointerChanged = true;
             confirmed = false;
           }

@@ -61,6 +61,7 @@ import { assertValidDurability, stampEphemeralExpiry } from "./memory-durability
 import { embedTextField, enforceSkillDurability, isSkillWrite, type MemoryEmbeddingInputField, rejectSkillWritePath, refuseSkillWriteSource, skillEmbedText, skillScanGate, skillMetadataHasDuplicateKey } from "./skill-write.js";
 import { embeddedTextHash, hashEmbeddedText } from "./memory-embed-hash.js";
 import { afterCloseStaged, buildSkillSuccessorRow, closedSkillPayloadReadable, defaultSkillHooks, grantedSkillClose, resolveSkillHead, rowIsSkill, runSkillVersionWrite, skillTargetSnapshotChanged, skillVersionVisibility, skillPayloadUnchanged, prepareSkillBody, validateSkillSnapshots, authorizeSkillOwners, skillWriteConflict } from "./skill-version-write.js";
+import type { WriteJournal } from "./write-journal.js";
 import { SKILL_SUBJECT_TYPE, removeAppendedVersion } from "./instruction-version-record.js";
 import { deriveSkillSubjectId } from "./skill-subject.js";
 import {
@@ -1974,19 +1975,24 @@ function skillDeleteNotClosedRefusal(attempts: number): Response {
   }, { status: 409 });
 }
 
-/** Compensate an unlanded close. */
+/** Compensate a refused delete's close, version record and pointer delete. */
 async function compensateUnlandedSkillClose(args: {
   ctx: any;
   subjectId: string;
   closedId: string;
   closeVersionId: string;
   pointerBefore: any;
+  journal: WriteJournal;
 }): Promise<Response | "restored" | "left_in_place" | "not_needed"> {
-  const { ctx, subjectId, closedId, closeVersionId, pointerBefore } = args;
+  const { ctx, subjectId, closedId, closeVersionId, pointerBefore, journal } = args;
   try {
     const removal = await removeAppendedVersion(ctx, SKILL_SUBJECT_TYPE, subjectId, closeVersionId);
     if (removal !== "removed") {
       return skillDeleteCompensationFailure("removal of the close version record could not be confirmed");
+    }
+    // flair#3569: a close can have landed on a row another write changed; take it back there.
+    if (!await journal.undo(ctx, withOwnedTransaction, true)) {
+      return skillDeleteCompensationFailure("reopening the closed version could not be confirmed");
     }
     if (pointerBefore) {
       let expected = await loadStoredPointer(closedId, {});
@@ -2043,14 +2049,18 @@ async function confirmSkillDelete(args: {
   closeVersionId: string;
   pointerBefore: any;
   now: string;
+  journal: WriteJournal;
 }): Promise<Response | null> {
-  const { ctx, auth, subjectId, closedId, closedRow, closeVersionId, pointerBefore, now } = args;
+  const { ctx, auth, subjectId, closedId, closedRow, closeVersionId, pointerBefore, now, journal } = args;
   const table = (databases as any).flair.Memory;
   const undo = async (refusal: Response): Promise<Response> => {
-    const compensation = await compensateUnlandedSkillClose({ ctx, subjectId, closedId, closeVersionId, pointerBefore });
+    const compensation = await compensateUnlandedSkillClose({ ctx, subjectId, closedId, closeVersionId, pointerBefore, journal });
     if (compensation instanceof Response) return compensation;
     return Response.json({ ...await refusal.json(), pointerCompensation: compensation }, { status: refusal.status });
   };
+  // Test-only: inert unless armed. Holds the DELETE after its commit, before the first read.
+  const confirmPause = txnPausePoint("skill-delete-confirm");
+  if (confirmPause) await confirmPause;
   for (let attempt = 1; ; attempt++) {
     let committed: any;
     try {
@@ -2067,7 +2077,7 @@ async function confirmSkillDelete(args: {
     if (attempt > SKILL_DELETE_CLOSE_ATTEMPTS) break;
     let applied: "staged" | Response;
     try {
-      applied = await withOwnedTransaction(ctx, async (c) => {
+      applied = await journal.run(() => withOwnedTransaction(ctx, async (c) => {
         const stored = await table.get(closedId, c);
         if (!stored) return "staged";
         keepStartTime(c);
@@ -2085,7 +2095,7 @@ async function confirmSkillDelete(args: {
         const revoked = await afterCloseStaged(grantedSkillClose(stored, ctx, auth));
         if (revoked) throw revoked;
         return "staged";
-      });
+      }));
     } catch (err) {
       if (err instanceof Response) applied = err;
       else return skillDeleteUnconfirmedFailure();
@@ -2165,7 +2175,7 @@ async function writeSkillDelete(args: { ctx: any; auth: AgentAuthVerdict; record
   // proof that the queued close was applied. Confirm against the committed
   // store before answering success.
   const confirmation = await confirmSkillDelete({
-    ctx, auth, subjectId, closedId, closedRow: closedRow!, closeVersionId: outcome.version, pointerBefore, now,
+    ctx, auth, subjectId, closedId, closedRow: closedRow!, closeVersionId: outcome.version, pointerBefore, now, journal: outcome.journal!,
   });
   if (confirmation) return confirmation;
   noteMemoryDelete(closedId);

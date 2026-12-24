@@ -585,6 +585,93 @@ test("every staged operation has an inverse, including additional caller writes"
   expect(() => capturedJournal.assertCoverage()).toThrow("staged write has no inverse");
 });
 
+test("a row that had an end date before the write is undone as a whole, and a created one is removed (#3569)", async () => {
+  const ended = { id: "ended", agentId: "writer", content: "before", validTo: "ended-earlier", createdAt: "2020-01-01T00:00:00.000Z" };
+  memories.set(ended.id, ended);
+  extraHook = async (shared) => {
+    await memoryTable.put({ ...ended, content: "after" }, shared);
+    await memoryTable.put({ ...ended, id: "created-ended" }, shared);
+  };
+  const result = await unlandedUpdate();
+  expect(result.ok).toBe(false);
+  if (result.ok) throw new Error("expected refusal");
+  expect(result.response.status).toBe(409);
+  expect(memories.get(ended.id)).toEqual(ended);
+  expect(memories.has("created-ended")).toBe(false);
+});
+
+test("the undo of a close reads the row again when another write changed it meanwhile, three times at most (#3569)", async () => {
+  const { withOwnedTransaction } = await import("../../resources/request-transaction.ts");
+  const open: Row = { id: "open", agentId: "writer", content: "before", createdAt: "2020-01-01T00:00:00.000Z" };
+  for (const changes of [2, 3]) {
+    memories.set(open.id, open);
+    const journal = new WriteJournal();
+    await journal.run(() => withOwnedTransaction({}, (shared: any) => memoryTable.put({ ...open, validTo: "closed" }, shared)));
+    let made = 0;
+    const undone = await journal.undo({}, (ctx, fn) => {
+      // Lands after the undo has read the row and before it writes.
+      if (made < changes) memories.set(open.id, { ...memories.get(open.id), content: `theirs-${++made}` });
+      return withOwnedTransaction(ctx, fn);
+    });
+    expect(made).toBe(changes);
+    expect(undone).toBe(changes === 2);
+    const theirs = { ...open, content: `theirs-${changes}` };
+    expect(memories.get(open.id)).toEqual(changes === 2 ? theirs : { ...theirs, validTo: "closed" });
+  }
+});
+
+test("of two closes of one row only the newest is undone, in three attempts at most (#3569)", async () => {
+  const { withOwnedTransaction } = await import("../../resources/request-transaction.ts");
+  const open: Row = { id: "predecessor", agentId: "writer", content: "before", updatedAt: "first", createdAt: "2020-01-01T00:00:00.000Z" };
+  const reopened = { ...open, updatedAt: "second" };
+  for (const changes of [2, 9]) {
+    const journal = new WriteJournal();
+    const close = (row: Row) => journal.run(() => withOwnedTransaction({}, (shared: any) =>
+      memoryTable.put({ ...row, updatedAt: "closed", validTo: "closed" }, shared)));
+    for (const row of [open, reopened]) {
+      memories.set(open.id, row);
+      await close(row);
+    }
+    dropCloses = true; // a third close that the store drops does not count
+    await close(reopened);
+    dropCloses = false;
+    expect(journal.entries.map((entry) => entry.applied)).toEqual([true, true, false]);
+    let tries = 0;
+    const undone = await journal.undo({}, (ctx, fn) => {
+      if (tries++ < changes) memories.set(open.id, { ...memories.get(open.id), content: `theirs-${tries}` });
+      return withOwnedTransaction(ctx, fn);
+    });
+    expect([undone, tries]).toEqual([changes === 2, 3]);
+    expect(memories.get(open.id)).toEqual(changes === 2 ? { ...reopened, content: "theirs-2" }
+      : { ...open, content: "theirs-3", updatedAt: "closed", validTo: "closed" });
+  }
+});
+
+test("a row changed and then closed by the same write is undone as a whole (#3569)", async () => {
+  const { withOwnedTransaction } = await import("../../resources/request-transaction.ts");
+  const open: Row = { id: "open", agentId: "writer", content: "before", createdAt: "2020-01-01T00:00:00.000Z" };
+  memories.set(open.id, open);
+  const journal = new WriteJournal();
+  await journal.run(() => withOwnedTransaction({}, async (shared: any) => {
+    await memoryTable.put({ ...open, content: "changed" }, shared);
+    await memoryTable.put({ ...open, content: "changed", validTo: "closed" }, shared);
+  }));
+  expect(await journal.undo({}, withOwnedTransaction)).toBe(true);
+  expect(memories.get(open.id)).toEqual(open);
+});
+
+test("the undo of a write that is not a close is tried once (#3569)", async () => {
+  const { withOwnedTransaction } = await import("../../resources/request-transaction.ts");
+  const row: Row = { id: "changed", agentId: "writer", content: "before", createdAt: "2020-01-01T00:00:00.000Z" };
+  memories.set(row.id, row);
+  const journal = new WriteJournal();
+  await journal.run(() => withOwnedTransaction({}, (shared: any) => memoryTable.put({ ...row, content: "after" }, shared)));
+  let tries = 0;
+  const undone = await journal.undo({}, async () => { tries++; throw new Error("transaction failed"); });
+  expect([undone, tries]).toEqual([false, 1]);
+  expect(memories.get(row.id)?.content).toBe("after");
+});
+
 test("journal captures a caller write on a chained transaction", async () => {
   extraHook = async (shared) => {
     const next: any = { writes: [], addWrite(operation: any) {
