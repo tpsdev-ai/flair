@@ -30,6 +30,7 @@ import nacl from "tweetnacl";
 import { signBody, signBodyFresh } from "../../resources/federation-crypto.js";
 import { createFakeReplayNonceTable } from "../helpers/fake-replay-store.ts";
 import { installFakeHarperTransaction } from "../helpers/fake-harper-txn.ts";
+import { rowStore } from "../helpers/staged-write-double.ts";
 import { memoryLockDouble } from "../helpers/memory-lock-double.ts";
 
 const PEER_ID = "inst-remote";
@@ -37,6 +38,7 @@ const ORIGIN = "instance-origin";
 const LOCAL_ORIGIN = "instance-local";
 const OLD = "2026-09-01T00:00:00.000Z";
 const NEW = "2026-09-02T00:00:00.000Z";
+const LATER = "2026-09-03T00:00:00.000Z";
 
 let peerStore: Map<string, any>;
 let syncLogStore: Map<string, any>;
@@ -45,7 +47,14 @@ let loseCommitAck = false;
 let pauseRead: Promise<void> | undefined;
 let pauseCommit: Promise<void> | undefined;
 let signalPause: (() => void) | undefined;
-let changeAfterStage = false;
+/** How many further staged Memory writes another writer's change follows. */
+let changesAfterStage = 0;
+let changeStamp: string | undefined;
+
+function changeRow(name: string, row: any): void {
+  if (name !== "Memory" || changesAfterStage === 0) return;
+  stores[name].set(row.id, { ...row, content: `concurrent ${changesAfterStage--}`, updatedAt: changeStamp });
+}
 
 function emptyGen() {
   async function* gen() {}
@@ -53,7 +62,7 @@ function emptyGen() {
 }
 
 function table(name: string) {
-  const store = memoryLockDouble();
+  const store = { ...memoryLockDouble(), ...rowStore(() => stores[name]) };
   return {
     primaryStore: store,
     get: async (id: string) => {
@@ -71,8 +80,8 @@ function table(name: string) {
       // transaction — stage it so the committed re-read still sees the committed
       // store row (as real Harper does), then commit it when the transaction
       // resolves.
-      if (harperTxn.stage(r.id, { table: name, row: r })) {
-        if (changeAfterStage) stores[name].set(r.id, { ...r, content: "concurrent" });
+      if (harperTxn.stage(r.id, { table: name, row: r }, store)) {
+        changeRow(name, r);
         return r;
       }
       stores[name].set(r.id, JSON.parse(JSON.stringify(r)));
@@ -80,7 +89,8 @@ function table(name: string) {
     },
     update: async (id: string, patch: Record<string, unknown>) => {
       const row = { ...(stores[name].get(id) ?? {}), ...patch };
-      if (!harperTxn.stage(id, { table: name, row })) stores[name].set(id, JSON.parse(JSON.stringify(row)));
+      if (harperTxn.stage(id, { table: name, row }, store)) return changeRow(name, row);
+      stores[name].set(id, JSON.parse(JSON.stringify(row)));
     },
     search: () => emptyGen(),
   };
@@ -200,7 +210,8 @@ beforeEach(() => {
   pauseRead = undefined;
   pauseCommit = undefined;
   signalPause = undefined;
-  changeAfterStage = false;
+  changesAfterStage = 0;
+  changeStamp = undefined;
   peerStore = new Map();
   syncLogStore = new Map();
   stores = { Memory: new Map(), Soul: new Map(), Agent: new Map(), Relationship: new Map(), Message: new Map() };
@@ -343,21 +354,39 @@ for (const stage of ["initial read", "commit outcome"]) {
   }, 15_000);
 }
 
-it("a committed row that changes after staging refuses the key as merge_target_changed and keeps the other write", async () => {
+it("a row that changes in both decisions refuses the key as merge_target_changed and keeps the other write", async () => {
   const { secretKey, publicKey } = keypair();
   peerStore.set(PEER_ID, { id: PEER_ID, publicKey, createdAt: OLD, role: "hub", status: "connected" });
   const data = ROWS.Memory.data(ORIGIN);
-  changeAfterStage = true;
+  changesAfterStage = 3;
   const response = await postSync({ instanceId: PEER_ID, records: [pushedRecord("Memory", data.id, data, NEW, secretKey)] }, secretKey);
   expect(response.merged).toBe(0);
   expect(response.refused).toEqual([{ table: "Memory", id: data.id, reason: "merge_target_changed" }]);
   expect(response.indeterminate).toEqual([]);
   expect(response.skippedReasons).toEqual({ merge_target_changed: 1 });
   expect(response.merged + response.refused.length + response.indeterminate.length).toBe(response.total);
-  // The staged merge was discarded with its aborted transaction: the row the
-  // other writer committed stays.
-  expect(stores.Memory.get(data.id)?.content).toBe("concurrent");
+  // Each staged merge was discarded with its aborted transaction: the row the
+  // other writer committed stays. There is one further decision, not more.
+  expect(stores.Memory.get(data.id)?.content).toBe("concurrent 2");
+  expect(changesAfterStage).toBe(1);
 });
+
+for (const [stamp, kept, content] of [
+  [OLD, "is stored when it is the later one", "pushed"],
+  [LATER, "loses when it is the older one", "concurrent 1"],
+] as const) {
+  it(`after one change of the stored row the record is decided once more, and ${kept}`, async () => {
+    const { secretKey, publicKey } = keypair();
+    peerStore.set(PEER_ID, { id: PEER_ID, publicKey, createdAt: OLD, role: "hub", status: "connected" });
+    const data: Record<string, any> = { ...ROWS.Memory.data(ORIGIN), content: "pushed" };
+    changesAfterStage = 1;
+    changeStamp = stamp;
+    const response = await postSync({ instanceId: PEER_ID, records: [pushedRecord("Memory", data.id, data, NEW, secretKey)] }, secretKey);
+    expect(response.refused.filter((r: any) => r.reason === "merge_target_changed")).toEqual([]);
+    expect(response.indeterminate).toEqual([]);
+    expect(stores.Memory.get(data.id)?.content).toBe(content);
+  });
+}
 
 it("a committed Memory remains merged when its post-commit note throws", async () => {
   const { _resetGuardForTests, _setGuardModelIdForTests, isEmbeddingSpaceUniform, recomputeLatch } = await import("../../resources/embedding-space-guard.ts");

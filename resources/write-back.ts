@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
+import { guardStagedWrite } from "./staged-write-guard.js";
 
 /** The narrow surface the helper needs of a Harper table: a primary-key read
  *  that accepts a context, and a full-record write that accepts one. An `update`
@@ -11,6 +12,8 @@ export interface WriteBackTable {
   get(id: string, ctx?: any): Promise<any>;
   put(row: any, ctx?: any): Promise<any>;
   update?(id: string, patch: Record<string, unknown>, ctx?: any): Promise<any>;
+  /** Read by {@link WriteBackOptions.refuseChangedAtCommit}. */
+  primaryStore?: any;
 }
 
 /** A call site's test-only pause: its own `txnPausePoint("<name>")` call. The
@@ -62,6 +65,9 @@ export interface WriteBackOptions {
    * The comparison spreads `row` to match the plain `{ ...selected }` basis.
    */
   wholeRow?: boolean;
+  /** Check the row at the commit too ({@link guardStagedWrite}): the write applies
+   *  only to the row its transaction read, else the attempt is a conflict. */
+  refuseChangedAtCommit?: boolean;
   /** Test-only pause BEFORE this call's owned transaction opens — the
    *  interleaving where the other writer's transaction opens first. The call
    *  site names its point: `() => txnPausePoint("<name>")` (flair#2382). */
@@ -215,7 +221,8 @@ export class CommittedRowChanged extends Error {
  * The read is an EXPLICIT fresh context, never contextless: a contextless read
  * joins the caller's transaction and sees its old snapshot or its staged write.
  * Harper has no compare-and-set on a table write, so a change committed after
- * this read and before the commit is not seen by it.
+ * this read and before the commit is not seen by it; {@link guardStagedWrite}
+ * checks the row at the commit itself.
  *
  * Exported so a writer that cannot hand its write to the helper (Memory.put,
  * which can join a request-owned transaction) runs the same re-read with its
@@ -355,8 +362,10 @@ export async function writeBackCommittedRow(
     noteTestAttempt(opts.label, id, attempt);
     let decision: WriteBackPlan;
     let writeId: string | undefined;
+    // Loaded here: write-journal imports harper, which this module does not need otherwise.
+    const journal = opts.refuseChangedAtCommit ? new (await import("./write-journal.js")).WriteJournal() : undefined;
     try {
-      decision = await withOwnedTransaction<WriteBackPlan>(opts.ctx, async (c) => {
+      const attempted = () => withOwnedTransaction<WriteBackPlan>(opts.ctx, async (c) => {
         const row = await table.get(id, c);
         // Keep this attempt's start time: a write staged after the floor has
         // passed this read's time can otherwise land above a newer committed
@@ -388,6 +397,7 @@ export async function writeBackCommittedRow(
           const confirmed = opts.confirmPoint({ start });
           if (confirmed) await confirmed;
         }
+        if (journal) await guardStagedWrite(journal, table.primaryStore, id, row ?? null, Infinity);
         // Test-only: holds this write after its last pre-commit confirmation,
         // before the transaction commits (flair#2653).
         if (opts.pauseBeforeCommit) {
@@ -396,6 +406,7 @@ export async function writeBackCommittedRow(
         }
         return decision;
       });
+      decision = await (journal ? journal.run(attempted) : attempted());
     } catch (err) {
       noteTestAttempt(opts.label, id, attempt, "refused");
       if (!(err instanceof CommittedRowChanged)) throw err;

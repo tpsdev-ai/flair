@@ -18,11 +18,13 @@
 export function installFakeHarperTransaction(commit: (id: string, row: any) => void) {
   const saved = (globalThis as { transaction?: unknown }).transaction;
   let staged: Map<string, any> | null = null;
+  let current: { txn: any; operations: any[] } | null = null;
   // A read handle's start time, as Harper's transaction exposes it: a positive
   // millisecond timestamp the write-back keeps for its attempt.
   let clock = 1_700_000_000_000;
   (globalThis as { transaction?: unknown }).transaction = async (ctx: any, cb: (txn: any) => any) => {
     const map = new Map<string, any>();
+    const operations: any[] = [];
     staged = map;
     const start = clock++;
     const readTxn = { getTimestamp: () => start };
@@ -34,12 +36,16 @@ export function installFakeHarperTransaction(commit: (id: string, row: any) => v
        *  commits still go through stage(). */
       addWrite: (write: any) => write,
       async commit() {
+        // Each operation staged with its store runs on the row stored by then;
+        // one that throws drops every row of this transaction.
+        for (const operation of operations) operation.commit(start, operation.store.getEntry(operation.key));
         for (const [id, row] of map) await commit(id, row);
         map.clear();
       },
     };
     const shared = ctx ?? {};
     shared.transaction = txn;
+    current = { txn, operations };
     try {
       const out = await cb(txn);
       await txn.commit();
@@ -47,13 +53,21 @@ export function installFakeHarperTransaction(commit: (id: string, row: any) => v
     } finally {
       txn.open = 0;
       staged = null;
+      current = null;
     }
   };
   return {
     /** Stage a write while a transaction callback is running; outside one it
-     *  returns false and the caller commits the write itself. */
-    stage(id: string, row: any): boolean {
+     *  returns false and the caller commits the write itself. With `store` (its
+     *  `getEntry` reads the committed row) the write is also staged as one
+     *  operation of the transaction, for code that checks the row at the commit. */
+    stage(id: string, row: any, store?: any): boolean {
       if (!staged) return false;
+      if (store && current) {
+        const operation = { key: id, store, entry: store.getEntry(id), commit: () => {} };
+        current.txn.addWrite(operation);
+        current.operations.push(operation);
+      }
       staged.set(id, row);
       return true;
     },

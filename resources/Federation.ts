@@ -1358,7 +1358,9 @@ export class FederationSync extends Resource {
       return { merged: true };
     };
 
-    const mergeOne = async (record: SyncRecord): Promise<MergeOutcome> => {
+    // `again`: the one further decision, before `deadlineAt`, of a record whose
+    // stored row changed. It decides on the row stored now; a removed row stays removed.
+    const mergeOne = async (record: SyncRecord, deadlineAt: number, again = false): Promise<MergeOutcome> => {
       let writeBackStarted = false;
       try {
         if (payloadIdMismatch(record)) {
@@ -1367,7 +1369,9 @@ export class FederationSync extends Resource {
         const table = (record.table in tableMap)
           ? tableMap[record.table as FederationSyncTable]
           : undefined;
-        const local = table ? await table.get(record.id) : null;
+        // A fresh context: a contextless read joins the request's older snapshot.
+        const local = !table ? null : again ? await table.get(record.id, {}) : await table.get(record.id);
+        if (again && local == null) return { reason: "merge_target_changed" };
 
         const decision = classifyRecord(
           record,
@@ -1568,13 +1572,15 @@ export class FederationSync extends Resource {
         }
 
         // flair#2441 / flair#2450 / flair#2475: every synced table uses the
-        // write-back helper (one attempt, no retry). The plan reads the
+        // write-back helper (one attempt; a conflict decides the record once more,
+        // and a second conflict stands). The plan reads the
         // in-transaction row. The Agent status guard can skip as
         // agent_status_not_federated before row comparison. For planned writes,
         // every table compares the WHOLE stored row against `local` (the row the
         // merge read and built from): a change to any field committed between that
         // read and the helper's in-transaction read skips the record as
-        // merge_target_changed. The committed row is checked again before commit.
+        // merge_target_changed. The committed row is checked again before the
+        // commit and at it, so the merge writes only over the row it read.
         //
         // flair#2450 set `wholeRow` for Soul, Agent, Relationship and Message;
         // flair#2475 extends it to Memory: Memory's identity fields
@@ -1682,6 +1688,7 @@ export class FederationSync extends Resource {
               // identity fields do not move on one either (flair#2450 — see
               // above).
               wholeRow: true,
+              refuseChangedAtCommit: true,
               pausePre: () => txnPausePoint("federation-merge-pre"),
               pausePoint: () => txnPausePoint("federation-merge"),
               pauseAfterStage: () => txnPausePoint("federation-merge-staged"),
@@ -1706,7 +1713,8 @@ export class FederationSync extends Resource {
           }
         } catch (err) {
           if (err instanceof WriteBackConflictError) {
-            return err.outcome === "conflict" ? { reason: "merge_target_changed" } : { indeterminate: true };
+            if (err.outcome !== "conflict") return { indeterminate: true };
+            return again || Date.now() >= deadlineAt ? { reason: "merge_target_changed" } : mergeOne(record, deadlineAt, true);
           }
           throw err;
         }
@@ -1744,7 +1752,7 @@ export class FederationSync extends Resource {
       });
       let outcome: MergeOutcome;
       try {
-        outcome = await Promise.race([mergeOne(record), deadline]);
+        outcome = await Promise.race([mergeOne(record, Date.now() + RECORD_MERGE_DEADLINE_MS), deadline]);
       } finally {
         clearTimeout(timer);
       }

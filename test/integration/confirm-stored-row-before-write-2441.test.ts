@@ -471,18 +471,19 @@ describe("flair#2441 — the federation Memory merge confirms the stored row (re
     expect(await readRow(id), "the purge did not remove the row the merge committed").toBeNull();
   }, 60_000);
 
-  it("a same-id REPLACE with a new token is not overwritten", async () => {
+  it("a same-id REPLACE with a new token, stamped after the record, is not overwritten", async () => {
     const id = `csr-fed-rep-${Date.now()}`;
     const T2 = randomUUID();
     await seed(id, randomUUID(), "federated v1");
     const { response, paused, released, observed } = await withPaused("federation-merge", () => push(id, "federated v2"), async () => {
-      await updateRow({ id, instanceToken: T2, content: "replaced" });
+      await updateRow({ id, instanceToken: T2, content: "replaced", updatedAt: new Date().toISOString() });
     }, () => waitForCommitted(id, (row) => row?.instanceToken === T2 && row?.content === "replaced", 15_000));
     expect(paused, "the federation merge was not paused").toBe(true);
     expect(released).toBe("go");
     expect(observed, "the REPLACE did not become visible to a fresh read").toBe(true);
+    // Decided once more on the row stored now (flair#3489), the older record loses.
     const body = await response.json() as any;
-    expect(body.merged, JSON.stringify(body)).toBe(0);
+    expect(body.merged, JSON.stringify(body)).toBe(1);
     const row = await readRow(id);
     expect(row?.instanceToken, "the competing incarnation token is overwritten by the stale merge").toBe(T2);
     expect(row?.content, "the competing content is overwritten").toBe("replaced");
