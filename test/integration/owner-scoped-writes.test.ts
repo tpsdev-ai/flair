@@ -717,7 +717,8 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
   // ── WorkspaceState paths take the whole id (flair#3557) ───────────────────
   describe("WorkspaceState: a ref with a format or attribute ending keeps its own row", () => {
     for (const [who, agent] of [["an agent", caller], ["an administrator", adminAgent]] as const) {
-      for (const ending of ["json", "csv", "cbor", "msgpack", "summary"]) {
+      // Harper also cuts at a name every JavaScript object has.
+      for (const ending of ["json", "csv", "cbor", "msgpack", "summary", "toString"]) {
         test(`${who}: GET, PUT, PATCH and DELETE of <ref>.${ending} reach that row, and the row of <ref> stays as it was`, async () => {
           const ref = `config-${randomUUID().slice(0, 8)}`;
           const row = (r: string) => ({ id: `${agent.id}:${r}`, agentId: agent.id, ref: r, provider: "cli", summary: `state of ${r}`, timestamp: NOW, createdAt: NOW });
@@ -746,6 +747,33 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
         }, 30_000);
       }
     }
+
+    test("the Accept header selects the format and ?select one column, for a ref with a format ending", async () => {
+      const ref = `config-${randomUUID().slice(0, 8)}.json`;
+      const row = { id: `${caller.id}:${ref}`, agentId: caller.id, ref, provider: "cli", summary: "a,b", timestamp: NOW, createdAt: NOW };
+      const path = `/WorkspaceState/${e(row.id)}`;
+      expect((await send(caller, "PUT", path, row)).status).toBeLessThan(300);
+      const csv = await fetch(`${harper.httpURL}${path}`, { headers: { Accept: "text/csv", Authorization: ed25519Header(caller, "GET", path) } });
+      const csvText = await csv.text();
+      expect([csv.status, csv.headers.get("content-type")?.split(";")[0]], csvText.slice(0, 200)).toEqual([200, "text/csv"]);
+      expect(csvText).toContain(row.id);
+      const one = await send(caller, "GET", `${path}?select(summary)`);
+      expect([one.status, await one.text()]).toEqual([200, JSON.stringify("a,b")]);
+    }, 30_000);
+
+    test("PATCH of an id without a row: an agent gets 404, an administrator creates that row; the row before the dot stays", async () => {
+      const ref = `config-${randomUUID().slice(0, 8)}`;
+      const base = { id: `${caller.id}:${ref}`, agentId: caller.id, ref, provider: "cli", summary: "base", timestamp: NOW, createdAt: NOW };
+      expect((await send(caller, "PUT", `/WorkspaceState/${e(base.id)}`, base)).status).toBeLessThan(300);
+      const { id: _id, ...fields } = { ...base, ref: `${ref}.json`, summary: "dotted" };
+      const dottedId = `${base.id}.json`;
+      expect((await send(caller, "PATCH", `/WorkspaceState/${e(dottedId)}`, fields)).status).toBe(404);
+      expect(await storedRow("WorkspaceState", "id", dottedId)).toBeNull();
+      const res = await send(adminAgent, "PATCH", `/WorkspaceState/${e(dottedId)}`, fields);
+      expect(res.status, await res.text()).toBeLessThan(300);
+      expect(await storedRow("WorkspaceState", "id", dottedId)).toEqual({ id: dottedId, ...fields });
+      expect(await storedRow("WorkspaceState", "id", base.id)).toEqual(base);
+    }, 30_000);
   });
 
   describe("WorkspaceState: an agent's row id with a colon starts with its own agent id", () => {
