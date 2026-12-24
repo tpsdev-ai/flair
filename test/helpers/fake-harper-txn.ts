@@ -30,6 +30,9 @@ export function installFakeHarperTransaction(commit: (id: string, row: any) => v
       open: 1,
       timestamp: 0,
       getReadTxn: () => readTxn,
+      /** Accepts a write staged the way Harper's tables do; the rows a test
+       *  commits still go through stage(). */
+      addWrite: (write: any) => write,
       async commit() {
         for (const [id, row] of map) await commit(id, row);
         map.clear();

@@ -107,6 +107,25 @@ for (const action of ["basement", "restore"]) {
       expect(harnessState.memoryStore.get("memory").archived).toBe(action === "basement");
     });
 
+    it("returns the named 409 when a write that started earlier changes the row once the archive is staged", async () => {
+      const table = tables.Memory;
+      const realPut = table.put;
+      table.put = async (row: any, context: any) => {
+        const staged = await realPut.call(table, row, context);
+        harnessState.memoryStore.set("memory", { ...harnessState.memoryStore.get("memory"), summary: "changed" });
+        return staged;
+      };
+      const before = { ...harnessState.memoryStore.get("memory"), summary: "changed" };
+      try {
+        const result = await archive(action);
+        expect(result.status).toBe(409);
+        expect((await result.json()).error).toBe("stored_row_changed");
+        expect(harnessState.memoryStore.get("memory")).toEqual(before);
+      } finally {
+        table.put = realPut;
+      }
+    });
+
     for (const [field, value] of Object.entries({
       content: "changed", agentId: "agent-b", visibility: "private", archived: true,
       retrievalCount: 2, lastRetrieved: "2026-01-03T00:00:00.000Z", extraStoredField: "changed",

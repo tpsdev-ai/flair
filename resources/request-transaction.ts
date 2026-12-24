@@ -119,9 +119,10 @@ export class StartTimeRefused extends Error {
  * `reserve()` keeps a fresh log key beside that value, so the write keeps its
  * version and takes its own log key.
  *
- * The window that stays open: a writer that started earlier, keeps its older
+ * What this does not cover: a writer that started earlier, keeps its older
  * version and commits after our last check can still be overwritten, including
- * by the OrgEvent sweep, as on Harper 5.3.6. Request-owned transactions are not
+ * by the OrgEvent sweep, as on Harper 5.3.6. A call site that must not do that
+ * also calls guardStagedWrite (resources/staged-write-guard.ts). Request-owned transactions are not
  * changed here.
  *
  * Throws {@link StartTimeRefused} when the context has no transaction with

@@ -2662,6 +2662,7 @@
       "dist/resources/skill-write.js": [],
       "dist/resources/sort-comparators.js": [],
       "dist/resources/soul-write-policy.js": [],
+      "dist/resources/staged-write-guard.js": [],
       "dist/resources/subscribe-admission-policy.js": [],
       "dist/resources/subscribe-admission.js": [],
       "dist/resources/table-helpers.js": [],

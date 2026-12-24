@@ -116,7 +116,7 @@ export function mockTransaction(ctx: any, cb: (txn: any) => any): any {
     // Harper passes a commit-time guard its commit time and the stored entry.
     addWrite(write: any) {
       this.writes.push(write);
-      staged.push(() => write.commit(this.timestamp ?? 1, write.chainsStagedState ? undefined : write.store.getEntry(write.key)));
+      staged.push(() => write.commit(this.timestamp ?? 1, write.chainsStagedState ? write.stored?.() : write.store.getEntry(write.key)));
       return write;
     },
     abort() { this.open = 0; this.aborted = true; staged.length = 0; },
@@ -134,13 +134,17 @@ export function mockTransaction(ctx: any, cb: (txn: any) => any): any {
 
 /** Stage `apply` into `ctx`'s mock transaction when it has one (see
  *  mockTransaction); otherwise run it now. */
-function stageOrRun(ctx: any, apply: () => void, operation?: { key: string; store: unknown; pendingChanges?: any; fullUpdate?: boolean }): void {
+function stageOrRun(ctx: any, apply: () => void, operation?: { key: string; store: unknown; pendingChanges?: any; fullUpdate?: boolean; stored?: () => unknown }): void {
   const txn = ctx?.transaction;
   if (txn?.open === 1 && Array.isArray(txn.staged) && operation && txn.addWrite) {
     txn.addWrite({ ...operation, chainsStagedState: true, commit: apply });
   } else if (txn && txn.open === 1 && Array.isArray(txn.staged)) txn.staged.push(apply);
   else apply();
 }
+
+/** The row a staged Memory write finds at its commit. */
+const storedMemoryEntry = (key: string) => () =>
+  harnessState.memoryStore.has(key) ? { value: harnessState.memoryStore.get(key), version: harnessState.memoryVersions.get(key) ?? 1 } : undefined;
 
 export class BaseMemory {
   /** Harper's table validator surface (flair#2997's pre-staging check). */
@@ -203,7 +207,7 @@ export class BaseMemory {
   }
   async put(content: any, ctx?: any) {
     const id = this.getId?.() ?? content.id;
-    stageOrRun(ctx, () => harnessState.memoryStore.set(id, { ...content, id }));
+    stageOrRun(ctx, () => harnessState.memoryStore.set(id, { ...content, id }), { key: id, store: BaseMemory.primaryStore, stored: storedMemoryEntry(id) });
     return { ...content };
   }
   async post(content: any, ctx?: any) {
@@ -230,7 +234,7 @@ export class BaseMemory {
     const txn = ctx?.transaction;
     stageOrRun(ctx, () => {
       if ((harnessState.memoryVersions.get(key) ?? 1) <= (txn?.timestamp ?? Infinity)) harnessState.memoryStore.delete(key);
-    }, { key, store: BaseMemory.primaryStore });
+    }, { key, store: BaseMemory.primaryStore, stored: storedMemoryEntry(key) });
     return true;
   }
   search(query?: any) {

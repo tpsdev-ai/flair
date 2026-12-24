@@ -19,6 +19,7 @@
  * file owns that mock+import with no collision risk.
  */
 import { describe, it, expect, beforeEach, mock } from "bun:test";
+import { rowStore, stageWrite, stagingTransaction } from "../helpers/staged-write-double";
 
 let candidateStore: Map<string, any>;
 
@@ -55,7 +56,11 @@ class BaseMemoryCandidate {
   // Harper's table is static-callable (`databases.flair.MemoryCandidate.get/delete`),
   // which is how the owner-delete confirmation reaches it (flair#2355).
   static get(target?: any) { return new BaseMemoryCandidate().get(target); }
-  static delete(id: any) { candidateStore.delete(id); return Promise.resolve(true); }
+  static primaryStore = rowStore(() => candidateStore);
+  static async delete(id: any, ctx: any) {
+    stageWrite(ctx, BaseMemoryCandidate.primaryStore, id, () => candidateStore.delete(id));
+    return true;
+  }
   search(query?: any) {
     const conditions = Array.isArray(query) ? query : Array.isArray(query?.conditions) ? query.conditions : [];
     let records = Array.from(candidateStore.values());
@@ -78,12 +83,8 @@ mock.module("harper", () => ({ server: { http: () => {}, getUser: async () => nu
 
 // Harper assigns `transaction` onto the global at load; the owner-delete
 // confirmation (resources/owner-delete-recheck.ts) creates one when the caller
-// has none, and keeps its read time as the transaction's start time. This
-// mock's delete is not staged, so the stand-in just runs the cb.
-(globalThis as any).transaction = async (ctx: any, cb: () => any) => {
-  ctx.transaction = { open: 1, writes: [], getReadTxn: () => ({ getTimestamp: () => 1 }) };
-  try { return await cb(); } finally { delete ctx.transaction; }
-};
+// has none, and keeps its read time as the transaction's start time.
+(globalThis as any).transaction = stagingTransaction();
 
 const { MemoryCandidate } = await import("../../resources/MemoryCandidate.ts");
 
