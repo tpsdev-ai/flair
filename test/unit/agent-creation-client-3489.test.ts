@@ -844,17 +844,22 @@ describe("the post-deployment prepare repeats while an old worker may answer", (
         [LOOPBACK_TARGET, () => new Response(JSON.stringify({ error: "authentication required" }), { status: 401, headers: { "content-type": "application/json" } })],
       ] as const) {
         const { bodies, send } = prepareServer([first]);
+        const time = clock();
         try {
-          expect(await prepareAgentCreationAfterDeployment(target, "agent-a", clock())).toEqual({ kind: "refused", status: 401, code: "authentication required" });
+          expect(await prepareAgentCreationAfterDeployment(target, "agent-a", time)).toEqual({ kind: "refused", status: 401, code: "authentication required" });
           expect(bodies).toHaveLength(1);
+          expect(time.now(), "it returned without a pause").toBe(1_000);
         } finally {
           send.mockRestore();
         }
       }
       const refused = prepareServer([prepared()]);
+      const time = clock();
       try {
-        expect((await prepareAgentCreationAfterDeployment(REMOTE_TARGET, "agent-a", clock())).kind).toBe("not_sent");
+        expect((await prepareAgentCreationAfterDeployment(REMOTE_TARGET, "agent-a", time)).kind).toBe("not_sent");
         expect(refused.bodies).toEqual([]);
+        // Nothing reaches the server either way: only the clock shows a repeat.
+        expect(time.now(), "it returned without a pause").toBe(1_000);
       } finally {
         refused.send.mockRestore();
       }
