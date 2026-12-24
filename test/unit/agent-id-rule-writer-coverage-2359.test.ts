@@ -58,7 +58,7 @@ test("the detector finds both write idioms (self-proof: synthetic writers are de
 
 test("the files using a checked direct Agent writer idiom reference the shared agent-ID rule", () => {
   // Structural writers the literal idioms cannot see.
-  const structural = ["resources/Agent.ts", "resources/Federation.ts"];
+  const structural = ["resources/Agent.ts", "resources/Federation.ts", "resources/mcp-handler.ts"];
   const files = [...new Set([...agentWriterFiles("resources"), ...agentWriterFiles("src"), ...structural])].sort();
   // The known writers must actually be detected — the enumeration is not vacuous.
   for (const expected of [

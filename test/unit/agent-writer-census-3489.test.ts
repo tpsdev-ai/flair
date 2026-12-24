@@ -134,7 +134,7 @@ function scanSource(file: string, text: string): Map<Kind, number> {
     add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
   }
   if (file === "resources/AgentKeyRegister.ts" || file === "resources/AgentAdminMutation.ts") add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
-  if (file === "resources/AgentAdminMutation.ts") add("agent-table-create", count(src, AGENT_TABLE_CREATE_RE));
+  if (file === "resources/AgentAdminMutation.ts" || file === "resources/agent-create.ts") add("agent-table-create", count(src, AGENT_TABLE_CREATE_RE));
   if (file === "resources/AgentAdminMutation.ts") add("agent-table-delete", count(src, AGENT_TABLE_DELETE_RE));
   if (file === "resources/Federation.ts") add("federation-receive", count(src, FEDERATION_RECEIVE_RE));
   if (CLIENT_FILES.has(file)) add("admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
@@ -162,7 +162,8 @@ const TABLE: Row[] = [
   { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration", status: "pending-slice-3" },
   { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
   { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
-  { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
+  { file: "resources/mcp-handler.ts", kind: "raw", sites: 0, label: "MCP principal create (now agent-create.ts)", status: "converted-slice-2c-iii" },
+  { file: "resources/agent-create.ts", kind: "agent-table-create", sites: 1, label: "the first-use principal's staged creates (Agent and Credential)", status: "converted-slice-2c-iii" },
   { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "Fabric provisioning agent insert", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "creation-client", sites: 2, label: "agent add's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/agent.ts", kind: "rotation-client", sites: 2, label: "agent rotate-key's prepare and rotateKey", status: "converted-slice-2b-ii" },
@@ -193,6 +194,12 @@ const DECLARED: DeclaredRow[] = [
 
   { file: "src/lib/agent-home.ts", kind: "delegated-write", sites: 1, label: "home-stamp PATCH over REST", status: "pending-slice-2", detection: "declared-not-detected" },
   { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
+];
+
+/** The (file, kind) keys slice 2c-iii converts. */
+const CONVERTED_SLICE_2C_III = [
+  "resources/mcp-handler.ts\u0000raw",
+  "resources/agent-create.ts\u0000agent-table-create",
 ];
 
 /** The (file, kind) keys slice 2a converts, plus its named compatibility exception (disable's operations fallback). */
@@ -242,6 +249,9 @@ const CONVERTED_SLICE_2C_II = [
 function censusClassificationProblems(table: Row[]): string[] {
   const problems: string[] = [];
   const keyed = (status: string) => table.filter((row) => row.status === status).map((row) => `${row.file}\u0000${row.kind}`).sort();
+  if (JSON.stringify(keyed("converted-slice-2c-iii")) !== JSON.stringify([...CONVERTED_SLICE_2C_III].sort())) {
+    problems.push(`converted 2c-iii set is ${JSON.stringify(keyed("converted-slice-2c-iii"))}`);
+  }
   if (JSON.stringify(keyed("converted-slice-2a")) !== JSON.stringify([...CONVERTED_SLICE_2A].sort())) {
     problems.push(`converted set is ${JSON.stringify(keyed("converted-slice-2a"))}`);
   }
