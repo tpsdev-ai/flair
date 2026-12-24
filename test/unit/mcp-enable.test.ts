@@ -2910,6 +2910,21 @@ describe("enableMcp — principal kind (flair#2084)", () => {
     }
   });
 
+  // The mapping step on its own: only an omitted kind gets the default. A null
+  // is a supplied value and is refused like any other, before any request.
+  test.each([[null], ["surface"]])("provisionIdpIdentityMapping refuses the kind %p before any request", async (kind) => {
+    const { fetchImpl, calls, agentCommands, stub, requests } = provisioningFetch();
+    try {
+      await expect(provisionIdpIdentityMapping(
+        { hostedOrigin: ISSUER, adminUser: "admin", adminPass: "pw", principal: "self", principalKind: kind as unknown as "human", idpProvider: "github", idpSubject: "octocat" },
+        { fetchImpl },
+      )).rejects.toThrow("Identity mapping: invalid_agent_kind");
+      expect([calls, requests(), agentCommands]).toEqual([[], 0, []]);
+    } finally {
+      stub.restore();
+    }
+  });
+
   // An accepted kind is read once and provisioned as read, though the
   // accessor answers differently afterwards.
   for (const [first, later] of [["agent", "human"], ["human", "surface"]] as const) {

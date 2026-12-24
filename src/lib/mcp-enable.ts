@@ -1474,10 +1474,11 @@ export async function provisionIdpIdentityMapping(
   }
   // flair#2084 — the kind a created principal is given, read once and checked
   // before any read or write; an omitted kind is the command's default, human.
-  const principalKind = params.principalKind ?? "human";
-  if (!isAgentKindInput(principalKind)) {
-    throw new Error(`Identity mapping: ${invalidAgentKindMessage(principalKind)}`);
+  const suppliedKind = params.principalKind;
+  if (!isAgentKindInput(suppliedKind)) {
+    throw new Error(`Identity mapping: ${invalidAgentKindMessage(suppliedKind)}`);
   }
+  const principalKind = suppliedKind ?? "human";
 
   // Ensure the principal Agent exists.
   const agentQuery = mappingReadQuery("Agent", { id: params.principal });
