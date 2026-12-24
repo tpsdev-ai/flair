@@ -286,9 +286,9 @@ describe("prepare decides the mode from a fresh full roster", () => {
   });
 
   test("an unimplemented purpose and an extra key are invalid commands", async () => {
-    const remove = await mutateAt(instance(), { op: "prepare", id: "agent-a", for: "remove" });
-    expect(remove.status).toBe(400);
-    expect(remove.body).toEqual({ error: "invalid_agent_command" });
+    const unimplemented = await mutateAt(instance(), { op: "prepare", id: "agent-a", for: "removeKey" });
+    expect(unimplemented.status).toBe(400);
+    expect(unimplemented.body).toEqual({ error: "invalid_agent_command" });
     const extra = await mutateAt(instance(), { op: "prepare", id: "agent-a", for: "agentAdd", mode: "bootstrap" });
     expect(extra.status).toBe(400);
     expect(extra.body).toEqual({ error: "invalid_agent_command" });
@@ -460,6 +460,39 @@ describe("addPrincipal creates, or writes back only the allow-listed fields", ()
     expect(refused.status).toBe(403);
     expect(refused.body).toEqual({ error: "surface_principal_dormant" });
     expect(await storedRow(instance(), "principal-dormant")).toEqual(before);
+  });
+});
+
+describe("insertIdpPrincipal records the principal the administrator names", () => {
+  test("an IdP principal create stores the exact row and acknowledges exactly its id", async () => {
+    const created = await mutateAt(instance(), {
+      op: "insertIdpPrincipal", id: "idp-principal-a", kind: "human", idpProvider: "github", idpSubject: "octocat",
+    });
+    expect(created.status).toBe(200);
+    expect(created.body.op).toBe("insertIdpPrincipal");
+    expect(created.body.effect).toBe("inserted");
+    expect(created.body.inserted_hashes).toEqual(["idp-principal-a"]);
+    expect(created.body.skipped_hashes).toEqual([]);
+    const stored = await storedRow(instance(), "idp-principal-a");
+    expect(stored).toMatchObject({
+      id: "idp-principal-a", name: "idp-principal-a", displayName: "idp-principal-a",
+      kind: "human", type: "human", status: "active", publicKey: "idp:github:octocat",
+      admin: false, defaultTrustTier: "endorsed", originatorInstanceId: HOME_ID,
+    });
+    expect(Number.isNaN(Date.parse(stored.createdAt))).toBe(false);
+    expect(stored.updatedAt).toBe(stored.createdAt);
+    expect("role" in stored).toBe(false);
+    expect("runtime" in stored).toBe(false);
+  });
+
+  test("an IdP principal create on an existing id answers 409 and leaves the row unchanged", async () => {
+    const before = await storedRow(instance(), "idp-principal-a");
+    const refused = await mutateAt(instance(), {
+      op: "insertIdpPrincipal", id: "idp-principal-a", kind: "agent", idpProvider: "okta", idpSubject: "other",
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: "agent_already_exists" });
+    expect(await storedRow(instance(), "idp-principal-a")).toEqual(before);
   });
 });
 

@@ -86,7 +86,7 @@ mock.module("harper", () => ({
 
 await import("../../resources/auth-middleware.ts");
 const gate = captured as (request: any, next: any) => Promise<Response>;
-const { verifyAgentRequest, annotatedCallerIsAdmin, agentIsAdmin } = await import("../../resources/agent-auth.ts");
+const { verifyAgentRequest, annotatedCallerIsAdmin, agentIsAdmin, resolveAgentAuth } = await import("../../resources/agent-auth.ts");
 
 let restoreTransaction: () => void = () => {};
 beforeAll(() => { restoreTransaction = ensureGlobalHarperTransaction(); });
@@ -219,6 +219,23 @@ describe("the per-resource verifier decides admin from the row it verified the s
     laterRow = row("agent");
     const auth = await verifyAgentRequest(signedRequest("GET", "/AgentKeyRegistration/"));
     expect(auth).toEqual({ agentId: AGENT, isAdmin: true });
+  });
+});
+
+describe("resolveAgentAuth marks a decision taken from the verified row", () => {
+  it("on a request the gate annotated, and on a signed request it did not", async () => {
+    firstRow = row("admin");
+    laterRow = row("admin");
+    const { seen } = await throughGate();
+    expect(await resolveAgentAuth({ request: seen })).toEqual({ kind: "agent", agentId: AGENT, isAdmin: true, adminFromRow: true });
+    expect(await resolveAgentAuth({ request: signedRequest("GET", "/AgentKeyRegistration/") }))
+      .toEqual({ kind: "agent", agentId: AGENT, isAdmin: true, adminFromRow: true });
+  });
+
+  it("and leaves an annotated caller without a verified row unmarked", async () => {
+    laterRow = row("admin");
+    firstRow = row("admin");
+    expect(await resolveAgentAuth({ request: { tpsAgent: AGENT, tpsAgentIsAdmin: true } })).toEqual({ kind: "agent", agentId: AGENT, isAdmin: true });
   });
 });
 

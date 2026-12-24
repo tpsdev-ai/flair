@@ -10,7 +10,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import { Command } from "commander";
-import { agentInsertSchemaError } from "../helpers/agent-insert-schema.ts";
+import { idpPrincipalCreatedBody, idpPrincipalPrepareBody, installIdpPrincipalCommandStub } from "../helpers/idp-principal-command-stub.ts";
 import { register } from "../../src/commands/principal.ts";
 import {
   linkPrincipalMapping,
@@ -111,13 +111,6 @@ function mappingStub(opts: {
       );
       return Response.json(hits);
     }
-    if (body.operation === "insert" && body.table === "Agent") {
-      const error = agentInsertSchemaError(body.records ?? []);
-      if (error) return error;
-      if (opts.failWrites) return new Response("nope", { status: 500 });
-      for (const row of body.records ?? []) principals.set(row.id, { ...row });
-      return Response.json({ message: "inserted" });
-    }
     if ((body.operation === "upsert" || body.operation === "update") && body.table === "Credential") {
       if (opts.failWrites) return new Response("nope", { status: 500 });
       const records = body.records ?? [];
@@ -127,11 +120,6 @@ function mappingStub(opts: {
         ? ("updateResult" in opts ? opts.updateResult : { update_hashes: records.map((r: any) => r.id), skipped_hashes: [] })
         : { message: "upserted" });
     }
-    if (body.operation === "sql") {
-      // flair#2433 — the create path resolves the instance's own id from the
-      // Instance table before it inserts the Agent row.
-      return Response.json([{ id: "inst-local-2433" }]);
-    }
     return Response.json({});
   }) as unknown as typeof fetch;
 
@@ -140,23 +128,6 @@ function mappingStub(opts: {
 }
 
 const SUBJECT = { idpSubject: "octocat", idpProvider: "github" };
-
-for (const field of ["name", "publicKey", "createdAt"]) {
-  test(`mapping fake rejects an Agent insert missing ${field}`, async () => {
-    const st = mappingStub({ expectedUrl: HOSTED_OPS, principals: [] });
-    const record: Record<string, unknown> = {
-      id: "self", name: "self", publicKey: "idp:github:octocat", createdAt: "2026-10-02T00:00:00.000Z",
-    };
-    delete record[field];
-    const response = await st.fetchImpl(HOSTED_OPS, {
-      method: "POST",
-      body: JSON.stringify({ operation: "insert", database: "flair", table: "Agent", records: [record] }),
-    });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: `Property ${field} is required` });
-    expect(st.principals.has("self")).toBe(false);
-  });
-}
 
 describe("flair principal link (flair#2115)", () => {
   test("maps the subject and prints the mapping", async () => {
@@ -923,16 +894,35 @@ describe("flair#2222 — the pre-write re-validation bound", () => {
 
   test("the missing-Agent path checks before both writes and accepts its own insert", async () => {
     const st = mappingStub({ expectedUrl: HOSTED_OPS, principals: [] });
-    const result = await provisionIdpIdentityMapping(provisionParams, { fetchImpl: st.fetchImpl });
-    expect(result.principalCreated).toBe(true);
-    expect(st.calls.map(c => c.body.table ? `${c.body.operation}:${c.body.table}` : c.body.operation)).toEqual([
-      "search_by_value:Agent", "search_by_conditions:Credential",
-      "search_by_value:Agent", "search_by_conditions:Credential", "sql", "insert:Agent",
-      "search_by_value:Agent", "search_by_conditions:Credential", "upsert:Credential",
-      "search_by_conditions:Credential",
-    ]);
-    expect(st.principals.get("self")).toMatchObject({ id: "self", admin: false, publicKey: "idp:github:octocat" });
-    expect(st.rows.get(result.credentialId)).toMatchObject({ principalId: "self", status: "active" });
+    const commands: any[] = [];
+    const stub = installIdpPrincipalCommandStub({
+      httpUrl: HOSTED,
+      adminPass: ADMIN.adminPass,
+      answer: (command) => {
+        commands.push(command);
+        if (command.op === "prepare") return Response.json(idpPrincipalPrepareBody("self"));
+        st.principals.set("self", { id: "self", kind: command.kind, admin: false, publicKey: `idp:${command.idpProvider}:${command.idpSubject}` });
+        return Response.json(idpPrincipalCreatedBody(command as any));
+      },
+    });
+    try {
+      const result = await provisionIdpIdentityMapping(provisionParams, { fetchImpl: st.fetchImpl });
+      expect(result.principalCreated).toBe(true);
+      expect(st.calls.map(c => c.body.table ? `${c.body.operation}:${c.body.table}` : c.body.operation)).toEqual([
+        "search_by_value:Agent", "search_by_conditions:Credential",
+        "search_by_value:Agent", "search_by_conditions:Credential",
+        "search_by_value:Agent", "search_by_conditions:Credential", "upsert:Credential",
+        "search_by_conditions:Credential",
+      ]);
+      expect(commands).toEqual([
+        { op: "prepare", for: "idpPrincipal", id: "self" },
+        { op: "insertIdpPrincipal", id: "self", kind: "human", idpProvider: "github", idpSubject: "octocat" },
+      ]);
+      expect(st.principals.get("self")).toMatchObject({ id: "self", admin: false, publicKey: "idp:github:octocat" });
+      expect(st.rows.get(result.credentialId)).toMatchObject({ principalId: "self", status: "active" });
+    } finally {
+      stub.restore();
+    }
   });
 
   for (const change of ["repoint", "add", "remove-agent"] as const) {
@@ -940,32 +930,51 @@ describe("flair#2222 — the pre-write re-validation bound", () => {
       const st = mappingStub({ expectedUrl: HOSTED_OPS, principals: ["bob", "carl"], credentials: [
         { id: "cred_c1", principalId: "bob", ...SUBJECT },
       ] });
-      const fetchImpl = (async (url: any, init?: RequestInit) => {
-        const response = await st.fetchImpl(url, init);
-        const op = JSON.parse(String(init?.body));
-        if (op.operation === "insert" && op.table === "Agent") {
+      const stub = installIdpPrincipalCommandStub({
+        httpUrl: HOSTED,
+        adminPass: ADMIN.adminPass,
+        answer: (command) => {
+          if (command.op === "prepare") return Response.json(idpPrincipalPrepareBody("self"));
+          if (change !== "remove-agent") st.principals.set("self", { id: "self" });
           if (change === "repoint") st.rows.get("cred_c1")!.principalId = "carl";
           if (change === "add") st.rows.set("cred_c2", { ...st.rows.get("cred_c1"), id: "cred_c2", principalId: "carl" });
-          if (change === "remove-agent") st.principals.delete("self");
-        }
-        return response;
-      }) as typeof fetch;
-      const error = await provisionIdpIdentityMapping(provisionParams, { fetchImpl }).catch(e => e);
-      expect(error).toBeInstanceOf(Error);
-      expect(error.message).toContain("mapping-changed-underneath");
-      expect(error.message).toContain("Agent 'self' was created; no rollback was attempted");
-      expect(error.message).not.toContain("Nothing was written");
-      expect(st.writes().map(c => `${c.body.operation}:${c.body.table}`)).toEqual(["insert:Agent"]);
-      expect(st.principals.has("self")).toBe(change !== "remove-agent");
-      expect(st.rows.get("cred_c1")).toMatchObject({ principalId: change === "repoint" ? "carl" : "bob", status: "active" });
-      expect(st.rows.has("cred_c2")).toBe(change === "add");
+          return Response.json(idpPrincipalCreatedBody(command as any));
+        },
+      });
+      try {
+        const error = await provisionIdpIdentityMapping(provisionParams, { fetchImpl: st.fetchImpl }).catch(e => e);
+        expect(error).toBeInstanceOf(Error);
+        expect(error.message).toContain("mapping-changed-underneath");
+        expect(error.message).toContain("Agent 'self' was created; no rollback was attempted");
+        expect(error.message).not.toContain("Nothing was written");
+        expect(st.writes()).toEqual([]);
+        expect(st.principals.has("self")).toBe(change !== "remove-agent");
+        expect(st.rows.get("cred_c1")).toMatchObject({ principalId: change === "repoint" ? "carl" : "bob", status: "active" });
+        expect(st.rows.has("cred_c2")).toBe(change === "add");
+      } finally {
+        stub.restore();
+      }
     });
   }
 
   test("the missing-Agent path refuses a change before insert without either write", async () => {
     const st = raceStub({ principals: [], mutate: s => { s.principals.set("self", { id: "self" }); } });
-    await expect(provisionIdpIdentityMapping(provisionParams, { fetchImpl: st.fetchImpl })).rejects.toThrow("mapping-changed-underneath");
-    expect(st.writes()).toEqual([]);
+    const commands: any[] = [];
+    const stub = installIdpPrincipalCommandStub({
+      httpUrl: HOSTED,
+      adminPass: ADMIN.adminPass,
+      answer: (command) => {
+        commands.push(command);
+        return Response.json(command.op === "prepare" ? idpPrincipalPrepareBody("self") : idpPrincipalCreatedBody(command as any));
+      },
+    });
+    try {
+      await expect(provisionIdpIdentityMapping(provisionParams, { fetchImpl: st.fetchImpl })).rejects.toThrow("mapping-changed-underneath");
+      expect(st.writes()).toEqual([]);
+      expect(commands.map((command) => command.op)).toEqual(["prepare"]);
+    } finally {
+      stub.restore();
+    }
   });
 
   test("lastUsedAt changes and principal-less legacy rows do not refuse a mapping write", async () => {

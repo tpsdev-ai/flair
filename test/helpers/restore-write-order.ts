@@ -40,16 +40,26 @@ export function assertRestoreWriteOrder(text: string, table: Table, fields: Read
     return symbol ? declarations.get(symbol) : undefined;
   };
   const rowKey = (node: ts.Node): string => `row:${declaration(node)?.getStart(source)}`;
+  // A stored-row binding is `<parameter>.row`, where the parameter is the first
+  // one of the arrow function that is `writeAgentVerb`'s second argument.
+  const freshParameters = new Set<ts.Symbol>();
+  if (table === "Agent") {
+    for (const node of nodes(put)) {
+      if (!ts.isCallExpression(node) || !named(node.expression, "writeAgentVerb")) continue;
+      const decide = node.arguments[1];
+      if (!decide || !ts.isArrowFunction(decide)) continue;
+      const parameter = decide.parameters[0]?.name;
+      if (!parameter || !ts.isIdentifier(parameter)) continue;
+      const symbol = checker.getSymbolAtLocation(parameter);
+      if (symbol) freshParameters.add(symbol);
+    }
+    if (!freshParameters.size) fail(put, "no writeAgentVerb decision reads a row");
+  }
   const storedBinding = (node: ts.Node): boolean => {
     const value = declaration(node)?.initializer;
     if (!value) return false;
     const row = unwrap(value);
-    if (!property(row, "row")) return false;
-    const read = declaration(row.expression)?.initializer;
-    if (!read) return false;
-    const call = unwrap(read);
-    return ts.isCallExpression(call) && named(call.expression, "resolveStoredRow") &&
-      call.arguments.some(arg => ts.isStringLiteral(arg) && arg.text === "Agent");
+    return property(row, "row") && ts.isIdentifier(row.expression) && freshParameters.has(checker.getSymbolAtLocation(row.expression)!);
   };
   const contentSymbols = new Set<ts.Symbol>();
   const addContent = (method: ts.MethodDeclaration): void => {
@@ -75,41 +85,20 @@ export function assertRestoreWriteOrder(text: string, table: Table, fields: Read
     if (!body || !ts.isCallExpression(body) || !property(body.expression, "stringify") || !named(body.expression.expression, "JSON")) return false;
     return literal(memberValue(body.arguments[0], "error"), "agent_put_requires_existing") && memberValue(options, "status")?.getText(source) === "404";
   };
-  const goneReturn = (node: ts.Node): boolean => ts.isReturnStatement(node) && literal(memberValue(node.expression, "kind"), "gone");
-  const goneRefused = (guard: ts.IfStatement): boolean => {
-    const outcome = [...declarations.values()].find(item => {
-      if (!item.initializer) return false;
-      const call = unwrap(item.initializer);
-      return ts.isCallExpression(call) && named(call.expression, "withOwnedTransaction") && call.arguments.some(arg => nodes(arg).includes(guard));
-    });
-    const declarationList = outcome?.parent;
-    const declarationStatement = declarationList?.parent;
-    const block = declarationStatement?.parent;
-    if (!outcome || !declarationStatement || !ts.isVariableStatement(declarationStatement) || !block || !ts.isBlock(block)) return false;
-    const outcomeSymbol = checker.getSymbolAtLocation(outcome.name);
-    type RefusalPath = "refused" | "continues" | "unsafe";
-    const after = (statements: readonly ts.Statement[]): RefusalPath => {
-      for (const item of statements) {
-        const result = step(item);
-        if (result !== "continues") return result;
-      }
-      return "continues";
-    };
-    const step = (item: ts.Statement): RefusalPath => {
-      if (ts.isBlock(item)) return after(item.statements);
-      if (ts.isReturnStatement(item)) return item.expression && isRefusalCall(item.expression) ? "refused" : "unsafe";
-      if (!ts.isIfStatement(item)) return "unsafe";
-      const condition = unwrap(item.expression);
-      if (ts.isBinaryExpression(condition) && condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
-        property(condition.left, "kind") && checker.getSymbolAtLocation(condition.left.expression) === outcomeSymbol && ts.isStringLiteral(condition.right)) {
-        return condition.right.text === "gone" ? step(item.thenStatement) : item.elseStatement ? step(item.elseStatement) : "continues";
-      }
-      const yes = step(item.thenStatement);
-      const no = item.elseStatement ? step(item.elseStatement) : "continues";
-      if (yes === "unsafe" || no === "unsafe") return "unsafe";
-      return yes === "refused" && no === "refused" ? "refused" : "continues";
-    };
-    return after(block.statements.slice(block.statements.indexOf(declarationStatement) + 1)) === "refused";
+  // The missing-row guard: a direct return of the helper's refusal object, whose
+  // `response` is a call of the 404 (`agent_put_requires_existing`) builder. Any
+  // statement before that return may only be the supplied-kind check.
+  const refusedReturn = (node: ts.Statement): boolean => {
+    const statements = ts.isBlock(node) ? node.statements : [node];
+    const last = statements[statements.length - 1];
+    if (!last || !ts.isReturnStatement(last) || !last.expression) return false;
+    const returned = unwrap(last.expression);
+    if (!ts.isObjectLiteralExpression(returned)) return false;
+    if (!literal(memberValue(returned, "kind"), "refused")) return false;
+    const response = memberValue(returned, "response");
+    if (!response || !isRefusalCall(response)) return false;
+    return statements.slice(0, -1).every(item => ts.isExpressionStatement(item) && ts.isCallExpression(item.expression) &&
+      named(item.expression.expression, "requireAgentKindInput"));
   };
   const merge = (states: Array<State | null>): State | null => {
     const live = states.filter((state): state is State => state !== null);
@@ -203,7 +192,7 @@ export function assertRestoreWriteOrder(text: string, table: Table, fields: Read
       const no = branch(state, node, "else");
       const condition = unwrap(node.expression);
       if (table === "Agent" && ts.isPrefixUnaryExpression(condition) && condition.operator === ts.SyntaxKind.ExclamationToken && storedBinding(condition.operand)) {
-        if (!goneReturn(node.thenStatement) || !goneRefused(node)) fail(node, "missing stored row must return gone and map to agent_put_requires_existing");
+        if (!refusedReturn(node.thenStatement)) fail(node, "missing stored row must return a refused response of agent_put_requires_existing");
         no.delete(rowKey(condition.operand));
       }
       return merge([statement(node.thenStatement, yes), node.elseStatement ? statement(node.elseStatement, no) : no]);

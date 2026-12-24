@@ -15,14 +15,15 @@
  * federation merge (a sync-originated home-less row), and the real `flair
  * doctor` CLI subprocess — all against this test's own ephemeral instance.
  *
- * The stamp's decision lives in the Agent resource's OWNED transaction
- * (resources/Agent.ts): the resource STAGES the write of the home and updatedAt, then re-reads
- * the COMMITTED row and aborts (discarding the staged write) when that row gained
- * a home or provenance. The interleaving cases inject a competing commit at the
- * resource's in-transaction pause point (resources/txn-pause-point.ts, enabled
- * for THIS file's Harper by FLAIR_ENABLE_TEST_FAULT_INJECTION +
- * FLAIR_TEST_PAUSE_DIR) — BETWEEN the staged write and the confirmation read — so
- * a decision made from the request's read snapshot (taken before the override
+ * The stamp's decision lives in the Agent resource, under the agent write lock
+ * (resources/agent-verb-write.ts): the resource stages the write of the home and
+ * updatedAt, and the helper's guard commits it only if the row is still the one
+ * it read — a row another writer changed or deleted before the commit answers
+ * 409 `stored_row_changed` and that write stands. The interleaving cases inject a
+ * competing commit at the resource's pause point (resources/txn-pause-point.ts,
+ * enabled for THIS file's Harper by FLAIR_ENABLE_TEST_FAULT_INJECTION +
+ * FLAIR_TEST_PAUSE_DIR) — between the staged write and the commit — so a
+ * decision made from the request's read snapshot (taken before the override
  * ran) would miss it: a competing home, a competing raw provenance update, and
  * another writer's SAME local home.
  *
@@ -267,7 +268,7 @@ async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
  * Arm the named pause point, run `work`, and once it is paused commit `compete`
  * then release it. The competing commit therefore lands where a decision made
  * from the request's read snapshot would miss it — for the stamp, between the
- * STAGED home write and the confirmation read. Returns the work's result and
+ * STAGED home write and the commit. Returns the work's result and
  * whether the pause actually fired.
  */
 async function withPausedPoint<T, R>(
@@ -581,9 +582,9 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
   }, 30_000);
 
   test("a home committed after the resource's first read is not overwritten (pause inside the override)", async () => {
-    // The stamp's decision is made INSIDE the Agent resource's OWNED transaction.
-    // The competing commit is injected at the pause point AFTER the resource's
-    // first read and BEFORE its confirmation read — a decision made from the
+    // The stamp's decision is made INSIDE the Agent resource, under the write
+    // lock. The competing commit is injected at the pause point AFTER the
+    // resource's first read and BEFORE the commit — a decision made from the
     // request's read snapshot (taken before this override ran) would miss it.
     const id = `race-home-${sfx}`;
     await ops({
@@ -637,10 +638,10 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
     expect((await rowIn("Agent", id)).originatorInstanceId).toBe(LOCAL_ID);
   }, 60_000);
 
-  test("provenance committed after the staged stamp, before the confirmation read, aborts it (no home written)", async () => {
-    // The resource STAGES the write of the home and updatedAt, then re-reads the COMMITTED row
-    // and aborts (discarding the staged write) when that row gained provenance.
-    // The competing raw provenance update lands in exactly that gap.
+  test("provenance committed after the staged stamp, before the commit, stands and no home is written", async () => {
+    // The resource STAGES the write of the home and updatedAt; the helper's guard
+    // refuses it 409 when the row it read is no longer the stored row. The
+    // competing raw provenance update lands in exactly that gap.
     const id = `race-staged-${sfx}`;
     await ops({
       operation: "insert",
@@ -844,7 +845,7 @@ describe("flair#2473 — the guarded principal write-back cannot change a stored
     expect(await rowIn("Agent", id), "the write-back re-created a row that was not there").toBeNull();
   }, 30_000);
 
-  test("a row deleted between the write-back's staging and its confirmation is not re-created", async () => {
+  test("a row deleted between the write-back's staging and its commit answers 409 and stays absent", async () => {
     const id = `wb-del-${sfx}`;
     const now = new Date().toISOString();
     await ops({
@@ -852,18 +853,17 @@ describe("flair#2473 — the guarded principal write-back cannot change a stored
       table: "Agent",
       records: [{ id, name: id, role: "agent", admin: false, status: "active", publicKey: "pk-wb-del-2433", originatorInstanceId: LOCAL_ID, createdAt: now }],
     });
-    // Delete the row in the gap between the STAGED write-back and the confirmation
-    // read. The resource re-reads the COMMITTED row, finds it gone, and aborts —
-    // so the staged `table.update` (which would INSERT the row) is discarded.
+    // Delete the row in the gap between the STAGED write-back and the commit. The
+    // guard sees a row that is not the one it read, refuses the staged
+    // `table.update` (which would INSERT the row) with 409, and nothing is left.
     const { result, released } = await withPausedPoint(
       AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT,
       () => send("PATCH", `/Agent/${id}`, { [AGENT_PRINCIPAL_WRITE_BACK_FIELD]: true, displayName: id }),
       () => ops({ operation: "delete", table: "Agent", ids: [id] }),
     );
     expect(released, "the write-back never reached its in-transaction pause").toBe("go");
-    expect(result.status, result.raw).toBe(404);
-    expect(result.raw).toContain(AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR);
-    expect(result.raw).toContain("could not confirm a stored agent row");
+    expect(result.status, result.raw).toBe(409);
+    expect(JSON.parse(result.raw)).toEqual({ error: "stored_row_changed" });
     expect(await rowIn("Agent", id), "the staged write-back re-created the deleted row").toBeNull();
   }, 60_000);
 });
@@ -973,7 +973,7 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
     expect(row.displayName).toBe("written-back");
   }, 30_000);
 
-  test("agent-writeback:reject-target-changed-to-surface", async () => {
+  test("agent-writeback:reject-row-changed-to-surface", async () => {
     const id = `kind-wb-confirm-r-${k}`;
     await insertAgent(id, { originatorInstanceId: LOCAL_ID });
     const { result, released } = await withPausedPoint(
@@ -982,14 +982,14 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
       () => ops({ operation: "update", table: "Agent", records: [{ id, kind: "surface" }] }),
     );
     expect(released, "the write-back never reached its in-transaction pause").toBe("go");
-    expect(result.status, result.raw).toBe(403);
-    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    expect(result.status, result.raw).toBe(409);
+    expect(JSON.parse(result.raw)).toEqual({ error: "stored_row_changed" });
     const row = await rowIn("Agent", id);
     expect(row.kind).toBe("surface");
-    expect(row.displayName, "the aborted write-back still changed the row").toBe("stored");
+    expect(row.displayName, "the refused write-back still changed the row").toBe("stored");
   }, 60_000);
 
-  test("agent-writeback:confirm-legacy-target", async () => {
+  test("agent-writeback:reject-row-changed-before-commit", async () => {
     const id = `kind-wb-confirm-c-${k}`;
     await insertAgent(id, { originatorInstanceId: LOCAL_ID });
     const { result, released } = await withPausedPoint(
@@ -998,10 +998,12 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
       () => ops({ operation: "update", table: "Agent", records: [{ id, runtime: "touched" }] }),
     );
     expect(released, "the write-back never reached its in-transaction pause").toBe("go");
-    expect(result.status, result.raw).toBe(200);
+    expect(result.status, result.raw).toBe(409);
+    expect(JSON.parse(result.raw)).toEqual({ error: "stored_row_changed" });
     const row = await rowIn("Agent", id);
-    expect(row.kind).toBe("agent");
-    expect(row.displayName).toBe("written-back");
+    expect(row.kind, "the refused write-back stored its kind").toBeUndefined();
+    expect(row.runtime, "the other write stands").toBe("touched");
+    expect(row.displayName, "the refused write-back still changed the row").toBe("stored");
   }, 60_000);
 
   test("agent-home:reject-surface-target", async () => {
@@ -1038,7 +1040,7 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
     expect(row.originatorInstanceId ?? null).toBeNull();
   }, 30_000);
 
-  test("agent-home:reject-target-changed-to-surface", async () => {
+  test("agent-home:reject-row-changed-to-surface", async () => {
     const id = `kind-home-confirm-r-${k}`;
     await insertAgent(id);
     const { result, released } = await withPausedStamp(
@@ -1046,14 +1048,14 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
       () => ops({ operation: "update", table: "Agent", records: [{ id, kind: "surface" }] }),
     );
     expect(released, "the stamp never reached its in-transaction pause").toBe("go");
-    expect(result.status, result.raw).toBe(403);
-    expect(JSON.parse(result.raw).error).toBe("surface_principal_dormant");
+    expect(result.status, result.raw).toBe(409);
+    expect(JSON.parse(result.raw)).toEqual({ error: "stored_row_changed" });
     const row = await rowIn("Agent", id);
     expect(row.kind).toBe("surface");
-    expect(row.originatorInstanceId ?? null, "the aborted stamp still wrote the home").toBeNull();
+    expect(row.originatorInstanceId ?? null, "the refused stamp still wrote the home").toBeNull();
   }, 60_000);
 
-  test("agent-home:confirm-legacy-target", async () => {
+  test("agent-home:reject-row-changed-before-commit", async () => {
     const id = `kind-home-confirm-c-${k}`;
     await insertAgent(id);
     const { result, released } = await withPausedStamp(
@@ -1061,11 +1063,12 @@ describe("flair#2084 — the Agent PATCH paths and principal add refuse a kind t
       () => ops({ operation: "update", table: "Agent", records: [{ id, runtime: "touched" }] }),
     );
     expect(released, "the stamp never reached its in-transaction pause").toBe("go");
-    expect(result.status, result.raw).toBe(200);
-    expect(JSON.parse(result.raw).stamped).toBe(true);
+    expect(result.status, result.raw).toBe(409);
+    expect(JSON.parse(result.raw)).toEqual({ error: "stored_row_changed" });
     const row = await rowIn("Agent", id);
     expect(row.kind).toBeUndefined();
-    expect(row.originatorInstanceId).toBe(LOCAL_ID);
+    expect(row.runtime, "the other write stands").toBe("touched");
+    expect(row.originatorInstanceId ?? null, "the refused stamp still wrote the home").toBeNull();
   }, 60_000);
 
   test("agent-home:stamp-absent-kind", async () => {

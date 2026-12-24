@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { startHarper, stopHarper, HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { nodeBin } from "../helpers/node-runtime";
 import { grantMcpClient } from "../../src/cli.ts";
+import { prepareAgentRemoval, removeAgentViaAdminMutation } from "../../src/lib/agent-creation.ts";
 import { isDeleteCall } from "../helpers/mcp-rollback-deletes.ts";
 
 const ISSUER = "https://agent-a.example.test";
@@ -144,6 +145,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
       manifestPath,
       issuer: ISSUER,
       opsPortOrUrl: harper.opsURL,
+      httpUrl: harper.httpURL,
       adminUser: harper.admin.username,
       adminPass: harper.admin.password,
     });
@@ -196,54 +198,105 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(doc.jwks.keys[0]).toMatchObject({ kty: "OKP", crv: "Ed25519", x: publicKey });
   }, 60_000);
 
-  test("(i) a manifest write failure after the insert deletes the Agent and removes its key files", async () => {
-    const client = "client-b";
-    const occupied = join(rootDir, "manifest-parent");
-    writeFileSync(occupied, "occupied");
-    const failingManifest = join(occupied, "mcp-clients.json");
+  test("(t) a removal that names a public key deletes only a row with that key", async () => {
+    const id = "client-key-bound";
+    await seedAgent(id);
+    const target = { httpUrl: harper.httpURL, opsUrl: harper.opsURL, adminUser: harper.admin.username, adminPass: harper.admin.password };
+    const prepared = await prepareAgentRemoval(target, id);
+    if (prepared.kind !== "prepared") throw new Error(`prepare answered ${JSON.stringify(prepared)}`);
+    // The version is right both times, so only the key decides.
+    expect(await removeAgentViaAdminMutation(target, id, prepared.version, "another-public-key")).toMatchObject({ kind: "refused", status: 409, code: "stored_row_changed" });
+    expect((await readAgent(id)).map((row) => row.publicKey)).toEqual(["existing-public-key"]);
+    expect(await removeAgentViaAdminMutation(target, id, prepared.version, "existing-public-key")).toEqual({ kind: "deleted" });
+    expect(await readAgent(id)).toHaveLength(0);
+  }, 60_000);
 
-    const seen: Array<{ operation: string; status: number; sql?: string }> = [];
+  test("(i) a manifest write failure after the create rolls the row back through the command", async () => {
+    const client = "client-b";
+
+    // The command sends through its guard, which reads globalThis.fetch at send
+    // time: record every /AgentAdminMutation answer and delegate everything else.
+    const seen: Array<{ op?: string; status: number }> = [];
+    const realFetch = globalThis.fetch;
     const recordingFetch = (async (url: any, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      const res = await fetch(url, init);
-      seen.push({ operation: body.operation, status: res.status, sql: body.sql });
+      const res = await realFetch(url, init);
+      if (String(url).endsWith("/AgentAdminMutation")) {
+        seen.push({ op: JSON.parse(String(init?.body ?? "{}")).op, status: res.status });
+      }
       return res;
     }) as typeof fetch;
-
+    globalThis.fetch = recordingFetch;
     let thrown: Error | undefined;
     try {
       await grantMcpClient(
         {
           name: client,
           keysDir,
-          manifestPath: failingManifest,
+          manifestPath,
           issuer: ISSUER,
           opsPortOrUrl: harper.opsURL,
+          httpUrl: harper.httpURL,
           adminUser: harper.admin.username,
           adminPass: harper.admin.password,
         },
-        { fetchImpl: recordingFetch },
+        { manifestFileOps: { renameSync: () => { throw new Error("simulated manifest rename failure"); } } },
       );
     } catch (error) {
       thrown = error as Error;
+    } finally {
+      globalThis.fetch = realFetch;
     }
 
     expect(thrown).toBeDefined();
-    expect(seen.find((s) => s.operation === "insert")).toMatchObject({ operation: "insert", status: 200 });
-    expect(seen.find((s) => s.operation === "sql" && /^\s*DELETE\s/i.test(String(s.sql ?? "")))?.status).toBe(200);
+    expect(seen).toEqual([
+      { op: "prepare", status: 200 },
+      { op: "insertAgent", status: 200 },
+      { op: "remove", status: 200 },
+    ]);
     expect(thrown!.message).toContain("was deleted");
     expect(thrown!.message).toContain("its key files were removed");
     expect(existsSync(join(keysDir, `${client}.key`))).toBe(false);
     expect(existsSync(join(keysDir, `${client}.pub`))).toBe(false);
+    expect(await readAgent(client)).toHaveLength(0);
+  }, 60_000);
 
-    const rows = await ops({
-      operation: "search_by_value",
-      table: "Agent",
-      search_attribute: "id",
-      search_value: client,
-      get_attributes: ["id"],
-    });
-    expect(rows).toHaveLength(0);
+  test.each(["promoted", "re-created"] as const)("(o) a row %s between the create and its rollback survives, and both key files are kept", async (change) => {
+    const client = `client-${change}`;
+    const removals: Array<{ status: number; body: unknown }> = [];
+    const realFetch = globalThis.fetch;
+    // The other administrator acts after the create is answered and before the rollback reaches the server.
+    globalThis.fetch = (async (url: any, init?: RequestInit) => {
+      const rollback = String(url).endsWith("/AgentAdminMutation") && JSON.parse(String(init?.body ?? "{}")).op === "remove";
+      if (rollback && change === "promoted") {
+        await ops({ operation: "update", table: "Agent", records: [{ id: client, defaultTrustTier: "endorsed" }] });
+      } else if (rollback) {
+        await ops({ operation: "delete", table: "Agent", ids: [client] });
+        await seedAgent(client);
+      }
+      const res = await realFetch(url, init);
+      if (rollback) removals.push({ status: res.status, body: await res.clone().json() });
+      return res;
+    }) as typeof fetch;
+    let thrown: Error | undefined;
+    try {
+      await grantMcpClient({
+        name: client, keysDir, manifestPath, issuer: ISSUER,
+        opsPortOrUrl: harper.opsURL, httpUrl: harper.httpURL,
+        adminUser: harper.admin.username, adminPass: harper.admin.password,
+      }, { manifestFileOps: { renameSync: () => { throw new Error("simulated manifest rename failure"); } } });
+    } catch (error) {
+      thrown = error as Error;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    expect(removals).toEqual([{ status: 409, body: { error: "stored_row_changed" } }]);
+    expect(thrown?.message).toContain("the row changed after this grant created it, so it was not deleted");
+    const grantKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
+    const [row] = await readAgent(client);
+    if (change === "promoted") expect(row).toMatchObject({ publicKey: grantKey, defaultTrustTier: "endorsed" });
+    else expect(row?.publicKey).toBe("existing-public-key");
+    expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
   }, 60_000);
 
   test("(j) a failed existence lookup refuses the grant and leaves the existing Agent row untouched", async () => {
@@ -269,6 +322,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
           manifestPath,
           issuer: ISSUER,
           opsPortOrUrl: harper.opsURL,
+          httpUrl: harper.httpURL,
           adminUser: harper.admin.username,
           adminPass: harper.admin.password,
         },
@@ -286,185 +340,6 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(existsSync(join(keysDir, `${client}.key`))).toBe(false);
     expect(existsSync(join(keysDir, `${client}.pub`))).toBe(false);
     expect(await readAgent(client)).toEqual(before);
-  }, 60_000);
-
-  test("(k) an unacknowledged insert sends no delete and keeps the existing Agent row and the keys", async () => {
-    const client = "client-unack-insert";
-    await seedAgent(client);
-    const before = await readAgent(client);
-    expect(before).toHaveLength(1);
-
-    const deletes: any[] = [];
-    const insertFails = (async (url: any, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      if (body.operation === "search_by_value") {
-        // A successful answer that misses the seeded row: the grant proceeds
-        // to the insert, which then fails without committing.
-        return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
-      }
-      if (body.operation === "insert") return new Response("insert failed", { status: 500 });
-      if (isDeleteCall(body)) {
-        deletes.push(body);
-        return fetch(url, init);
-      }
-      return fetch(url, init);
-    }) as typeof fetch;
-
-    let thrown: Error | undefined;
-    try {
-      await grantMcpClient(
-        {
-          name: client,
-          keysDir,
-          manifestPath,
-          issuer: ISSUER,
-          opsPortOrUrl: harper.opsURL,
-          adminUser: harper.admin.username,
-          adminPass: harper.admin.password,
-          target: { port: new URL(harper.httpURL).port, opsPort: new URL(harper.opsURL).port },
-        },
-        { fetchImpl: insertFails },
-      );
-    } catch (error) {
-      thrown = error as Error;
-    }
-
-    expect(thrown).toBeDefined();
-    expect(thrown!.message).toContain("outcome is unknown");
-    expect(thrown!.message).toContain(
-      `read the Agent row through this grant's operations endpoint ${harper.opsURL.replace(/\/$/, "")}/ (database 'flair', table 'Agent', id '${client}')`,
-    );
-    const pubKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
-    expect(thrown!.message).toContain(`id '${client}'`);
-    expect(thrown!.message).toContain(`publicKey '${pubKey}'`);
-    expect(thrown!.message).toContain(`this grant attempted to insert Agent id '${client}'`);
-    expect(thrown!.message).toContain("keep this grant's key files");
-    expect(thrown!.message).toContain("until the Agent row is confirmed absent");
-    expect(thrown!.message).not.toContain("agent remove");
-    expect(deletes).toHaveLength(0);
-    expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
-    expect(existsSync(join(keysDir, `${client}.pub`))).toBe(true);
-    expect(await readAgent(client)).toEqual(before);
-  }, 60_000);
-
-  test("(l) a 2xx insert the real Harper reports as skipped sends no delete, keeps the keys and leaves the seeded Agent", async () => {
-    const client = "client-real-skip";
-    await seedAgent(client);
-    const before = await readAgent(client);
-    expect(before).toHaveLength(1);
-
-    const occupied = join(rootDir, "manifest-parent-skip");
-    writeFileSync(occupied, "occupied");
-    const failingManifest = join(occupied, "mcp-clients.json");
-
-    let insertBody: any = null;
-    const deletes: any[] = [];
-    const lookupMissesThenReal = (async (url: any, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      if (body.operation === "search_by_value") {
-        // Empty list through the injected seam: the grant proceeds to the real
-        // insert, which Harper answers 2xx with the id skipped (row exists).
-        return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
-      }
-      if (isDeleteCall(body)) deletes.push(body);
-      const res = await fetch(url, init);
-      if (body.operation === "insert") insertBody = await res.clone().json().catch(() => null);
-      return res;
-    }) as typeof fetch;
-
-    let thrown: Error | undefined;
-    try {
-      await grantMcpClient(
-        {
-          name: client,
-          keysDir,
-          manifestPath: failingManifest,
-          issuer: ISSUER,
-          opsPortOrUrl: harper.opsURL,
-          adminUser: harper.admin.username,
-          adminPass: harper.admin.password,
-        },
-        { fetchImpl: lookupMissesThenReal },
-      );
-    } catch (error) {
-      thrown = error as Error;
-    }
-
-    expect(thrown).toBeDefined();
-    expect(insertBody?.skipped_hashes).toEqual([client]);
-    expect(thrown!.message).toContain("outcome is unknown");
-    expect(deletes).toHaveLength(0);
-    expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
-    expect(existsSync(join(keysDir, `${client}.pub`))).toBe(true);
-    expect(await readAgent(client)).toEqual(before);
-  }, 60_000);
-
-  test("(o) a row whose stored public key differs when Harper selects it survives with its key and the keys are kept", async () => {
-    const client = "client-key-swap";
-    const occupied = join(rootDir, "manifest-parent-swap");
-    writeFileSync(occupied, "occupied");
-    const failingManifest = join(occupied, "mcp-clients.json");
-    const NEW_KEY = "replacement-public-key";
-    // Recorded after the request completes: the forwarded delete's actual HTTP
-    // status and a parsed clone of its body.
-    const deletes: Array<{ sql: string; status: number; body: unknown }> = [];
-    const swapThenForward = (async (url: any, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      if (body.operation === "sql" && isDeleteCall(body)) {
-        // The row's public key changes before this delete reaches the server.
-        const updated = await ops({
-          operation: "sql",
-          sql: `UPDATE flair.Agent SET publicKey = '${NEW_KEY}' WHERE id = '${client}'`,
-        });
-        expect(updated).not.toBeNull();
-      }
-      const res = await fetch(url, init);
-      if (isDeleteCall(body)) {
-        // A parse failure stays a failure: this observer substitutes nothing.
-        const parsed: unknown = await res.clone().json();
-        deletes.push({ sql: String(body.sql ?? ""), status: res.status, body: parsed });
-      }
-      return res;
-    }) as typeof fetch;
-
-    let thrown: Error | undefined;
-    try {
-      await grantMcpClient(
-        {
-          name: client,
-          keysDir,
-          manifestPath: failingManifest,
-          issuer: ISSUER,
-          opsPortOrUrl: harper.opsURL,
-          adminUser: harper.admin.username,
-          adminPass: harper.admin.password,
-        },
-        { fetchImpl: swapThenForward },
-      );
-    } catch (error) {
-      thrown = error as Error;
-    }
-
-    expect(thrown).toBeDefined();
-    const rows = await readAgent(client);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].publicKey).toBe(NEW_KEY);
-    expect(existsSync(join(keysDir, `${client}.key`))).toBe(true);
-    expect(existsSync(join(keysDir, `${client}.pub`))).toBe(true);
-    expect(deletes).toHaveLength(1);
-    expect(deletes[0].status).toBe(200);
-    const deleteBody = deletes[0].body as Record<string, unknown> | null;
-    expect(deleteBody).not.toBeNull();
-    expect(Array.isArray(deleteBody!.deleted_hashes)).toBe(true);
-    expect(deleteBody!.deleted_hashes).toEqual([]);
-    expect(Array.isArray(deleteBody!.skipped_hashes)).toBe(true);
-    expect(deleteBody!.skipped_hashes).toEqual([]);
-    expect(Object.keys(deleteBody!)).not.toContain("error");
-    const insertedKey = readFileSync(join(keysDir, `${client}.pub`)).toString("base64url");
-    expect(deletes[0].sql).toContain(`id = '${client}'`);
-    expect(deletes[0].sql).toContain(`publicKey = '${insertedKey}'`);
-    expect(thrown!.message).toContain("deletion was not acknowledged");
-    expect(thrown!.message).toContain("reconciliation is needed");
   }, 60_000);
 
   test("(m) the `FLAIR_URL`-bound `flair agent show --json` command reads the grant's instance, not the default one", async () => {
