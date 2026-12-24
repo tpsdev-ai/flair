@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { bindCli as bindAgent, register as registerAgent, type AgentCli } from "../../src/commands/agent";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair";
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard";
@@ -873,4 +874,54 @@ test("agent remove refuses the absent-row path without a TTY and without --force
   expect(requested.some((body) => body.operation === "delete")).toBe(false);
   expect(soulStore.size).toBe(2);
   expect(output()).not.toContain("About to permanently");
+});
+
+/** The command without --force on a terminal where the operator types `reply`. */
+async function invokeAgentRemoveTyping(reply: string): Promise<void> {
+  const terminal = Object.assign(new PassThrough(), { isTTY: true });
+  terminal.write(reply);
+  const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+  Object.defineProperty(process, "stdin", { configurable: true, value: terminal });
+  const exit = spyOn(process, "exit").mockImplementation(((code?: number) => {
+    throw new Error(`process.exit ${code}`);
+  }) as never);
+  try {
+    const cmd = new Command();
+    registerAgent(cmd);
+    await cmd.parseAsync(["agent", "remove", "owner", "--keep-keys"], { from: "user" });
+  } finally {
+    exit.mockRestore();
+    Object.defineProperty(process, "stdin", stdin);
+  }
+}
+
+/** What the prompt says before it waits for the reply. */
+function expectAbsentRowPrompt(): void {
+  expect(output()).toContain("About to permanently delete the rows left for 'owner' (no Agent row exists)\n   Memories to delete: 1");
+  expect(output()).not.toContain("About to permanently remove agent");
+  expect(write.mock.calls.flat().join("")).toContain("Type 'yes' to confirm: ");
+}
+
+test("agent remove deletes the rows left for an id with no Agent row after a typed yes", async () => {
+  agentIds.delete("owner");
+  memoryStore.set("memory-a", { id: "memory-a", agentId: "owner", content: "plain", createdAt: stamp() });
+  await invokeAgentRemoveTyping("yes\n");
+  expectAbsentRowPrompt();
+  expect(process.exitCode).toBe(0);
+  expect(memoryStore.size).toBe(0);
+  expect(soulStore.size).toBe(0);
+  expect(mutations.some((body) => body.op === "remove")).toBe(false);
+  expect(output()).toContain("The rows left for 'owner' were deleted; it had no Agent row.");
+});
+
+test("agent remove deletes nothing for an id with no Agent row when the reply is not yes", async () => {
+  agentIds.delete("owner");
+  memoryStore.set("memory-a", { id: "memory-a", agentId: "owner", content: "plain", createdAt: stamp() });
+  await expect(invokeAgentRemoveTyping("y\n")).rejects.toThrow("process.exit 0");
+  expectAbsentRowPrompt();
+  expect(output()).toEndWith("Aborted.");
+  expect(memoryStore.size).toBe(1);
+  expect(soulStore.size).toBe(2);
+  expect(requested.some((body) => body.operation === "delete")).toBe(false);
+  expect(mutations.map((body) => body.op), "no second preparation").toEqual(["prepare"]);
 });

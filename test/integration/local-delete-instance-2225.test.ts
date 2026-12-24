@@ -135,18 +135,28 @@ interface CliRun {
 }
 
 async function runCli(args: string[], home: string, extraEnv: Record<string, string> = {}): Promise<CliRun> {
+  return await runProcess([CLI, ...args], home, extraEnv);
+}
+
+/** Run Node, or `sh` with `bin` first on the PATH, with this instance's administrator and no other target or identity. */
+async function runProcess(args: string[], home: string, extraEnv: Record<string, string>, shell?: { cwd: string; bin: string }): Promise<CliRun> {
   const env: Record<string, string | undefined> = { ...process.env };
   // Strip ambient target/identity so the CLI targets this scratch instance.
   delete env.FLAIR_URL;
   delete env.FLAIR_TARGET;
+  delete env.FLAIR_OPS_TARGET;
   delete env.FLAIR_OPS_PORT;
   delete env.FLAIR_AGENT_ID;
+  delete env.FLAIR_TOKEN;
   env.HOME = home;
   env.FLAIR_ADMIN_USER = harper.admin.username;
   env.FLAIR_ADMIN_PASS = harper.admin.password;
   Object.assign(env, extraEnv);
   return await new Promise<CliRun>((resolve, reject) => {
-    const child = spawn(nodeBin({ env: env as Record<string, string> }), [CLI, ...args], {
+    const node = nodeBin({ env: env as Record<string, string> });
+    if (shell) Object.assign(env, { PATH: `${shell.bin}:${env.PATH}`, TEST_NODE: node, TEST_CLI: CLI });
+    const child = spawn(shell ? "/bin/sh" : node, args, {
+      cwd: shell?.cwd,
       env: env as Record<string, string>,
       timeout: 90_000,
       killSignal: "SIGKILL",
@@ -160,6 +170,27 @@ async function runCli(args: string[], home: string, extraEnv: Record<string, str
     child.once("error", reject);
     child.once("close", (code) => resolve({ code, out }));
   });
+}
+
+/**
+ * Run the `flair agent show` line that a stopped removal prints, as a shell
+ * reads it, where the environment names another operations port and another
+ * agent. The folder holds a file for each of `files`, which an unquoted `*`
+ * would match. Returns the Agent row it shows.
+ */
+async function runPrintedShow(stopped: string, home: string, files: string[] = []): Promise<any> {
+  const line = /Look at the row before you run this command again: `([^`]+)`/.exec(stopped)?.[1];
+  expect(line, stopped).toBeDefined();
+  const shell = { cwd: join(home, "work"), bin: join(home, "bin") };
+  mkdirSync(shell.cwd, { recursive: true });
+  mkdirSync(shell.bin, { recursive: true });
+  for (const name of files) writeFileSync(join(shell.cwd, name), "");
+  writeFileSync(join(shell.bin, "flair"), '#!/bin/sh\nexec "$TEST_NODE" "$TEST_CLI" "$@"\n', { mode: 0o755 });
+  const script = join(home, "printed.sh");
+  writeFileSync(script, `${line}\n`);
+  const shown = await runProcess([script], home, { FLAIR_OPS_PORT: "1", FLAIR_AGENT_ID: "agent-other" }, shell);
+  expect(shown.code, shown.out).toBe(0);
+  return JSON.parse(shown.out);
 }
 
 function runIntegrityCheck(home: string, port: number): { code: number | null; out: string; json: any } {
@@ -411,7 +442,7 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     const goneId = "agent-pointer-gone";
     await ops({
       operation: "insert", database: "flair", table: "Agent",
-      records: [{ id: author.id, name: author.id, role: "admin", admin: true, publicKey: author.publicKey, createdAt: new Date().toISOString() }],
+      records: [{ id: author.id, name: author.id, role: "admin", admin: true, publicKey: author.publicKey, createdAt: "2026-02-03T04:05:06.789Z" }],
     });
     await insertAgent("agent-pointer-owner");
     // An administrator agent writes another agent's Memory with a pointer: the
@@ -444,6 +475,8 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     expect(await agentRows()).toEqual([{ id: author.id }]);
 
     expect(stopped.out).toContain(`set FLAIR_ADMIN_USER to '${harper.admin.username}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN`);
+    expect(stopped.out).toContain("This run read the agent created at 2026-02-03T04:05:06.789Z.");
+    expect(await runPrintedShow(stopped.out, home)).toMatchObject({ id: author.id, createdAt: "2026-02-03T04:05:06.789Z" });
     const maintenance = await runCli(printed![3].split(" "), home, {
       FLAIR_URL: printed![1], FLAIR_OPS_TARGET: printed![2], FLAIR_OPS_PORT: "1", FLAIR_AGENT_ID: "agent-other",
     });
@@ -454,6 +487,37 @@ describe("flair#2225 — CLI local deletes on a real Harper", () => {
     expect(removed.code, removed.out).toBe(0);
     expect(await agentRows()).toEqual([]);
     expect(await memoryExists(storedId), "the other agent's Memory is still stored").toBe(true);
+  }, 300_000);
+
+  test("agent remove prints the creation time and the show command of exactly the id, where the id holds a wildcard", async () => {
+    const home = scratchHome();
+    // The operations API answers all three rows for this id, and the first one
+    // is another agent's. The leading dash is an option to a parser without `--`.
+    const id = "-agent-time*";
+    const others = ["-agent-time", "-agent-time2"];
+    const created: Record<string, string> = {
+      [others[0]]: "2026-01-01T01:01:01.111Z", [id]: "2026-02-02T02:02:02.222Z", [others[1]]: "2026-03-03T03:03:03.333Z",
+    };
+    await ops({
+      operation: "insert", database: "flair", table: "Agent",
+      records: Object.entries(created).map(([agentId, createdAt]) => ({ id: agentId, name: agentId, publicKey: `key of ${agentId}`, createdAt })),
+    });
+    const matched = await ops({
+      operation: "search_by_value", database: "flair", table: "Agent",
+      search_attribute: "id", search_value: id, get_attributes: ["id"],
+    });
+    expect(matched.map((row: any) => row.id)).toEqual([others[0], id, others[1]]);
+    // A pointer row without its Memory stops the removal before the Agent row.
+    await ops({
+      operation: "insert", database: "flair", table: "MemoryHostSource",
+      records: [{ memoryId: "agent-time-gone", authorId: id, hostSource: JSON.stringify({ v: 1, host: "openclaw", kind: "run", id: "run-1" }), receivedAt: created[id] }],
+    });
+
+    const stopped = await runCli(["agent", "remove", "--force", "--keep-keys", "--ops-port", String(opsPort()), "--", id], home);
+    expect(stopped.code, stopped.out).toBe(1);
+    expect(stopped.out).toContain("point to a Memory that is no longer stored: agent-time-gone.");
+    expect(stopped.out).toContain(`This run read the agent created at ${created[id]}.`);
+    expect(await runPrintedShow(stopped.out, home, others)).toMatchObject({ id, createdAt: created[id] });
   }, 300_000);
 
   test.each(["memory hygiene", "agent remove"])("%s refuses a conflicting explicit HTTP port", async (command) => {

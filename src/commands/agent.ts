@@ -1151,10 +1151,11 @@ export function register(program: Command): void {
       // gets the upgrade message here, with no fallback to the operations API.
       const prepared = await prepareAgentRemoval(mutationTarget, id);
       // A 404 from the first preparation does not end the run: an id whose Agent
-      // row is gone can still have Memory, Soul and pointer rows left for it
-      // (`flair mcp revoke` deletes only the row), and this command is the only
-      // one that cleans them up. The scans below decide; nothing found keeps
-      // today's message.
+      // row is gone can still have Memory, Soul and pointer rows left for it (on
+      // the server, `flair mcp revoke` deletes only the Agent row). This command
+      // deletes the Memory and Soul rows. For a pointer row whose Memory is gone
+      // it stops and prints the `flair rem light` command that clears it. The
+      // scans below decide; nothing found keeps today's message.
       let absentRow = false;
       if (prepared.kind === "refused" && prepared.status === 404 && prepared.code === "agent_not_found") {
         absentRow = true;
