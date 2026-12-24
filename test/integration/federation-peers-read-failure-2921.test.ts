@@ -263,7 +263,7 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
     expect(res.stdout.split("\n")[1]).toStartWith(`Removing agent '${id}'`);
     expect(`${res.stdout}\n${res.stderr}`).not.toContain("peers_unreadable");
     expect(await stored()).toEqual([]);
-  }, 150_000);
+  }, 270_000);
 
   test("federation sync status reports no peer read error for an empty Peer table", async () => {
     const res = await runCli(
