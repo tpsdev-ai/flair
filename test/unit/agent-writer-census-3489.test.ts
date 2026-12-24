@@ -274,7 +274,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
   expect([...found.values()].reduce((sum, n) => sum + n, 0)).toBe(total);
 });
 
-test("every declared-not-detected row names an existing file, once, with a pending slice", () => {
+test("every declared-not-detected row names an existing file, once, with a pending or converted slice", () => {
   const keys = new Set<string>();
   for (const row of DECLARED) {
     const key = `${row.file}\u0000${row.kind}`;

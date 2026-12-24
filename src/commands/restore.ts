@@ -504,9 +504,9 @@ addAdminPassOptions(
         if (redirected) {
           failures.push(redirectFailure(name, row, "PUT", status!));
         } else if (status === undefined || status < 200 || status >= 300) {
-          // A failed Soul or Agent write appends the refusal name the server
-          // returned, so a learned-content 403, a 409 or a 404 is named rather
-          // than read as an auth failure (flair#2931, #2941, #3489).
+          // A failed Soul or Agent write appends the `error` name of the answer,
+          // if it has one, so a learned-content 403, a 409 or a 404 is named
+          // rather than read as an auth failure (flair#2931, #2941, #3489).
           const named = name === "Soul" || name === "Agent";
           failures.push(`${diagnostic(name, row, "PUT", status)}${named && error ? `: ${error}` : ""}`);
           if (mode === "merge" && name === "Agent" && (status === 400 || status === 403)) refusedPrincipals.add(String(row.id));

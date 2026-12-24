@@ -484,8 +484,8 @@ fallback is described under the outcomes below.
   A `PUT /Agent/` with a list writes its elements one at a time, and each
   element is stored or refused on its own: a refused element answers the request
   with its refusal and the others are stored. An element whose id has no record,
-  or is outside the agent-id rule, is not stored either, but does not refuse the
-  request, which can still answer 200.
+  or is outside the agent-id rule, is not stored either, and the request can
+  still answer 200.
 - DELETE, POST, the operations API and a federation merge write without this
   lock; key registration takes it, but not the fence or the administrator
   priority. When a change made without the lock commits between the read and the

@@ -132,11 +132,11 @@ function admitsAgentAdmin(auth: AgentAuth): boolean {
 }
 
 /**
- * The caller's verdict, narrowed when the caller writes its OWN row and was
- * admitted as an administrator FROM that row: it must still be an active
- * administrator on the row read under the key. A verdict decided by the
- * environment (`adminFromRow` unset) is not narrowed, a grant that commits
- * while the caller waits adds no rights, and nothing is ever widened.
+ * The caller's verdict, narrowed when the caller writes its OWN row and its
+ * administrator status was decided on that row (`adminFromRow`): it must still
+ * be an active administrator on the row read under the key. Any other verdict
+ * is not narrowed, a grant that commits while the caller waits adds no rights,
+ * and nothing is ever widened.
  */
 function ownAuthorityOn(auth: AgentAuth, target: unknown, row: Record<string, any> | null): AgentAuth {
   if (auth.kind !== "agent" || auth.isAdmin !== true || auth.adminFromRow !== true || String(auth.agentId) !== String(target)) {
