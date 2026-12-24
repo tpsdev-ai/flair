@@ -349,3 +349,16 @@ test("a list PUT, whose elements share one context, updates both of its skills",
     expect(versions.filter((row) => row.validTo).map((row) => row.id)).toEqual([id]);
   }
 }, 90_000);
+
+test("a PUT whose body is not one object is refused with a named 400, and nothing is stored or changed", async () => {
+  const id = `${owner.id}-${randomUUID()}`;
+  const { id: known } = await seedMemory({ summary: "before" });
+  const before = await storedMemory(known);
+  const complete = { id, agentId: owner.id, content: "one", durability: "standard", createdAt: PAST };
+  for (const [path, body] of [["/Memory", [complete]], [`/Memory/${known}`, [{ ...complete, id: known }]], [`/Memory/${known}`, null], [`/Memory/${known}`, "text"], [`/Memory/${known}`, 5]] as const) {
+    const answer = await call("admin", "PUT", path, body);
+    expect(answer, `${path} ${JSON.stringify(body)}`).toMatchObject({ status: 400, body: { error: "body_must_be_object" } });
+  }
+  expect(await rows("Memory", "id", id)).toEqual([]);
+  expect(await storedMemory(known)).toEqual(before);
+}, 60_000);

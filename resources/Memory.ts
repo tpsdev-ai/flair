@@ -3810,6 +3810,11 @@ export class Memory extends (databases as any).flair.Memory {
     if (attributeAddressDenial) return attributeAddressDenial;
     const supersedesDenial = Array.isArray(content) ? refuseSupersedesAttributeAddress(content) : null;
     if (supersedesDenial) return supersedesDenial;
+    // The check of postLocked and patchLocked: this verb writes one record, so any
+    // other body is refused with a named 400, before putLocked reads or writes a
+    // row. The elements of a list PUT to `/Memory/` arrive here one by one.
+    const bodyDenial = guardObjectBody(content);
+    if (bodyDenial) return bodyDenial;
     // Reindex bypass: an admin-only escape hatch that re-PUTs declared and named
     // retained fields (no updatedAt bump, no embedding regen, no safety rescan)
     // so Harper repopulates secondary indices. The row is built by
