@@ -8,23 +8,31 @@ import { grantMcpClient, readMcpClientManifest, revokeMcpClient } from "../../sr
 import { register, setManifestComponentOwnerForTests } from "../../src/commands/mcp.ts";
 import { nodeBin } from "../helpers/node-runtime.ts";
 import type { McpClientManifestEntry } from "../../src/commands/mcp.ts";
+import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 let root: string;
 let manifestPath: string;
 let keysDir: string;
+let restoreGuards: (() => void) | undefined;
+let savedFetch: typeof fetch | undefined;
 
 beforeEach(() => {
+  restoreGuards = simulateProvableInstances();
   root = mkdtempSync(join(tmpdir(), "flair-manifest-3211-"));
   manifestPath = join(root, "mcp-clients.json");
   keysDir = join(root, "keys");
 });
 afterEach(() => {
+  if (savedFetch !== undefined) { globalThis.fetch = savedFetch; savedFetch = undefined; }
+  restoreGuards?.();
+  restoreGuards = undefined;
   setManifestComponentOwnerForTests(undefined);
   rmSync(root, { recursive: true, force: true });
 });
 
 function params(name: string) {
-  return { name, keysDir, manifestPath, issuer: "https://flair.example.test", opsPortOrUrl: 19925, adminUser: "admin", adminPass: "test-pass" };
+  return { name, keysDir, manifestPath, issuer: "https://flair.example.test", opsPortOrUrl: 19925, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "test-pass" };
 }
 
 function operations() {
@@ -32,10 +40,25 @@ function operations() {
   const deleted: string[] = [];
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));
-    if (body.operation === "insert") {
-      const ids = body.records.map((record: { id: string }) => record.id);
-      ids.forEach((id: string) => committed.add(id));
-      return Response.json({ inserted_hashes: ids, skipped_hashes: [] });
+    if (body.op === "prepare") {
+      return Response.json({ op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "mcpClient", version: null });
+    }
+    if (body.op === "insertAgent") {
+      committed.add(body.id);
+      const createdAt = "2026-01-01T00:00:00.000Z";
+      return Response.json({
+        op: "insertAgent", effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [], version: "1",
+        stored: { id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent", status: "active",
+          admin: false, defaultTrustTier: "unverified", publicKey: body.publicKey, runtime: "headless",
+          createdAt, updatedAt: createdAt, originatorInstanceId: null },
+      });
+    }
+    if (body.op === "remove") {
+      if (committed.delete(body.id)) {
+        deleted.push(body.id);
+        return Response.json({ op: "remove", effect: "deleted", deleted_hashes: [body.id], skipped_hashes: [], stored: null });
+      }
+      return Response.json({ error: "agent_not_found" }, { status: 404 });
     }
     if (body.operation === "sql" && /^\s*DELETE\s/i.test(String(body.sql ?? ""))) {
       const id = /id = '([^']*)'/i.exec(String(body.sql))?.[1];
@@ -51,6 +74,8 @@ function operations() {
     }
     return Response.json([]);
   }) as typeof fetch;
+  if (savedFetch === undefined) savedFetch = globalThis.fetch;
+  globalThis.fetch = fetchImpl;
   return { fetchImpl, committed, deleted };
 }
 
@@ -507,8 +532,17 @@ describe("MCP manifest atomic replacement", () => {
             token_endpoint_auth_methods_supported: ["none"],
           });
         }
+        // The command proves its HTTP/operations pair with one configuration read.
+        if (JSON.parse(String(init?.body)).operation === "get_configuration") {
+          return Response.json({ http: { port: 8123 }, operationsApi: { network: { port: 19925 } } });
+        }
         return ops.fetchImpl(url as RequestInfo | URL, init);
       }) as typeof fetch;
+      setInstancePairOsReadsForTests({
+        listeners: () => ({ kind: "listeners" as const, pids: [4242] }),
+        birth: () => ({ kind: "birth" as const, id: "4242@100" }),
+        commandLine: () => "node /tmp/x/node_modules/harper/dist/bin/harper.js",
+      });
       console.log = (...args: unknown[]) => { stdoutLines.push(args.map(String).join(" ")); };
       process.exit = ((code: number) => { throw new Error(`unexpected exit ${code}`); }) as typeof process.exit;
 
@@ -533,6 +567,7 @@ describe("MCP manifest atomic replacement", () => {
       expect(written.map((e) => e.name)).toContain("rel-client");
     } finally {
       process.chdir(prevCwd);
+      setInstancePairOsReadsForTests(null);
       globalThis.fetch = prevFetch;
       console.log = prevLog;
       process.exit = prevExit;
@@ -651,17 +686,17 @@ describe("MCP manifest atomic replacement", () => {
     const resolvedRealAncestor = realpathSync.native(realAncestor);
     const currentUid = process.getuid!();
 
-    const lateRefusalFetch = (async (url: unknown, init?: RequestInit) => {
+    // The administrator command sends through globalThis.fetch, not through fetchImpl.
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
       const res = await ops.fetchImpl(url as RequestInfo | URL, init);
-      const body = JSON.parse(String(init?.body));
-      if (body.operation === "insert") {
+      if (JSON.parse(String(init?.body)).op === "insertAgent") {
         setManifestComponentOwnerForTests((p) => (p === resolvedRealAncestor ? currentUid + 1 : undefined));
       }
       return res;
     }) as typeof fetch;
 
     await expect(
-      grantMcpClient({ ...params("late-grant-refuse"), manifestPath: customManifest }, { fetchImpl: lateRefusalFetch }),
+      grantMcpClient({ ...params("late-grant-refuse"), manifestPath: customManifest }, { fetchImpl: ops.fetchImpl }),
     ).rejects.toThrow(/has ancestor .* owned by uid/);
     expect(existsSync(customManifest)).toBe(false);
     expect(ops.deleted).toEqual(["late-grant-refuse"]);
