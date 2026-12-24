@@ -42,8 +42,8 @@
  *
  * The guard's own error is tested BEFORE the unknown-outcome branch. The lanes
  * in AgentAdminMutation.ts test it the other way round on purpose; copying
- * their block would turn this guard's 409 into a fence. The two may be merged
- * only after 2c-iii, and that difference must be decided then.
+ * their block would turn this guard's 409 into a fence. Whoever merges the two
+ * must decide that difference first.
  *
  * Census rule: a file that calls `withAgentWriteLock` calls no Agent verb,
  * except Agent.ts through this helper. No MQTT route resolves to Agent.patch
