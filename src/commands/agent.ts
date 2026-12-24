@@ -1141,10 +1141,13 @@ export function register(program: Command): void {
       const instanceEnv = `FLAIR_URL=${instance.baseUrl}/ FLAIR_OPS_TARGET=${instance.opsUrl}`;
       const instanceCredentials = `set FLAIR_ADMIN_USER to '${adminUser}' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN`;
       const lookAtRow = `Look at the row before you run this command again: \`${instanceEnv} flair agent show -- ${isValidAgentId(id) ? id : quotePosixPath(id)}\` (${instanceCredentials}). `;
-      const lookThenRun = lookAtRow +
+      const lookForNewAgent = lookAtRow +
         (typeof createdAt === "string" && /^[\d:.TZ+-]+$/.test(createdAt)
-          ? `This run read the agent created at ${createdAt}. If the row shows another time or none, stop: it can be a new agent, and the next run would remove it.`
-          : "If the id was added again since, stop: the next run would remove that new agent.");
+          ? `This run read the agent created at ${createdAt}. If the row shows another time, do not run this command again: it can be a new agent, and the next run would remove it.`
+          : "If the id was added again since, do not run this command again: the next run would remove that new agent.");
+      // What a missing row means depends on the step that failed. This is for a
+      // run that removed no Agent row; an unconfirmed `remove` has its own words.
+      const lookThenRun = `${lookForNewAgent} If no row is stored, there is no Agent row left to remove: the next run looks for rows and key files left for the id.`;
 
       // Prepare BEFORE the prompt: the server's own read decides whether the row
       // exists and answers the version a removal must carry. An older server
@@ -1242,9 +1245,16 @@ export function register(program: Command): void {
           return;
         }
         // Printed before the confirmation, which does not name the key files.
+        // A leftover pointer row stops the run before the key files, so the line
+        // does not promise their deletion then.
         console.log(
           `No Agent row exists for '${id}'; ${memoryCount} Memory row(s) and ${soulIds.length} Soul row(s) carry the id.` +
-            (keyFiles.length === 0 ? "" : ` These key files on this host are deleted too: ${keyFiles.join(", ")}.`),
+            (pointers.length === 0
+              ? ""
+              : ` ${pointers.length} leftover memory pointer row(s) carry it too: while one is left, the run ends with an error and keeps the key files.`) +
+            (keyFiles.length === 0
+              ? ""
+              : ` These key files on this host are deleted ${pointers.length === 0 ? "too" : "only if none is left by then"}: ${keyFiles.join(", ")}.`),
         );
       }
 
@@ -1254,18 +1264,22 @@ export function register(program: Command): void {
         ? `no Agent row was found for '${id}'`
         : "the Agent record was not deleted";
 
-      /** Why this answer does not show an absent row; null when it does. */
-      const notAbsent = (answer: Awaited<ReturnType<typeof prepareAgentRemoval>>): string | null => {
-        if (answer.kind === "prepared") return "an Agent row for it exists now";
+      // For a run whose last answer about the Agent row was that there is none.
+      const lookFirst = `${lookAtRow}An earlier read in this run found no Agent row. If one is stored now, do not run this command again: it was added since, and the next run would remove it.`;
+      // For a later read that found a row.
+      const lookAtAddedRow = `${lookAtRow}The row was added after this run found none. If that agent must stay, do not run this command again: the next run would remove it.`;
+
+      /** Why this answer does not show an absent row, and what to do; null when it does. */
+      const notAbsent = (answer: Awaited<ReturnType<typeof prepareAgentRemoval>>): { detail: string; advice: string } | null => {
+        if (answer.kind === "prepared") return { detail: "the server found an Agent row for it", advice: lookAtAddedRow };
         if (answer.kind === "refused") {
           return answer.status === 404 && answer.code === "agent_not_found"
             ? null
-            : `the server refused the read (HTTP ${answer.status} ${answer.code})`;
+            : { detail: `the server refused the read (HTTP ${answer.status} ${answer.code})`, advice: lookFirst };
         }
-        if (answer.kind === "unconfirmed") return answer.observed;
-        return answer.kind === "upgrade_required" ? "the server did not accept the preparation" : "the request was not sent";
+        if (answer.kind === "unconfirmed") return { detail: answer.observed, advice: lookFirst };
+        return { detail: answer.kind === "upgrade_required" ? "the server did not accept the preparation" : "the request was not sent", advice: lookFirst };
       };
-      const lookFirst = `${lookAtRow}This run found no Agent row. If one is stored now, stop: it was added since, and the next run would remove it.`;
 
       /**
        * The absent path sends no version-bound `remove`, so an Agent row created
@@ -1274,9 +1288,9 @@ export function register(program: Command): void {
        * is not seen.
        */
       async function stillAbsent(done: string): Promise<boolean> {
-        const detail = notAbsent(await prepareAgentRemoval(mutationTarget, id));
-        if (detail === null) return true;
-        console.error(`Error: could not confirm again that '${id}' has no Agent row (${detail}). ${done}Its key files were kept. ${lookFirst}`);
+        const found = notAbsent(await prepareAgentRemoval(mutationTarget, id));
+        if (found === null) return true;
+        console.error(`Error: could not confirm again that '${id}' has no Agent row (${found.detail}). ${done}Its key files were kept. ${found.advice}`);
         process.exitCode = 1;
         return false;
       }
@@ -1354,11 +1368,11 @@ export function register(program: Command): void {
       // irreversibly, so a row that changed in between must be re-run.
       const confirmed = await prepareAgentRemoval(mutationTarget, id);
       if (absentRow) {
-        // The second preparation must answer the same 404: a row that exists now
-        // (or any other answer) means this run's scans may be stale.
-        const detail = notAbsent(confirmed);
-        if (detail !== null) {
-          console.error(`Error: the rows left for '${id}' could not be confirmed again before the first deletion (${detail}); nothing was deleted. ${lookFirst}`);
+        // The second preparation must answer the same 404: a row (or any other
+        // answer) means this run's scans may be stale.
+        const found = notAbsent(confirmed);
+        if (found !== null) {
+          console.error(`Error: could not confirm again that '${id}' has no Agent row (${found.detail}); nothing was deleted. ${found.advice}`);
           process.exitCode = 1;
           return;
         }
@@ -1489,11 +1503,11 @@ export function register(program: Command): void {
           const hint = { remote: false, target: new URL(instance.opsUrl).port || "80" };
           // A fence on the id refuses later commands for a new agent too, so the
           // recheck is for any stored row.
-          next = `${lookThenRun} ` +
+          next = `${lookForNewAgent} ` +
             (isValidAgentId(id)
               ? `If a row is stored, recheck on the same worker before anything else, also when it is a new agent: ${recheckCommandFor(id, hint, adminUser)}. `
               : "Recheck cannot take this id (it is outside the agent-ID rule). ") +
-            "If the row is gone, delete the key files yourself if the agent must not return; an id left fenced needs a worker restart before it can be added again.";
+            "If no row is stored, the removal may have landed: delete the key files yourself if the agent must not return; an id left fenced needs a worker restart before it can be added again.";
         } else if (removal.kind === "refused" && removal.status === 404 && removal.code === "agent_not_found") {
           detail = `the server found no Agent row (HTTP 404 ${removal.code})`;
           state = "Its key files were kept. ";
