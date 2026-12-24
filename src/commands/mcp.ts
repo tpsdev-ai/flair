@@ -13,10 +13,11 @@
  * non-strict entry into the strict check.
  */
 import { Command } from "commander";
-import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomBytes } from "node:crypto";
 
 import { dirname, join, sep } from "node:path";
+import { walkPathComponents } from "../lib/path-walk.js";
 import nacl from "tweetnacl";
 import * as render from "../render.js";
 import { boundServerText, defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
@@ -238,54 +239,40 @@ function checkManifestDir(manifestDir: string): void {
     }
   };
 
-  const partsOf = (path: string): string[] => path.split(sep).filter((part) => part !== "" && part !== ".");
-  const pending = partsOf(manifestDir.startsWith(sep) ? manifestDir : process.cwd() + sep + manifestDir);
-  let writtenLeft = pending.length;
-  let links = 0;
-  // The last symlink on the path as written, for the message about its target.
-  let link = "";
-  // A path without links; every directory above it was checked.
-  let current: string = sep;
-  while (pending.length > 0) {
-    checkOnTheWay(current);
-    // `current` holds no link, so join resolves a `..` as the system does.
-    const next = join(current, pending.shift() as string);
-    const inLinkTarget = pending.length >= writtenLeft;
-    if (!inLinkTarget) writtenLeft = pending.length;
-    let st: Stats;
-    try {
-      st = lstatSync(next);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
-      if (!inLinkTarget) return;
+  let finalPath: string = sep;
+  for (const step of walkPathComponents(manifestDir, MAX_MANIFEST_DIR_LINKS)) {
+    if (step.kind === "directory") {
+      checkOnTheWay(step.path);
+      continue;
+    }
+    if (step.kind === "missing") {
+      if (!step.inLinkTarget) return;
       throw new Error(
-        `manifest directory ${manifestDir}: symlink ${link} leads to ${next}, which does not exist; ` +
+        `manifest directory ${manifestDir}: symlink ${step.link} leads to ${step.path}, which does not exist; ` +
           "create that directory or correct the link, then retry",
       );
     }
-    if (!st.isSymbolicLink()) {
-      current = next;
+    if (step.kind === "too-many-links") {
+      throw new Error(`manifest directory ${manifestDir} passes more than ${step.limit} symlinks; correct the link ${step.path}, then retry`);
+    }
+    if (step.kind === "link") {
+      const ownerUid = manifestComponentOwner(step.path, step.st);
+      if (isForeign(ownerUid)) {
+        throw new Error(`manifest directory ${manifestDir} has symbolic-link component ${step.path} owned by uid ${ownerUid}`);
+      }
       continue;
     }
-    const ownerUid = manifestComponentOwner(next, st);
-    if (isForeign(ownerUid)) {
-      throw new Error(`manifest directory ${manifestDir} has symbolic-link component ${next} owned by uid ${ownerUid}`);
+    if (step.kind === "end") {
+      finalPath = step.path;
+      break;
     }
-    links += 1;
-    if (links > MAX_MANIFEST_DIR_LINKS) {
-      throw new Error(`manifest directory ${manifestDir} passes more than ${MAX_MANIFEST_DIR_LINKS} symlinks; correct the link ${next}, then retry`);
-    }
-    if (!inLinkTarget) link = next;
-    const target = readlinkSync(next);
-    if (target.startsWith(sep)) current = sep;
-    pending.unshift(...partsOf(target));
   }
 
-  const st = lstatSync(current);
+  const st = lstatSync(finalPath);
   if (!st.isDirectory()) {
     throw new Error(`manifest directory ${manifestDir} is not a directory`);
   }
-  if (uid !== undefined && manifestComponentOwner(current, st) !== uid) {
+  if (uid !== undefined && manifestComponentOwner(finalPath, st) !== uid) {
     throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
   }
   if (uid !== undefined && (st.mode & 0o022) !== 0) {

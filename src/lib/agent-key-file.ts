@@ -11,17 +11,22 @@
  *     prefix below `/` of the caller's path before the keys directory is
  *     checked as written, one lstat per prefix, stopping at the first missing
  *     one; after the missing directories are created the whole written path is
- *     checked again, never following a link explicitly and never normalizing
- *     `..`, so
- *     the kernel follows earlier links when it resolves a longer prefix. A
- *     symlink component must be owned by the current user or
- *     root; a directory component must be owned by the current user or root
+ *     checked again, never normalizing `..`, so the kernel follows earlier links
+ *     when it resolves a longer prefix. Each time the path is then walked
+ *     component by component, following links, so `/` and every directory and
+ *     link the system passes on the way are checked, those in a link's target
+ *     included; a component missing in a link's target and a path with more
+ *     than 32 links are refused. A symlink component must be owned by the
+ *     current user or root; a directory component must be owned by the current user or root
  *     and must not be group- or world-writable unless it carries the sticky
  *     bit. An owned group- or world-writable ancestor inside a real
- *     (non-symlink) flair home is allowed here and tightened by the
- *     resolved-path check; when flair's home is itself a symlink no resolved
- *     ancestor is tightened, and a non-sticky such ancestor reached through it
- *     is refused.
+ *     (non-symlink) flair home is allowed here, and tightened by the
+ *     resolved-path check, when it is on the resolved path and the path is
+ *     written from the flair home without `..`, or reaches it only in the walk
+ *     through a link. Another spelling can be refused, and a non-sticky one
+ *     that a link or a `..` leads away from is refused. When flair's home is itself a
+ *     symlink no resolved ancestor is tightened, and a non-sticky such ancestor
+ *     reached through it is refused.
  *     The keys directory component itself must not be a symlink.
  *   - missing components are created with mode 0700 only after that check
  *     passes, and the keys directory is then resolved with realpath. Every
@@ -70,6 +75,7 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
+import { walkPathComponents } from "./path-walk.js";
 import { defaultKeysDir } from "./key-dir.js";
 
 /** A refusal is operator-facing: the caller prints the message and exits 1. */
@@ -254,6 +260,14 @@ function unsafeAncestorRefusal(keysDir: string, ancestor: string, st: Stats, own
   );
 }
 
+/** Refuse a link another user owns. */
+function foreignLinkRefusal(keysDir: string, link: string, owner: number): AgentKeyFileRefusal {
+  return new AgentKeyFileRefusal(
+    `keys directory ${keysDir} has symbolic-link component ${link} owned by uid ${owner}, ` +
+      `which is neither root nor the current user. Replace that link with a directory owned by root or the current user, then retry`,
+  );
+}
+
 /** The flair home path as written; the written-path check defers tightening of an owned directory at or below it to the resolved-path check. */
 function writtenFlairHome(): string {
   return dirname(defaultKeysDir());
@@ -357,7 +371,8 @@ function assertKeysDirNotSymlink(keysDir: string): void {
   try {
     st = lstatSync(final);
   } catch (error) {
-    if (errnoCode(error) === "ENOENT") return;
+    // Too many links on the way (ELOOP): the walk or the caller's next lookup reports it.
+    if (["ENOENT", "ELOOP"].includes(errnoCode(error) ?? "")) return;
     throw error;
   }
   if (st.isSymbolicLink()) {
@@ -368,9 +383,55 @@ function assertKeysDirNotSymlink(keysDir: string): void {
 }
 
 /**
+ * Walk the path to the keys directory, following links, and check every link
+ * and directory the system passes on the way, `/` and the ones in a link's
+ * target included. The keys directory itself is left to checkAgentKeysDir. A
+ * component missing on the path as written is not refused here; one missing in
+ * a link's target is.
+ */
+function checkKeysPathWalk(keysDir: string, uid: number): void {
+  const home = flairHomeDir();
+  // Owned directories in the real flair home that others can write to: the
+  // resolved-path check tightens those on the resolved path, and only those.
+  const loose: Array<{ path: string; st: Stats; owner: number }> = [];
+  let reached: string = sep;
+  for (const step of walkPathComponents(keysDir)) {
+    if (step.kind === "directory") {
+      const st = lstatSync(step.path);
+      const owner = componentOwner(step.path, st);
+      const othersCanWrite = (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0;
+      const inFlairHome = owner === uid && home !== undefined && isInside(step.path, home);
+      if ((owner !== 0 && owner !== uid) || (othersCanWrite && !inFlairHome)) {
+        throw unsafeAncestorRefusal(keysDir, step.path, st, owner);
+      }
+      if (othersCanWrite) loose.push({ path: step.path, st, owner });
+    } else if (step.kind === "link") {
+      const owner = componentOwner(step.path, step.st);
+      if (owner !== 0 && owner !== uid) throw foreignLinkRefusal(keysDir, step.path, owner);
+    } else if (step.kind === "missing" && step.inLinkTarget) {
+      throw new AgentKeyFileRefusal(
+        `keys directory ${keysDir}: symlink ${step.link} leads to ${step.path}, which does not exist; ` +
+          "create that directory or correct the link, then retry",
+      );
+    } else if (step.kind === "too-many-links") {
+      throw new AgentKeyFileRefusal(
+        `keys directory ${keysDir} passes more than ${step.limit} symlinks; correct the link ${step.path}, then retry`,
+      );
+    } else {
+      reached = step.path; // the end of the path, or its first component that does not exist yet
+    }
+  }
+  // One the path leads away from, through a link or a `..`: the resolved-path check would not see it.
+  const left = loose.find((dir) => !isInside(reached, dir.path));
+  if (left) throw unsafeAncestorRefusal(keysDir, left.path, left.st, left.owner);
+}
+
+/**
  * Step 1: check each prefix of the caller's path as written, before any
  * directory is created or any mode changed. The keys directory component must
  * not be a symlink, including when the caller wrote it with a trailing slash.
+ * Then check the same path component by component, following links, so the
+ * hops inside a link's target are checked as well.
  */
 function checkWrittenKeysPath(keysDir: string, uid: number): void {
   for (const prefix of writtenPrefixesBeforeLast(keysDir)) {
@@ -378,16 +439,14 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
     try {
       st = lstatSync(prefix);
     } catch (error) {
-      if (errnoCode(error) === "ENOENT") return;
+      // The walk below reports a missing component and a path with too many links.
+      if (["ENOENT", "ELOOP"].includes(errnoCode(error) ?? "")) break;
       throw error;
     }
     if (st.isSymbolicLink()) {
       const owner = componentOwner(prefix, st);
       if (owner !== 0 && owner !== uid) {
-        throw new AgentKeyFileRefusal(
-          `keys directory ${keysDir} has symbolic-link component ${prefix} owned by uid ${owner}, ` +
-            `which is neither root nor the current user. Replace that link with a directory owned by root or the current user, then retry`,
-        );
+        throw foreignLinkRefusal(keysDir, prefix, owner);
       }
       continue;
     }
@@ -398,17 +457,17 @@ function checkWrittenKeysPath(keysDir: string, uid: number): void {
     }
     const otherWritable = (st.mode & 0o022) !== 0;
     const sticky = (st.mode & 0o1000) !== 0;
-    // An owned ancestor inside a real (non-symlink) flair home is tightened by
-    // the resolved-path check (through a symlinked home a non-sticky one is
-    // refused); every
-    // other directory must be owned by root or the current user
-    // and not group- or world-writable unless it carries the sticky bit,
-    // where other users can still add entries.
+    // A directory must be owned by root or the current user, and must not be
+    // group- or world-writable unless it carries the sticky bit, where other
+    // users can still add entries. One the current user owns in the flair home
+    // as written is not refused here: the walk below and the resolved-path
+    // check decide on it.
     if (otherWritable && !sticky && !(owner === uid && insideWrittenFlairHome(prefix))) {
       throw unsafeAncestorRefusal(keysDir, prefix, st, owner);
     }
   }
   assertKeysDirNotSymlink(keysDir);
+  checkKeysPathWalk(keysDir, uid);
 }
 
 /**
