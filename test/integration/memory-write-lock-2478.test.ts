@@ -28,6 +28,7 @@ import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import nacl from "tweetnacl";
+import { getModelId } from "../../resources/embeddings-provider.ts";
 import { SEED_SKILL_ROW_ID } from "../../resources/seed-ids";
 import { HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 
@@ -872,7 +873,7 @@ it.each([
     const id = `wlk-timeout-${randomUUID()}`;
     await ops({ operation: "insert", database: "flair", table: "Memory", records: [{
       id, agentId: owner.id, content: "the original text", createdAt: new Date().toISOString(),
-      embedding: [0.1, 0.2, 0.3], instanceToken: randomUUID(),
+      embedding: [0.1, 0.2, 0.3], embeddingModel: getModelId(), instanceToken: randomUUID(),
       durability: "standard", visibility: "shared",
     }] });
     const read = async () => (await ops({
@@ -936,7 +937,7 @@ it.each([
     const target = `wlk-post-timeout-target-${randomUUID()}`;
     await ops({ operation: "insert", database: "flair", table: "Memory", records: [{
       id: target, agentId: owner.id, content: "the original text", createdAt: new Date().toISOString(),
-      embedding: [0.1, 0.2, 0.3], instanceToken: randomUUID(),
+      embedding: [0.1, 0.2, 0.3], embeddingModel: getModelId(), instanceToken: randomUUID(),
       durability: "standard", visibility: "shared",
     }] });
     const read = async (id: string) => (await ops({
