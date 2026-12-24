@@ -51,11 +51,24 @@ describe("container-model-check (#3541)", () => {
     }
   });
 
-  test("fails for other bytes, for no pinned model and for a directory that does not exist", () => {
+  test("fails for other bytes, for a model without a pin, for no model and for a directory that does not exist", () => {
     file(join(dir, "model.gguf"), -60, "other bytes");
     expect(run()).toThrow(`pinned is ${sha}`);
+    // Every pinned file is hashed, whichever the directory lists first.
+    for (const name of ["model.gguf", "second.gguf"]) file(join(dir, name), -60);
+    for (const name of ["model.gguf", "second.gguf"]) {
+      file(join(dir, name), -60, "other bytes");
+      expect(run({ checksums: `${checksums}second.gguf ${sha}\n` })).toThrow(`${join(dir, name)} has sha256`);
+      file(join(dir, name), -60);
+    }
+    rmSync(join(dir, "second.gguf"));
+    // Beside the pinned model, and alone: the embedding package can prefer the other name.
+    file(join(dir, "model.gguf"), -60);
+    file(join(dir, "hf_model.gguf"), -60);
+    expect(run()).toThrow(`${join(dir, "hf_model.gguf")} has no pinned sha256`);
     rmSync(join(dir, "model.gguf"));
-    file(join(dir, "unknown.gguf"), -60);
+    expect(run()).toThrow(`${join(dir, "hf_model.gguf")} has no pinned sha256`);
+    rmSync(join(dir, "hf_model.gguf"));
     expect(run()).toThrow(`no pinned model in ${dir}`);
     rmSync(dir, { recursive: true });
     expect(run()).toThrow(`no pinned model in ${dir}`);
@@ -81,13 +94,15 @@ describe("container-model-check (#3541)", () => {
       });
       return [status, stdout, stderr];
     };
-    expect(call()).toEqual([0, `PASS: the container read the fetched model ${join(dir, "model.gguf")}\n`, ""]);
+    expect(call()).toEqual([0, `PASS: the container has the fetched model and downloaded none itself: ${join(dir, "model.gguf")}\n`, ""]);
+    file(join(dir, "model.gguf"), 1);
+    expect(call()).toEqual([1, "", `FAIL: the container downloaded a model itself: ${join(dir, "model.gguf")} is newer than the container\n`]);
     rmSync(join(dir, "model.gguf"));
     expect(call()).toEqual([1, "", `FAIL: no pinned model in ${dir}\n`]);
   }, 30_000);
 
   test("both container lanes pass the directory the job fetched into and run the check without a condition", () => {
-    interface Step { name?: string; if?: unknown; "continue-on-error"?: unknown; run?: string }
+    interface Step { name?: string; if?: unknown; "continue-on-error"?: unknown; run?: string; env?: Record<string, string> }
     const steps = (file: string, job: string): Step[] =>
       (loadYaml(readFileSync(join(REPO, ".github/workflows", file), "utf8")) as { jobs: Record<string, { steps: Step[] }> }).jobs[job].steps;
     const check = "node /flair/scripts/ci/container-model-check.mjs";
@@ -103,7 +118,43 @@ describe("container-model-check (#3541)", () => {
       expect(at(checkedBy)).toBeGreaterThan(startAt);
       const step = all[at(checkedBy)];
       expect([step.if, step["continue-on-error"]]).toEqual([undefined, undefined]);
+      // e2e-cli.sh skips the check when it is not told the container's name.
+      if (checkedBy !== check) expect(all[startAt].run).toMatch(new RegExp(`--name ${step.env?.FLAIR_E2E_CONTAINER} \\\\\n`));
     }
-    expect(readFileSync(join(REPO, "test/e2e-cli.sh"), "utf8")).toContain(`docker exec "$FLAIR_E2E_CONTAINER" ${check}`);
+    // The whole command: the start time comes from docker, and nothing after it hides the result.
+    const started = (container: string): string => `"$(docker inspect -f '{{.State.StartedAt}}' ${container})"\n`;
+    expect(steps("smoke.yml", "smoke").map((step) => step.run))
+      .toContain(`docker exec harper-flair-smoke ${check} \\\n  ${started("harper-flair-smoke")}`);
   });
+
+  test("e2e-cli.sh runs the check after the first embedding, and also when the wait for it fails", () => {
+    const bin = join(base, "bin");
+    const calls = join(base, "calls");
+    mkdirSync(bin);
+    const program = (name: string, body: string): void => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    program("curl", "exit 0");
+    program("node", `case "$1" in *embedding-readiness.mjs) exit "$READY";; esac\necho "node $(basename "$1") $2" >> "$CALLS"; exit 9`);
+    program("docker", `echo "docker $*" >> "$CALLS"\ncase "$1" in inspect) echo ${STARTED};; logs) echo "the container's log"; echo "the container's errors" >&2; exit 1;; exec) echo "the check ran"; exit "$CHECK";; esac`);
+    const inspect = "docker inspect -f {{.State.StartedAt}} box";
+    const check = `docker exec box node /flair/scripts/ci/container-model-check.mjs ${STARTED}`;
+    const run = (ready: number, checkExit: number, container?: string) => {
+      writeFileSync(calls, "");
+      const { status, stdout, stderr } = spawnSync("/bin/bash", [join(REPO, "test/e2e-cli.sh")], {
+        encoding: "utf8", timeout: 20_000,
+        env: { PATH: `${bin}:/usr/bin:/bin`, CALLS: calls, READY: `${ready}`, CHECK: `${checkExit}`, ...(container && { FLAIR_E2E_CONTAINER: container }) },
+      });
+      return { status, stdout, stderr, calls: readFileSync(calls, "utf8").trim().split("\n") };
+    };
+    // The wait fails: the log and the check, whatever they answer, then exit 1.
+    for (const checkExit of [0, 1]) {
+      const failed = run(1, checkExit, "box");
+      expect([failed.status, failed.calls]).toEqual([1, ["docker logs --tail 40 box", inspect, check]]);
+      for (const text of ["FAIL: embedding readiness", "the container's log", "the container's errors", "the check ran"]) expect(failed.stdout).toContain(text);
+    }
+    expect(run(1, 0)).toMatchObject({ status: 1, stderr: "", calls: [""] });
+    // The wait succeeds: a failed check ends the script, a passed one lets it go on to the CLI.
+    expect(run(0, 1, "box")).toMatchObject({ status: 1, calls: [inspect, check] });
+    expect(run(0, 0, "box")).toMatchObject({ status: 9, calls: [inspect, check, "node cli.js status"] });
+    expect(run(0, 0)).toMatchObject({ status: 9, calls: ["node cli.js status"] });
+  }, 130_000);
 });

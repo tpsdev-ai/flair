@@ -54,6 +54,11 @@ contains_quick_brown_fox() {
   grep -q "quick brown fox" <<< "$1"
 }
 
+container_model_check() {
+  docker exec "$FLAIR_E2E_CONTAINER" node /flair/scripts/ci/container-model-check.mjs \
+    "$(docker inspect -f '{{.State.StartedAt}}' "$FLAIR_E2E_CONTAINER")"
+}
+
 echo "=== E2E CLI Test ==="
 
 # Wait for Harper
@@ -74,14 +79,21 @@ echo "--- embedding readiness ---"
 # policy: an in-flight request or sleep can settle later), and, on success
 # (readiness confirmed and its cleanup done), records its duration in the job's
 # step summary when GITHUB_STEP_SUMMARY is set to a non-empty path.
-FLAIR_ADMIN_PASS="$ADMIN_PASS" node "${FLAIR_DIR}/scripts/ci/embedding-readiness.mjs" \
+if ! FLAIR_ADMIN_PASS="$ADMIN_PASS" node "${FLAIR_DIR}/scripts/ci/embedding-readiness.mjs" \
   --base-url "http://localhost:${PORT}" \
   --label "Integration Tests (E2E CLI)" \
-  --deadline-ms "${EMBEDDING_READY_DEADLINE_MS:-180000}"
+  --deadline-ms "${EMBEDDING_READY_DEADLINE_MS:-180000}"; then
+  echo "FAIL: embedding readiness"
+  # A container that downloads its own model is a slow start too: say so when it is one.
+  if [[ -n "${FLAIR_E2E_CONTAINER:-}" ]]; then
+    docker logs --tail 40 "$FLAIR_E2E_CONTAINER" 2>&1 || true
+    container_model_check || true
+  fi
+  exit 1
+fi
 echo "PASS: embedding readiness"
 if [[ -n "${FLAIR_E2E_CONTAINER:-}" ]]; then
-  docker exec "$FLAIR_E2E_CONTAINER" node /flair/scripts/ci/container-model-check.mjs \
-    "$(docker inspect -f '{{.State.StartedAt}}' "$FLAIR_E2E_CONTAINER")"
+  container_model_check
 fi
 
 echo "--- status ---"
