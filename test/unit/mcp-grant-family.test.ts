@@ -574,6 +574,28 @@ describe("grantMcpClient — key files", () => {
     expect(calls.some(call => call.op === "insertAgent")).toBe(false);
   });
 
+  test.skipIf(process.platform === "win32")("a keys directory moved away while the second key is written: the message says that the private key was not removed", async () => {
+    const privPath = join(keysDir, "moved-later.key");
+    const elsewhere = join(dir, "keys-moved-away");
+    setAgentKeyFileTestHooks({ afterPublish: (finalPath) => {
+      if (finalPath === privPath) return;
+      renameSync(keysDir, elsewhere);
+      mkdirSync(keysDir, { mode: 0o700 });
+    } });
+    const { fetchImpl, calls } = mockOpsFetch();
+    const failure = await grantMcpClient(
+      { name: "moved-later", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
+      { fetchImpl },
+    ).then(() => null, (error) => error as Error);
+    expect(failure?.message).toEndWith(
+      `cleanup did not unlink ${join(keysDir, "moved-later.pub")}. Retry once the directory is stable` +
+        `; the private key written to ${privPath} is no longer there, and this grant did not remove it: ` +
+        "if the keys directory was moved, look for the key there. No Agent was created with it",
+    );
+    expect(existsSync(join(elsewhere, "moved-later.key"))).toBe(true);
+    expect(calls.some(call => call.op === "insertAgent")).toBe(false);
+  });
+
   test("cleanup leaves a replaced private key file in place and names it", async () => {
     const privPath = join(keysDir, "replaced.key");
     const pubPath = join(keysDir, "replaced.pub");
