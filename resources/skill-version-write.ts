@@ -803,13 +803,13 @@ export async function runSkillVersionWrite(args: RunSkillVersionWriteArgs): Prom
       const confirm = result.confirm;
       return {
         ...result,
-        confirm: async () => {
+        // In the write's journal: a repeated close is undone with the successor it belongs to (flair#3569).
+        confirm: () => journal.run(async () => {
           const denial = await confirm();
-          if (!denial) return null;
+          if (!denial || journal.compensationAttempted) return denial;
           // The caller released the write's Memory locks before this ran.
-          const failure = await compensateUnlandedSkillUpdate({ ctx: args.ctx, journal });
-          return failure ?? denial;
-        },
+          return (await compensateUnlandedSkillUpdate({ ctx: args.ctx, journal })) ?? denial;
+        }),
       };
     }
     return result.ok ? { ...result, journal } : result;

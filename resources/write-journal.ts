@@ -37,11 +37,12 @@ function materialize(value: any, seen = new WeakMap<object, any>()): any {
 }
 const copy = (value: any) => value == null ? undefined : materialize(value);
 const equal = (a: any, b: any) => isDeepStrictEqual(copy(a), copy(b));
+const live = (row: any): boolean => !!row && row.archived !== true && !row.validTo &&
+  (row.expiresAt == null || (typeof row.expiresAt === "string" && Date.parse(row.expiresAt) > Date.now()));
 function undoable(entry: Entry, current: any): boolean {
   if (!equal(current, entry.after)) return false;
   if (entry.before !== undefined || !entry.after?.tags?.includes("skill")) return true;
-  return current && current.archived !== true && !current.validTo &&
-    (current.expiresAt == null || (typeof current.expiresAt === "string" && Date.parse(current.expiresAt) > Date.now()));
+  return live(current);
 }
 /** Did this write end a row that was open? Its undo follows the stored row, not `after` (flair#3569). */
 const isClose = (entry: Entry): boolean => !!entry.before && !entry.before.validTo && !!entry.after?.validTo;
@@ -166,7 +167,8 @@ export class WriteJournal {
    * Take back this journal's writes, newest first; `closesOnly` leaves out every
    * other write. True when the stored rows confirm it. A close is undone by the
    * stored row (flair#3569): one that no longer has this close's `validTo` was set
-   * by another write since, and nothing is left to undo for it.
+   * by another write since, and nothing is left to undo for it. A closed row comes
+   * after all others, and stays closed while the version that replaced it is live.
    */
   async undo(ctx: any, transact: <T>(ctx: any, fn: (shared: any) => Promise<T>) => Promise<T>, closesOnly = false): Promise<boolean> {
     return active.run(null, async () => {
@@ -174,7 +176,12 @@ export class WriteJournal {
       let confirmed = true;
       const undone = new Map<any, Map<any, { read: (ctx: any) => Promise<any>; entry: Entry; settled: (value: any) => boolean }>>();
       const versions = new Map<any, Map<any, number | undefined>>();
-      const pending = [...this.entries];
+      // Of several closes of one row only the newest counts: an older one holds an older state of the row.
+      const closes = this.entries.filter((entry) => entry.applied && isClose(entry)).reverse();
+      const closeOf = ({ operation }: Entry) => closes.find((other) =>
+        other.operation.store === operation.store && other.operation.key === operation.key);
+      const pending = [...this.entries.filter((entry) => closeOf(entry) && (!isClose(entry) || closeOf(entry) === entry)),
+        ...this.entries.filter((entry) => !closeOf(entry))];
       let retries = 2;
       while (pending.length) {
         const entry = pending.pop()!;
@@ -201,7 +208,10 @@ export class WriteJournal {
         try {
           const current = await read({});
           if (close && settled(current)) continue;
-          const expected = (value: any) => close ? current != null && equal(value, current) : undoable(entry, value);
+          const replaced = () => this.entries.some((other) => other.after?.supersedes === operation.key &&
+            live(operation.store.getEntry(other.operation.key, { uncachedRead: true })?.value));
+          // Asked again inside the commit, so for a close both are read in the moment it is taken back.
+          const expected = (value: any) => close ? current != null && equal(value, current) && !replaced() : undoable(entry, value);
           if (!expected(current)) {
             if (pointer && current?.hostSource != null) this.pointerChanged = true;
             confirmed = false; continue;

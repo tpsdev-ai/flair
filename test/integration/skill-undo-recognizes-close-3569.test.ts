@@ -1,14 +1,15 @@
 /**
  * skill-undo-recognizes-close-3569.test.ts — a refused skill update or delete
- * takes back its close of the live version, whatever another write did to that
- * version around the close (flair#3569).
+ * takes back its close of the live version when another write changed or opened
+ * that version around the close (flair#3569).
  *
  * The write is held at a pause point, before its commit (`skill-close-staged`) or
  * after it (`skill-update-confirm`, `skill-delete-confirm`), while the operations
  * API, which takes no write lock, changes the version. A write that changes a
  * single field makes Harper merge the close into the newer row; a full record
- * without an end date opens the version again. Each case then reads back the
- * version, the successor, the version records, their events and the host pointer.
+ * without an end date opens the version again. Each refused case that keeps the
+ * version then reads back that version, all live versions, the successor, the
+ * version records, their events and the host pointer.
  *
  * Real Harper; checks loopback URLs, excluded ports and a spawned PID.
  */
@@ -147,8 +148,8 @@ async function stage(verb: "update" | "delete") {
   return {
     id, successorId, original, pointer,
     write: () => verb === "update" ? call("PUT", successorId, skill(successorId, "v2", { supersedes: id })) : call("DELETE", id),
-    /** Nothing of the refused write is left, and the version is `expected`. */
-    expectUndone: async (expected: Row) => {
+    /** Nothing of the refused write is left, and the version is `expected` (live unless `live` says otherwise). */
+    expectUndone: async (expected: Row, live = [id]) => {
       const state = {
         version: await row("Memory", id),
         live: (await rowsBy("Memory", "skillSubjectId", id)).filter(isLive).map((r) => r.id),
@@ -157,7 +158,7 @@ async function stage(verb: "update" | "delete") {
         events: (await rowsBy("OrgEvent", "kind", "skill.changed")).filter((e) => JSON.parse(e.detail).subjectId === id).length,
         pointer: await row("MemoryHostSource", id),
       };
-      expect(state).toEqual({ version: expected, live: [id], successor: null, records: ["create"], events: 1, pointer });
+      expect(state).toEqual({ version: expected, live, successor: null, records: ["create"], events: 1, pointer });
     },
   };
 }
@@ -207,6 +208,31 @@ for (const verb of ["update", "delete"] as const) {
         theirs = await row("Memory", s.id);
       });
       // Nothing of the version is written again, not even the `updatedAt` the close left there.
+      expect(theirs!.updatedAt).not.toBe(s.original.updatedAt);
+      await s.expectUndone(theirs!);
+      expect([answer.status, answer.error], answer.text.slice(0, 300)).toEqual([409, "stored_row_changed"]);
+    }, 60_000);
+
+    it("another write closes the version with another end date after the commit", async () => {
+      const s = await stage(verb);
+      let theirs: Row | null = null;
+      const answer = await held([afterCommit[verb]], s.write, async () => {
+        await patch(s.id, { validTo: "2030-01-01T00:00:00.000Z", agentId: B.id });
+        theirs = await row("Memory", s.id);
+      });
+      expect(theirs!.updatedAt).not.toBe(s.original.updatedAt);
+      await s.expectUndone(theirs!, []);
+      expect([answer.status, answer.error], answer.text.slice(0, 300)).toEqual([409, "stored_row_changed"]);
+    }, 60_000);
+
+    it("another write opens the version with a single field while the undo is under way", async () => {
+      const s = await stage(verb);
+      let theirs: Row | null = null;
+      const answer = await held([afterCommit[verb], "skill-journal-close-rollback-staged"], s.write, async (index) => {
+        await patch(s.id, index === 0 ? { agentId: B.id } : { validTo: null });
+        theirs = await row("Memory", s.id);
+      });
+      // The undo already staged its write: it would put `updatedAt` back beside the newer change.
       expect(theirs!.updatedAt).not.toBe(s.original.updatedAt);
       await s.expectUndone(theirs!);
       expect([answer.status, answer.error], answer.text.slice(0, 300)).toEqual([409, "stored_row_changed"]);
@@ -277,6 +303,44 @@ for (const verb of ["update", "delete"] as const) {
     }, 60_000);
   });
 }
+
+describe("a refused skill update whose successor stays keeps the version closed: one live version (#3569)", () => {
+  const both = (s: { id: string; successorId: string }) => ops({
+    operation: "update", table: "Memory", records: [s.id, s.successorId].map((id) => ({ id, contentHash: "another-hash" })),
+  });
+  /** Only the successor is live, and the skill can still be written. */
+  async function expectSuccessorOnly(s: { id: string; successorId: string }, answer: { status: number; error?: string; text: string }) {
+    expect([answer.status, answer.error], answer.text.slice(0, 300)).toEqual([500, "skill_update_compensation_failed"]);
+    expect((await rowsBy("Memory", "skillSubjectId", s.id)).filter(isLive).map((r) => r.id)).toEqual([s.successorId]);
+    const later = `${s.id}-later`;
+    const next = await call("PUT", later, skill(later, "v3", { supersedes: s.successorId }));
+    expect(next.status, next.text.slice(0, 300)).toBe(200);
+  }
+
+  it("another write changes both rows after the commit", async () => {
+    const s = await stage("update");
+    await expectSuccessorOnly(s, await held([afterCommit.update], s.write, () => both(s)));
+  }, 60_000);
+
+  it("another write changes both rows before the repeated close commits", async () => {
+    const s = await stage("update");
+    await expectSuccessorOnly(s, await held([afterCommit.update, retries("update")[0]], s.write, async (index) => {
+      if (index === 0) await ops({ operation: "put", table: "Memory", records: [{ ...s.original, content: "theirs", updatedAt: now() }] });
+      else await both(s);
+    }));
+  }, 60_000);
+
+  it("another write puts the successor back while the version is opened again", async () => {
+    const s = await stage("update");
+    let successor: Row | null = null;
+    await expectSuccessorOnly(s, await held([afterCommit.update, "skill-journal-close-rollback-staged"], s.write, async (index) => {
+      if (index === 0) {
+        successor = await row("Memory", s.successorId);
+        await patch(s.id, { agentId: B.id });
+      } else await ops({ operation: "put", table: "Memory", records: [successor!] });
+    }));
+  }, 60_000);
+});
 
 it("a skill delete whose version is removed during the undo says that the undo is not confirmed (#3569)", async () => {
   const s = await stage("delete");
