@@ -41,7 +41,7 @@ const ENV_ASSIGNMENT_RE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
 
 export interface FederationConfiguredInput {
   /**
-   * Non-revoked peers from a successful GET /FederationPeers.
+   * Non-revoked peers with the role `hub` from a successful GET /FederationPeers.
    * null/undefined = the live read was not taken or failed (unverifiable).
    */
   livePeerCount?: number | null;
