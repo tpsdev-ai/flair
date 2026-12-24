@@ -771,9 +771,10 @@ async function confirmSkillUpdate(args: {
 }
 
 /** A skill write's outcome. `confirm` is the pre-confirmation work a caller may
- *  run after its Memory lock releases (flair#2645). */
+ *  run after its Memory lock releases (flair#2645); `journal` holds its writes, for a
+ *  caller that undoes them itself (the DELETE, flair#3569). */
 export type SkillWriteOutcome =
-  | { ok: true; result: any; version: string; confirm?: () => Promise<Response | null> }
+  | { ok: true; result: any; version: string; journal?: WriteJournal; confirm?: () => Promise<Response | null> }
   | { ok: false; response: Response };
 
 /**
@@ -811,7 +812,7 @@ export async function runSkillVersionWrite(args: RunSkillVersionWriteArgs): Prom
         },
       };
     }
-    return result;
+    return result.ok ? { ...result, journal } : result;
   } finally {
     restoreCreated();
   }
