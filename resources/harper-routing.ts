@@ -26,8 +26,9 @@ import * as harper from "harper";
 export interface HarperRoute {
   /** The matched entry's route key. */
   resource: string;
-  /** The final record id, after content-type-suffix and property parsing. Null for
-   *  a collection route (`isCollection`) and when `recordIdUnresolved`. */
+  /** The final record id, as the matched class's `parsePath` returns it
+   *  (path-id.ts). Null for a collection route (`isCollection`) and when
+   *  `recordIdUnresolved`. */
   recordId: string | null;
   /** The property selector Harper parsed from a `.<declared attribute>` suffix, if any. */
   property: string | null;
@@ -87,8 +88,8 @@ export function routeWithHarper(rawTarget: string, headers: unknown): HarperRout
         recordId = typeof parsed.id === "string" ? parsed.id : recordId;
         property = typeof parsed.property === "string" ? parsed.property : null;
       } else if (typeof parsed === "string") {
-        // A content-type suffix is stripped in place and returns the bare id
-        // string (no property); a plain id returns unchanged.
+        // The id without a property. A table keeps the whole path here; a class
+        // without its own `parsePath` has a content-type ending cut off by Harper.
         recordId = parsed;
       }
     } catch {
