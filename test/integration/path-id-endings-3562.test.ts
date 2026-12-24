@@ -90,9 +90,15 @@ async function operation(op: Row): Promise<string> {
 
 const insert = (table: string, ...records: Row[]) => operation({ operation: "insert", database: "flair", table, records });
 
-/** The stored row as the bytes the operations API answers with; "[]" when there is none. */
-const stored = (c: TableCase, id: string) =>
-  operation({ operation: "search_by_value", database: "flair", table: c.table, search_attribute: c.pk ?? "id", search_value: id, get_attributes: ["*"] });
+/**
+ * The stored row as JSON; "[]" when there is none. Without the three vector
+ * fields: the embedding migration writes them to a Memory row that has no
+ * vector, at a time no request here decides.
+ */
+async function stored(c: TableCase, id: string): Promise<string> {
+  const rows = JSON.parse(await operation({ operation: "search_by_value", database: "flair", table: c.table, search_attribute: c.pk ?? "id", search_value: id, get_attributes: ["*"] })) as Row[];
+  return JSON.stringify(rows.map(({ embedding: _e, embeddingModel: _m, embeddedContentHash: _h, ...row }) => row));
+}
 
 async function send(caller: Caller, method: string, table: string, id: string, body?: unknown): Promise<{ status: number; text: string }> {
   const path = `/${table}/${encodeURIComponent(id)}`;
@@ -189,6 +195,23 @@ describe("a path names the row with that whole id (#3562)", () => {
         expect([await stored(c, x), await stored(c, named)]).toEqual(before);
       }, 60_000);
     }
+  }
+
+  // FeedMemories is no table class, but a POST under it writes the Memory row its path names.
+  for (const ending of [".json", ".constructor"]) {
+    test(`FeedMemories: a POST to x${ending} writes that row and leaves the row x as it was`, async () => {
+      const c = CASES.find((k) => k.table === "Memory")!;
+      const x = newId(c);
+      const named = `${x}${ending}`;
+      await insert(c.table, c.row(x, agentA.id));
+      const before = await stored(c, x);
+      // Text of its own: a feed write that repeats a stored text answers with that row instead.
+      const content = Array.from({ length: 12 }, () => randomUUID().slice(0, 8)).join(" ");
+      const res = await send(agentA, "POST", "FeedMemories", named, { content });
+      expect(await stored(c, x), `POST x${ending} changed the row x`).toBe(before);
+      expect(res.status, res.text.slice(0, 200)).toBe(200);
+      expect(JSON.parse(await stored(c, named))[0]?.content).toBe(content);
+    }, 60_000);
   }
 
   for (const c of CASES.filter((x) => x.owned)) {

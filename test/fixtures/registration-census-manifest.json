@@ -774,7 +774,7 @@
         "dist/resources/MemoryFeed.js#FeedMemories"
       ],
       "static": [
-        "FeedMemories subscribe=assigned",
+        "FeedMemories parsePath=assigned subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -811,7 +811,7 @@
         "dist/resources/SoulFeed.js#FeedSouls"
       ],
       "static": [
-        "FeedSouls subscribe=assigned",
+        "FeedSouls parsePath=assigned subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [

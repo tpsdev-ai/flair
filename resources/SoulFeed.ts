@@ -2,8 +2,12 @@ import { Resource, databases } from 'harper';
 import { allowVerified, resolveAgentAuth } from './agent-auth.js';
 import { subscribeInProcess } from './table-subscription-policy.js';
 import { feedStream, signedFeedSubscriber, type FeedHandle, type FeedStream } from './feed-delivery.js';
+import { wholePathId } from './path-id.js';
 
 export class FeedSouls extends Resource {
+  /** No ending is cut from the path (path-id.ts, flair#3562). The stream carries every soul, whatever id the path has. */
+  static parsePath = wholePathId;
+
   // Self-authorize the subscription via the Ed25519 agent verify (auth reshape
   // removes the gate's admin elevation). FeedSouls extends Resource (not a Table),
   // so getContext().request is reachable in allow* — same pattern as SemanticSearch.

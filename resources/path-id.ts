@@ -7,8 +7,9 @@
  * addresses the row named before the dot. A write to `x.json` then reaches the
  * row `x`.
  *
- * Every exported table class therefore sets its own `parsePath`
- * (test/unit/path-id-coverage-3562.test.ts checks each class):
+ * Every exported table class therefore sets its own `parsePath`, and so do the
+ * feeds FeedMemories, whose POST writes the Memory row the path names, and
+ * FeedSouls (test/unit/path-id-coverage-3562.test.ts checks each class):
  *
  *   - `static parsePath = wholePathId;` — the path is the row id.
  *   - Memory alone calls Harper's `parsePath` without the request context. Harper
