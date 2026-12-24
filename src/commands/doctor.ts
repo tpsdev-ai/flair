@@ -178,6 +178,12 @@ type DoctorProbedTarget = {
 };
 
 let cli: DoctorCli;
+let pidLstatOverrideForTests: ((path: string) => import("node:fs").Stats) | null = null;
+
+/** Test hook to override lstatSync when inspecting hdb.pid in doctor. */
+export function setDoctorPidLstatForTests(fn: ((path: string) => import("node:fs").Stats) | null): void {
+  pidLstatOverrideForTests = fn;
+}
 
 /** Bind the cli-locals this module depends on. */
 export function bindCli(fns: DoctorCli): void {
@@ -773,28 +779,52 @@ program
       return null;
     }
 
+    type DoctorPidRead =
+      | { kind: "missing" }
+      | { kind: "unreadable"; code: string }
+      | { kind: "invalid" }
+      | { kind: "parsed"; pid: number; raw: string };
+
+    const readDoctorPidFile = async (pidPath: string): Promise<DoctorPidRead> => {
+      const { lstatSync, readFileSync } = await import("node:fs");
+      let raw: string;
+      try {
+        raw = readFileSync(pidPath, "utf-8").trim();
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? "read failed";
+        if (code === "ENOENT") {
+          try {
+            const st = pidLstatOverrideForTests ? pidLstatOverrideForTests(pidPath) : lstatSync(pidPath);
+            return st.isSymbolicLink()
+              ? { kind: "unreadable", code: "ENOENT (symlink observed)" }
+              : { kind: "unreadable", code: "ENOENT (changed during read)" };
+          } catch (lstatError) {
+            const lstatCode = (lstatError as NodeJS.ErrnoException).code ?? "lstat failed";
+            if (lstatCode === "ENOENT") return { kind: "missing" };
+            return { kind: "unreadable", code: lstatCode };
+          }
+        }
+        return { kind: "unreadable", code };
+      }
+      const pid = parsePidFileValue(raw);
+      return pid === null ? { kind: "invalid" } : { kind: "parsed", pid, raw };
+    };
+
     // 1. Port check — is something listening?
     // First, check PID file so we can cross-reference
     const dataDir0 = defaultDataDir();
     const pidFile0 = join(dataDir0, "hdb.pid");
     let pidAlive = false;
     let pidValue = "";
-    if (existsSync(pidFile0)) {
-      let rawPid: string | null = null;
-      try {
-        rawPid = (await import("node:fs")).readFileSync(pidFile0, "utf-8").trim();
-      } catch (error) {
-        const reason = (error as NodeJS.ErrnoException).code ?? "read failed";
-        console.log(`  ${render.icons.warn} PID file could not be read: ${render.wrap(render.c.dim, pidFile0)} (${reason}) — skipping`);
-      }
-      // Strict integer validation — PID must be purely numeric to prevent injection
-      const parsedPid = rawPid === null ? null : parsePidFileValue(rawPid);
-      if (parsedPid !== null) {
-        pidValue = rawPid as string;
-        try { process.kill(parsedPid, 0); pidAlive = true; } catch { /* dead */ }
-      } else if (rawPid !== null) {
-        console.log(`  ${render.icons.warn} PID file does not hold a process id: ${render.wrap(render.c.dim, pidFile0)} — skipping`);
-      }
+    const step1PidRead = await readDoctorPidFile(pidFile0);
+    const pidStateUnknown = step1PidRead.kind === "unreadable";
+    if (step1PidRead.kind === "unreadable") {
+      console.log(`  ${render.icons.warn} PID file could not be read: ${render.wrap(render.c.dim, pidFile0)} (${step1PidRead.code}) — skipping`);
+    } else if (step1PidRead.kind === "invalid") {
+      console.log(`  ${render.icons.warn} PID file does not hold a process id: ${render.wrap(render.c.dim, pidFile0)} — skipping`);
+    } else if (step1PidRead.kind === "parsed") {
+      pidValue = step1PidRead.raw;
+      try { process.kill(step1PidRead.pid, 0); pidAlive = true; } catch { /* liveness not established (e.g. ESRCH or EPERM) */ }
     }
 
     // flair#2530: a readiness 503 whose body has Flair's /Health fields (see
@@ -817,7 +847,7 @@ program
       console.log(`  ${render.icons.ok} Harper responding on port ${render.wrap(render.c.bold, String(port))}`);
       harperResponding = true;
     } else {
-      // Port didn't respond — but if PID is alive, try to find the real port
+      // Port did not answer as healthy, readiness-503, or multi-worker-503 — if PID is alive, try to find the real port
       let discoveredPort: number | null = null;
       if (pidAlive) {
         discoveredPort = await discoverPortFromPid(pidValue);
@@ -847,6 +877,34 @@ program
           console.log(`     ${render.wrap(render.c.dim, "Fix:")} flair restart`);
           issues++;
         }
+      } else if (pidStateUnknown) {
+        // Report the probe result and available listener PIDs without restarting here.
+        let occupiedBy: string | null = null;
+        let listenerLookupAvailable = true;
+        try {
+          const { execSync } = await import("node:child_process");
+          const pids = listeningPidsOnPort(port, (cmd: string) => execSync(cmd, { encoding: "utf-8" }));
+          if (pids.length > 0) occupiedBy = pids.join(" ");
+        } catch {
+          listenerLookupAvailable = false;
+        }
+        const probeSummary = configuredProbe.status > 0
+          ? `probe starting at port ${port} returned HTTP ${configuredProbe.status}`
+          : `probe starting at port ${port} returned no HTTP response`;
+        const listenerSummary = occupiedBy
+          ? `port occupied by PID ${occupiedBy}`
+          : listenerLookupAvailable
+            ? "no listener found"
+            : "listener lookup unavailable";
+        console.log(`  ${render.icons.error} PID state unknown; ${probeSummary} ${render.wrap(render.c.dim, `(${listenerSummary})`)}`);
+        if (occupiedBy) {
+          console.log(`     ${render.wrap(render.c.dim, "Fix:")} inspect PID ${occupiedBy} on port ${port} before stopping it, then run flair restart`);
+        } else if (configuredProbe.status > 0) {
+          console.log(`     ${render.wrap(render.c.dim, "Fix:")} inspect what is holding port ${port} before stopping it, then run flair restart`);
+        } else {
+          console.log(`     ${render.wrap(render.c.dim, "Fix:")} inspect running processes or run flair restart`);
+        }
+        issues++;
       } else {
         // No live PID — Harper genuinely isn't running
         // Check if something else grabbed the port
@@ -1596,21 +1654,20 @@ program
       }
     }
 
-    // 5. Stale PID file (skip if already reported in port check)
+    // 5. Stale PID file (detects changes observed during step 5 before
+    // unlinking; a replacement after the final check can still be removed).
     const dataDir = defaultDataDir();
     const pidFile = join(dataDir, "hdb.pid");
-    let pidContent: string | null = null;
-    if (existsSync(pidFile)) {
-      try {
-        pidContent = (await import("node:fs")).readFileSync(pidFile, "utf-8").trim();
-      } catch {
-        // Skip a file this read cannot read; step 1 warns when its own read fails.
-      }
+    const step5PidRead = await readDoctorPidFile(pidFile);
+    if (step5PidRead.kind === "unreadable" && !(pidStateUnknown && pidFile === pidFile0)) {
+      console.log(`  ${render.icons.warn} PID file could not be read: ${render.wrap(render.c.dim, pidFile)} (${step5PidRead.code}) — skipping`);
     }
-    // Skip content from this read that is not a process id; step 1 warns when
-    // its own read finds one.
-    const stalePid = pidContent === null ? null : parsePidFileValue(pidContent);
+    const stalePid = step5PidRead.kind === "parsed" ? step5PidRead.pid : null;
+    const pidContent = step5PidRead.kind === "parsed" ? step5PidRead.raw : null;
     if (stalePid !== null) {
+      const { lstatSync, unlinkSync } = await import("node:fs");
+      let beforeStat: ReturnType<typeof lstatSync> | null = null;
+      try { beforeStat = lstatSync(pidFile); } catch { beforeStat = null; }
       try {
         process.kill(stalePid, 0);
         if (harperResponding) {
@@ -1631,9 +1688,27 @@ program
             if (dryRun) {
               console.log(`     ${render.wrap(render.c.dim, "Would remove:")} ${pidFile}`);
             } else {
-              (await import("node:fs")).unlinkSync(pidFile);
-              console.log(`     ${render.icons.ok} Removed stale PID file`);
-              fixed++;
+              // Recheck the PID file before unlinking.
+              let afterStat: ReturnType<typeof lstatSync> | null = null;
+              try { afterStat = lstatSync(pidFile); } catch { afterStat = null; }
+              const recheck = await readDoctorPidFile(pidFile);
+              const sameIdentity =
+                beforeStat !== null &&
+                afterStat !== null &&
+                beforeStat.dev === afterStat.dev &&
+                beforeStat.ino === afterStat.ino;
+              const sameContents = recheck.kind === "parsed" && recheck.pid === stalePid && recheck.raw === pidContent;
+              if (sameIdentity && sameContents) {
+                try {
+                  unlinkSync(pidFile);
+                  console.log(`     ${render.icons.ok} Removed stale PID file`);
+                  fixed++;
+                } catch (unlinkErr) {
+                  if ((unlinkErr as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkErr;
+                }
+              } else {
+                console.log(`     ${render.wrap(render.c.dim, "Skipped removing PID file (could not be confirmed unchanged)")}`);
+              }
             }
           } else {
             console.log(`     ${render.wrap(render.c.dim, "Fix:")} rm ${pidFile} && flair restart`);

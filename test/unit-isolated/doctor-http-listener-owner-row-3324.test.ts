@@ -9,7 +9,7 @@
  */
 import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DoctorCli } from "../../src/commands/doctor.ts";
@@ -154,16 +154,27 @@ type Scenario = {
   listenerUnavailable?: { reason: string; remedy: string };
   /** Put a directory at hdb.pid, so the path exists and every read of it fails. */
   pidfileDirectory?: boolean;
+  /** Put a dangling symlink at hdb.pid (flair#3373). */
+  pidfileDanglingSymlink?: boolean;
+  /** Leave hdb.pid missing and throw this error from lstatSync(hdb.pid) (flair#3373). */
+  pidfileLstatError?: Error;
   /** Exact hdb.pid contents instead of the live pid (flair#3373). */
   pidfileContent?: string;
   /** Make process.kill throw for this pid before any real call: an error with this errno code, or with none (flair#3373). */
   killError?: { pid: number; code?: string };
+  /** Override /Health response status or simulate no HTTP response (flair#3373). */
+  healthStatus?: number | "refused";
+  /** Override listeningPidsOnPort return value or throw an Error in the injected test binding (production CLI catches errors and returns []). */
+  listeningPids?: number[] | Error;
+  /** Hook invoked when process.kill(pid, 0) is called, before the real call (flair#3373). */
+  onKillProbe?: (pid: number) => void;
   /** The persisted httpBind doctor reads (flair#3481). */
   httpBind?: string;
 };
 
 let scenario: Scenario = { expected: { kind: "verified", pid: OWN }, sockets: [], connect: "refused" };
 let listenerReads = 0;
+let listeningPort: number | null = null;
 let connectCalls = 0;
 let repairCalls = 0;
 let restartCalls = 0;
@@ -251,7 +262,11 @@ function bindings(): DoctorCli {
     configPath: () => join(dataDir, "config.yml"),
     defaultDataDir: () => dataDir,
     flairPackageDir: () => join(home, "pkg"),
-    listeningPidsOnPort: () => [],
+    listeningPidsOnPort: (port: number) => {
+      listeningPort = port;
+      if (scenario.listeningPids instanceof Error) throw scenario.listeningPids;
+      return scenario.listeningPids ?? [];
+    },
     persistDefaultInstallCoordinates: () => {},
     planLaunchdRepairFor: () => fixSteps().includes("launchd-repair")
       ? { plan: { kind: "adopt", detail: "fixture: direct-spawned instance" }, config: null }
@@ -298,6 +313,8 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
   const live = s.livePid ?? liveProcess();
   rmSync(join(dataDir, "hdb.pid"), { recursive: true, force: true });
   if (s.pidfileDirectory) mkdirSync(join(dataDir, "hdb.pid"));
+  else if (s.pidfileDanglingSymlink) symlinkSync(join(dataDir, "missing-pid-target"), join(dataDir, "hdb.pid"));
+  else if (s.pidfileLstatError) { /* leave hdb.pid missing so readFileSync fails with ENOENT */ }
   else if (s.pidfileContent !== undefined) writeFileSync(join(dataDir, "hdb.pid"), s.pidfileContent);
   else writeFileSync(join(dataDir, "hdb.pid"), `${live}\n`);
   if (s.sidecar) {
@@ -313,6 +330,7 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
     rmSync(join(dataDir, "flair-daemon.json"), { force: true });
   }
   listenerReads = 0;
+  listeningPort = null;
   connectCalls = 0;
   repairCalls = 0;
   restartCalls = 0;
@@ -331,6 +349,14 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
     connectCalls++;
     return s.connect;
   });
+  doctor.setDoctorPidLstatForTests(
+    s.pidfileLstatError
+      ? (p) => {
+          if (p === join(dataDir, "hdb.pid")) throw s.pidfileLstatError;
+          return lstatSync(p);
+        }
+      : null,
+  );
   const lines: string[] = [];
   let exit: number | undefined;
   // Every pid doctor passes to process.kill, recorded before the real call (flair#3373).
@@ -339,6 +365,7 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
   const spies = [
     spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
       killTargets.push(pid);
+      if (signal === 0) s.onKillProbe?.(pid);
       if (s.killError && pid === s.killError.pid) {
         const { code } = s.killError;
         throw code === undefined ? new Error("kill failed") : Object.assign(new Error(`kill ${code}`), { code });
@@ -351,6 +378,12 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
     spyOn(globalThis, "fetch").mockImplementation((async (input: unknown) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname === "/Health") {
+        if (s.healthStatus === "refused") {
+          throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1"), { code: "ECONNREFUSED" });
+        }
+        if (typeof s.healthStatus === "number") {
+          return new Response("status override", { status: s.healthStatus });
+        }
         return s.healthy
           ? Response.json({ ok: true, version: s.healthVersion ?? "0.0.0", searchReady: true, buildCommit: null, capabilities: [] })
           : new Response("unavailable", { status: 503 });
@@ -382,6 +415,7 @@ async function runDoctor(s: Scenario): Promise<{ output: string; exit: number | 
     for (const spy of spies) spy.mockRestore();
     owner.setHttpListenerOwnerReadForTests(null);
     owner.setHttpListenerOwnerConnectForTests(null);
+    doctor.setDoctorPidLstatForTests(null);
   }
   return { output: lines.join("\n"), exit, killTargets };
 }
@@ -528,10 +562,16 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     });
     expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
     expect(r.output).not.toContain("PID file does not hold a process id");
+    expect(r.output).not.toContain("Harper is not running");
+    expect(r.output).not.toContain("Attempting restart");
+    expect(r.output).toContain("PID state unknown");
+    expect(statSync(pidPath).isDirectory()).toBe(true);
     expect(r.output).toContain("HTTP listener owner:");
     expect(r.output).not.toContain(`HTTP listener owner: this instance's Harper`);
     expect(r.output).not.toContain("Stale PID file");
     expect(r.output).toMatch(/\d+ issues? found/);
+    expect(versionRestartCalls).toBe(0);
+    expect(restartCalls).toBe(0);
   }, 120_000);
 
   test("with Harper answering, an unreadable hdb.pid prints no PID file row", async () => {
@@ -546,8 +586,46 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
       pidfileDirectory: true,
     });
     expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
+    expect(r.output.split(`PID file could not be read: ${pidPath}`)).toHaveLength(2);
+    expect(statSync(pidPath).isDirectory()).toBe(true);
     expect(r.output).not.toContain(`PID file: ${pidPath} (process`);
     expect(r.output).not.toContain("Stale PID file");
+    expect(versionRestartCalls).toBe(0);
+    expect(restartCalls).toBe(0);
+  }, 120_000);
+
+  test.skipIf(process.platform === "win32")("a dangling symlink at hdb.pid warns without a step 1 restart", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthStatus: "refused",
+      realBinding: true,
+      fix: true,
+      pidfileDanglingSymlink: true,
+    });
+    expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (ENOENT (symlink observed)) — skipping`);
+    expect(r.output).toContain(`PID state unknown; probe starting at port ${FINAL} returned no HTTP response`);
+    expect(versionRestartCalls).toBe(0);
+    expect(restartCalls).toBe(0);
+  }, 120_000);
+
+  test("unreadable hdb.pid reports lstat failed when read fails with ENOENT and lstatSync throws without a code", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthStatus: "refused",
+      realBinding: true,
+      fix: true,
+      pidfileLstatError: new Error("stat failed"),
+    });
+    expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (lstat failed) — skipping`);
+    expect(r.output).toContain(`PID state unknown; probe starting at port ${FINAL} returned no HTTP response`);
+    expect(versionRestartCalls).toBe(0);
+    expect(restartCalls).toBe(0);
   }, 120_000);
 
   // flair#3373: Number("") is 0, and process.kill(0, 0) probes doctor's own
@@ -604,13 +682,165 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
       sockets: [ownSocket],
       connect: "refused",
       healthy: true,
-      realBinding: true,
       fix: true,
       pidfileContent: `${dead}\n`,
     });
     expect(r.output).toContain(`Stale PID file: ${pidPath} (process ${dead} is dead)`);
     expect(r.output).toContain("Removed stale PID file");
     expect(existsSync(pidPath)).toBe(false);
+  }, 120_000);
+
+  test("step 5 skips removal when its reread sees a different PID", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const dead = await exitedProcess();
+    const replacement = liveProcess();
+    let probes = 0;
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthy: true,
+      fix: true,
+      pidfileContent: `${dead}\n`,
+      onKillProbe: (pid) => {
+        if (pid === dead) {
+          probes++;
+          if (probes === 2) writeFileSync(pidPath, `${replacement}\n`);
+        }
+      },
+    });
+    expect(probes).toBe(2);
+    expect(r.output).toContain("Skipped removing PID file (could not be confirmed unchanged)");
+    expect(r.output).not.toContain("Removed stale PID file");
+    expect(existsSync(pidPath)).toBe(true);
+    expect(readFileSync(pidPath, "utf8").trim()).toBe(String(replacement));
+  }, 120_000);
+
+  test("step 5 skips removal when hdb.pid disappears during the second liveness probe", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const dead = await exitedProcess();
+    let probes = 0;
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthy: true,
+      fix: true,
+      pidfileContent: `${dead}\n`,
+      onKillProbe: (pid) => {
+        if (pid === dead) {
+          probes++;
+          if (probes === 2) rmSync(pidPath, { force: true });
+        }
+      },
+    });
+    expect(probes).toBe(2);
+    expect(r.output).toContain("Skipped removing PID file (could not be confirmed unchanged)");
+    expect(r.output).not.toContain("Removed stale PID file");
+    expect(existsSync(pidPath)).toBe(false);
+  }, 120_000);
+
+  test("step 5 reports an hdb.pid that became unreadable after step 1", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const dead = await exitedProcess();
+    let probes = 0;
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthy: true,
+      fix: true,
+      pidfileContent: `${dead}\n`,
+      onKillProbe: (pid) => {
+        if (pid !== dead) return;
+        probes++;
+        rmSync(pidPath);
+        mkdirSync(pidPath);
+      },
+    });
+    expect(probes).toBe(1);
+    expect(r.output.split(`PID file could not be read: ${pidPath} (EISDIR)`)).toHaveLength(2);
+    expect(r.output).not.toContain("Stale PID file");
+    expect(statSync(pidPath).isDirectory()).toBe(true);
+  }, 120_000);
+
+  test("unreadable hdb.pid reports no HTTP response and no listener found separately", async () => {
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthStatus: "refused",
+      realBinding: true,
+      pidfileDirectory: true,
+    });
+    expect(listeningPort).toBe(FINAL);
+    expect(r.output).toContain(`PID state unknown; probe starting at port ${FINAL} returned no HTTP response (no listener found)`);
+    expect(r.output).not.toContain("kill ");
+  }, 120_000);
+
+  test("unreadable hdb.pid reports HTTP 404 status when /Health returns 404", async () => {
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthStatus: 404,
+      realBinding: true,
+      pidfileDirectory: true,
+    });
+    expect(listeningPort).toBe(FINAL);
+    expect(r.output).toContain(`PID state unknown; probe starting at port ${FINAL} returned HTTP 404 (no listener found)`);
+    expect(r.output).toContain(`inspect what is holding port ${FINAL} before stopping it, then run flair restart`);
+  }, 120_000);
+
+  test("unreadable hdb.pid reports plain HTTP 503 status when /Health returns unrecognized 503", async () => {
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthStatus: 503,
+      realBinding: true,
+      pidfileDirectory: true,
+    });
+    expect(listeningPort).toBe(FINAL);
+    expect(r.output).toContain(`PID state unknown; probe starting at port ${FINAL} returned HTTP 503 (no listener found)`);
+    expect(r.output).toContain(`inspect what is holding port ${FINAL} before stopping it, then run flair restart`);
+  }, 120_000);
+
+  test("unreadable hdb.pid reports listener lookup error when injected port lookup throws", async () => {
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthStatus: "refused",
+      listeningPids: new Error("lsof/ss unavailable"),
+      realBinding: true,
+      fix: true,
+      pidfileDirectory: true,
+    });
+    expect(listeningPort).toBe(FINAL);
+    expect(r.output).toContain(`PID state unknown; probe starting at port ${FINAL} returned no HTTP response (listener lookup unavailable)`);
+    expect(r.output).not.toContain("no listener found");
+    expect(versionRestartCalls).toBe(0);
+    expect(restartCalls).toBe(0);
+  }, 120_000);
+
+  test("unreadable hdb.pid with occupied port suggests inspecting the holder before stopping it", async () => {
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthStatus: "refused",
+      listeningPids: [4242],
+      realBinding: true,
+      fix: true,
+      pidfileDirectory: true,
+    });
+    expect(listeningPort).toBe(FINAL);
+    expect(r.output).toContain(`PID state unknown; probe starting at port ${FINAL} returned no HTTP response (port occupied by PID 4242)`);
+    expect(r.output).toContain(`inspect PID 4242 on port ${FINAL} before stopping it, then run flair restart`);
+    expect(r.output).not.toContain("kill 4242 && flair restart");
+    expect(versionRestartCalls).toBe(0);
+    expect(restartCalls).toBe(0);
   }, 120_000);
 
   // flair#3373: only ESRCH means there is no such process. Any other error
