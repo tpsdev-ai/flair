@@ -73,6 +73,9 @@ const messageScopedSearch = makeScopedSearch(async (agentId: string) => ({
 }));
 
 export class Message extends (databases as any).flair.Message {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead() {
     return messageAuthGate.call(this);
   }
@@ -222,4 +225,5 @@ export class MessageSweep extends Resource {
 
 // flair#2084: an MQTT SUBSCRIBE to these classes is decided by the principal policy (subscribe-admission.ts).
 import { admitResourceSubscriptions } from "./subscribe-admission.js";
+import { wholePathId } from "./path-id.js";
 admitResourceSubscriptions(MessageAck, MessageDeadLetter, MessageInbox, MessageSweep);

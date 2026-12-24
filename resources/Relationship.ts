@@ -19,6 +19,7 @@ import {
 import { stripServerStampedFields } from "./memory-declared-attributes.js";
 import { isSemanticPatch, RELATIONSHIP_SEMANTIC_FIELDS } from "./provenance.js";
 import { RECORD_TYPES } from "./record-types.js";
+import { wholePathId } from "./path-id.js";
 
 // Parameterized from RECORD_TYPES.Relationship (record-types slice 2,
 // flair#520) rather than a hand-typed "owner-only" literal — the registry is
@@ -47,6 +48,9 @@ const relationshipAuthGate = makeAuthGate();
  * Admin agents can query across all agents.
  */
 export class Relationship extends (databases as any).flair.Relationship {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   /**
    * Self-authorize now that the global gate is non-rejecting (memory-soul-
    * read-gate family fix — same pattern as Memory.ts/Soul.ts/

@@ -158,6 +158,9 @@ function pagingOf(query: any): { limit: number | undefined; offset: number | und
 }
 
 export class InstructionVersion extends (databases as any).flair.InstructionVersion {
+  /** A content-type name stays in the row id; a column after the dot is Harper's rule (path-id.ts, flair#3562). */
+  static parsePath(path: string, _context: unknown, query: unknown) { return super.parsePath(path, undefined, query); }
+
   allowRead() { return readGate.call(this); }
   allowCreate() { return false; }
   allowUpdate() { return false; }

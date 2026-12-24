@@ -15,6 +15,7 @@ import {
   UNAUTH,
 } from "./record-type-kit.js";
 import { RECORD_TYPES } from "./record-types.js";
+import { wholePathId } from "./path-id.js";
 
 // Parameterized from RECORD_TYPES.MemoryCandidate (record-types slice 2,
 // flair#520) rather than a hand-typed "owner-only" literal — the registry is
@@ -72,6 +73,9 @@ const memoryCandidateAuthGate = makeAuthGate();
  * refused for every caller, admin included.
  */
 export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   /**
    * Self-authorize now that the global gate is non-rejecting (memory-soul-
    * read-gate family fix — same pattern as Memory.ts/Relationship.ts/

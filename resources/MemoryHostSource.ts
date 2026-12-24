@@ -39,6 +39,9 @@ async function adminOnlyReadGate(this: any): Promise<boolean> {
 }
 
 export class MemoryHostSource extends (databases as any).flair.MemoryHostSource {
+  /** A content-type name stays in the row id; a column after the dot is Harper's rule (path-id.ts, flair#3562). */
+  static parsePath(path: string, _context: unknown, query: unknown) { return super.parsePath(path, undefined, query); }
+
   allowRead() {
     return adminOnlyReadGate.call(this);
   }

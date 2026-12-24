@@ -10,6 +10,7 @@ import { makeReadScope, makeScopedSearch, stampAttribution, UNAUTH } from "./rec
 import { isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
 import { IDP_MAPPING_ADMIN_ONLY, IDP_MAPPING_IDENTITY_FIELDS, IDP_MAPPING_REFUSAL_MESSAGE, isIdpMappingChange } from "../src/lib/idp-mapping-rule.js";
 import { credentialCollectionQueryAllowed, credentialQueryRefusal, withoutTokenHashes } from "./credential-collection-query.js";
+import { wholePathId } from "./path-id.js";
 
 const batchWriteTransactions = new WeakSet<object>();
 
@@ -63,6 +64,9 @@ function isRecordBody(content: unknown): content is Record<string, unknown> {
  * own; DELETE of its own stays allowed under the owner check.
  */
 export class Credential extends (databases as any).flair.Credential {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   static getResource(target: any, request: any, options?: any): any {
     if (this === Credential && options?.isCollection && options.method === "put") {
       return CredentialPutBatch.getResource(target, request, options);

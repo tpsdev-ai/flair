@@ -44,9 +44,13 @@ import {
   type RetryBound,
   type RetryResolution,
 } from "./federation-retry-lib.js";
+import { wholePathId } from "./path-id.js";
 
 /** Admin-only on every operation. The Peer/FederationPeers pattern. */
 export class FederationRetry extends (databases as any).flair.FederationRetry {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead()   { return allowAdmin((this as any).getContext?.()); }
   allowCreate() { return allowAdmin((this as any).getContext?.()); }
   allowUpdate() { return allowAdmin((this as any).getContext?.()); }

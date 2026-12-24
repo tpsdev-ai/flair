@@ -14,6 +14,7 @@ import {
   isValidPublicationStamp,
   utf8Bytes,
 } from "./team-directory.js";
+import { wholePathId } from "./path-id.js";
 
 // Owner-only read scope, applied through the shared by-id gate and scoped search
 // (resources/record-type-kit.ts).
@@ -234,6 +235,9 @@ async function runIntegrationWrite<T>(
  * the time. Resource writes freeze a published binding until withdrawal.
  */
 export class Integration extends (databases as any).flair.Integration {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   private _auth() {
     return resolveAgentAuth((this as any).getContext?.());
   }

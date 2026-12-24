@@ -49,6 +49,7 @@ import {
 import { RECORD_TYPES } from "./record-types.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
+import { wholePathId } from "./path-id.js";
 
 // See makeAuthGate's doc (record-type-kit.ts): must be wired as a genuine
 // prototype method below, never a class-field assignment — Harper's
@@ -106,6 +107,9 @@ function matchesStagedRow(committed: any, staged: any): boolean {
 }
 
 export class OrgEvent extends (databases as any).flair.OrgEvent {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead() { return orgEventAuthGate.call(this); }
 
   // Create/update hooks resolve Harper's deserialized body promise.

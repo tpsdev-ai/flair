@@ -52,6 +52,7 @@ import {
   sanitizePresenceCurrentTask as sanitizeCurrentTask,
   presenceWriteHomeRefusal,
 } from "./presence-receipt.js";
+import { wholePathId } from "./path-id.js";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -411,6 +412,9 @@ function presenceTargetRequiredRefusal(targetId: string | number | null): Respon
  * public-safe roster view and post() for Ed25519-authed heartbeat writes.
  */
 export class Presence extends (databases as any).flair.Presence {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   /**
    * GET /Presence read authorization is enforced in get(), NOT here (flair#1880).
    *

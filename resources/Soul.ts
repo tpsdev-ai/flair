@@ -9,6 +9,7 @@ import { authorizeSoulWrite, refuseSoulWriteContent, soulProvenance } from "./so
 import { refuseSkillAssignmentWrite } from "./skill-provenance.js";
 import { recordVersion, soulSubjectId, type RecordVersionInput, type VersionKind } from "./instruction-version-record.js";
 import { txnPausePoint } from "./txn-pause-point.js";
+import { wholePathId } from "./path-id.js";
 
 // Source authorization is independent of principal ownership: an admin runtime
 // may manage records elsewhere, but it cannot author identity-defining Soul.
@@ -95,6 +96,9 @@ async function isPatchConflict(response: unknown): Promise<boolean> {
 const soulAuthGate = makeAuthGate();
 
 export class Soul extends (databases as any).flair.Soul {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   /**
    * Self-authorize now that the global gate is non-rejecting. Closes the P0
    * leak: Harper routes `GET /Soul/<id>` to get() and the collection describe

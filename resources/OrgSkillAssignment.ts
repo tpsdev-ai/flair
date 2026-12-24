@@ -7,6 +7,7 @@ import { withKeyLock } from "./key-lock.js";
 import { withOwnedTransaction, withSharedWriteTransaction } from "./request-transaction.js";
 import { PRIORITY_RANK } from "./skill-provenance.js";
 import { soulWriteSource, type SoulWriteSource } from "./soul-write-policy.js";
+import { wholePathId } from "./path-id.js";
 
 /**
  * OrgSkillAssignment — org-scope skill assignments (flair#2141 S1).
@@ -136,6 +137,9 @@ async function withAssignmentLock(id: string, fn: () => Promise<unknown>): Promi
 const authGate = makeAuthGate();
 
 export class OrgSkillAssignment extends (databases as any).flair.OrgSkillAssignment {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead() { return authGate.call(this); }
 
   async post(content: any, context?: any) {

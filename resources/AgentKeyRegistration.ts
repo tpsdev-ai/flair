@@ -14,6 +14,9 @@ import { databases } from "harper";
 import { allowAdmin } from "./agent-auth.js";
 
 export class AgentKeyRegistration extends (databases as any).flair.AgentKeyRegistration {
+  /** A content-type name stays in the row id; a column after the dot is Harper's rule (path-id.ts, flair#3562). */
+  static parsePath(path: string, _context: unknown, query: unknown) { return super.parsePath(path, undefined, query); }
+
   allowRead(): Promise<boolean> {
     return allowAdmin((this as any).getContext?.());
   }

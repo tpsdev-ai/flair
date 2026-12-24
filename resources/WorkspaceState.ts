@@ -25,6 +25,7 @@ import {
   UNAUTH,
 } from "./record-type-kit.js";
 import { RECORD_TYPES } from "./record-types.js";
+import { wholePathId } from "./path-id.js";
 
 // Parameterized from RECORD_TYPES.WorkspaceState (record-types slice 2,
 // flair#520) rather than a hand-typed "owner-only" literal — the registry is
@@ -211,7 +212,7 @@ export class WorkspaceState extends (databases as any).flair.WorkspaceState {
    * the dot. An id here can end in a file or branch name with such an ending
    * (`<agent>:config.json`).
    */
-  static parsePath(path: string) { return path; }
+  static parsePath = wholePathId;
 }
 
 /**

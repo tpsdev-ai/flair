@@ -2456,6 +2456,9 @@ async function reembedAttempts(
 }
 
 export class Memory extends (databases as any).flair.Memory {
+  /** A content-type name stays in the row id; a column after the dot is Harper's rule (path-id.ts, flair#3562). */
+  static parsePath(path: string, _context: unknown, query: unknown) { return super.parsePath(path, undefined, query); }
+
   /**
    * Self-authorize now that the global gate is non-rejecting. Closes the P0
    * leak: Harper routes `GET /Memory/<id>` to get() and the collection
