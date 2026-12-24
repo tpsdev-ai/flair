@@ -74,7 +74,7 @@
  *     configUtils.js's `setConfiguration`) and a genuine `restart` operation
  *     (whole-process restart — see .../components/mcp/tools/schemas/
  *     operationDescriptions.js's operation catalog). Both are called the
- *     SAME way `grantMcpClient`/`revokeMcpClient` (src/cli.ts) already call
+ *     SAME way `grantMcpClient` (src/commands/mcp.ts) sends its id lookup to
  *     the ops API: Basic admin auth, POST a JSON operation body, targeting
  *     either a local port or a remote URL — genuinely "the existing remote
  *     ops paths" the design addendum names, not a new mechanism invented for

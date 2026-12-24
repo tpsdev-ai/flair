@@ -136,10 +136,10 @@ function b64url(bytes: Uint8Array): string {
 // server-side registration row exists to list — see MCPClientMetadata.ts's
 // own header), so `flair mcp list` reads local state by construction, not
 // by convenience. `flair mcp revoke`'s actual credential-kill IS server-side
-// (DELETE the backing Agent record via the admin-authenticated ops API,
-// requiring the server's ack), matching Sherlock's binding condition: local
-// key-file cleanup happens ONLY after that ack succeeds, never before, and
-// never at all if the server call fails.
+// (the server's administrator command removes the backing Agent record),
+// matching Sherlock's binding condition: local key files and the manifest
+// entry go ONLY after the server confirmed the deletion, or answered 404 on
+// the instance that publishes the entry's issuer. Any other answer keeps them.
 
 export interface McpClientManifestEntry {
   name: string;
