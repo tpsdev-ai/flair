@@ -12,7 +12,7 @@
  * the settings file and then lets it go on.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -102,3 +102,16 @@ describe("a hook writer held before it could decide reports a failure", () => {
     expect(existsSync(settings)).toBe(false);
   });
 });
+
+it("flair hook status: a settings link to a missing file is named, exit 1", () => {
+  symlinkSync(join(home, "missing.json"), settings);
+  const cli = join(import.meta.dir, "..", "..", "src", "cli.ts");
+  const result = spawnSync(process.execPath, [cli, "hook", "status"], {
+    env: { ...process.env, HOME: home }, encoding: "utf8", timeout: 20_000,
+  });
+  expect(result.stdout).toContain(
+    `cannot resolve ${settings} to a target: it is a link to ${join(home, "missing.json")}, and no file can be reached there; create that file or remove the link`,
+  );
+  expect(result.stdout).not.toContain("not configured");
+  expect(result.status).toBe(1);
+}, 30_000);
