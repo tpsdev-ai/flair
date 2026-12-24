@@ -400,7 +400,7 @@ flair mcp token
       attr: json
 
 flair mcp grant
-  description: Provision a named, individually-revocable machine client for the /mcp OAuth surface (flair Agent + Ed25519 keypair; the existing CIMD path — see `flair mcp token` — makes it usable).
+  description: Provision a named, individually-revocable machine client for the /mcp OAuth surface (flair Agent + Ed25519 keypair; the existing CIMD path — see `flair mcp token` — makes it usable). The Agent row is created through the server's administrator command, so the server must have it.
   usage: [options] <name>
   arguments:
     name (required)
@@ -3516,7 +3516,9 @@ Commands:
   grant [options] <name>   Provision a named, individually-revocable machine
                            client for the /mcp OAuth surface (flair Agent +
                            Ed25519 keypair; the existing CIMD path — see `flair
-                           mcp token` — makes it usable).
+                           mcp token` — makes it usable). The Agent row is
+                           created through the server's administrator command,
+                           so the server must have it.
   revoke [options] <name>  Server-side revoke a granted machine client (deletes
                            its backing Agent record), then clean up locally.
   list [options]           List granted machine clients (name, client_id,
@@ -3582,7 +3584,8 @@ Usage: flair mcp grant [options] <name>
 
 Provision a named, individually-revocable machine client for the /mcp OAuth
 surface (flair Agent + Ed25519 keypair; the existing CIMD path — see `flair mcp
-token` — makes it usable).
+token` — makes it usable). The Agent row is created through the server's
+administrator command, so the server must have it.
 
 Options:
   --issuer <url>            Public origin for the CIMD client_id (defaults to

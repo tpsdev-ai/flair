@@ -23,6 +23,8 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { bindCli, register } from "../../src/commands/mcp.ts";
 import { refreshMcpOAuthFlag } from "../../src/lib/mcp-enable.ts";
+import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
 
 const MARKER = "http://u:SECRETUSER@127.0.0.1:PORT/SECRETPATH?q=SECRETQ#SECRETF";
 const MARKERS = ["SECRETUSER", "SECRETPATH", "SECRETQ", "SECRETF"];
@@ -148,6 +150,13 @@ async function runCli(
   args: string[],
   base: typeof fetch = realFetch,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  // 2c-i: a grant proves the loopback HTTP/operations pair before it writes.
+  const restoreGuards = simulateProvableInstances();
+  setInstancePairOsReadsForTests({
+    listeners: (_port: number) => ({ kind: "listeners" as const, pids: [5252] }),
+    birth: (_pid: number) => ({ kind: "birth" as const, id: "5252@100" }),
+    commandLine: (_pid: number) => "node /tmp/x/node_modules/harper/dist/bin/harper.js",
+  });
   const exit = process.exit;
   const log = console.log;
   const error = console.error;
@@ -187,6 +196,8 @@ async function runCli(
     console.warn = warn;
     process.stdout.write = writeOut;
     process.stderr.write = writeErr;
+    setInstancePairOsReadsForTests(null);
+    restoreGuards();
     globalThis.fetch = realFetch;
   }
   return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
@@ -582,11 +593,21 @@ test("command: accepted grant --json prints parseable entry and config", async (
       );
     }
     const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.operation === "get_configuration") {
+      return new Response(JSON.stringify({ http: { port: "8123" }, operationsApi: { network: { port: String(port) } } }), { status: 200 });
+    }
     if (body.operation === "search_by_value") return new Response("[]", { status: 200 });
-    if (body.operation === "sql") return new Response(JSON.stringify([{ id: "inst-a" }]), { status: 200 });
-    if (body.operation === "insert") {
-      const ids = (body.records ?? []).map((record: { id: string }) => record.id);
-      return new Response(JSON.stringify({ inserted_hashes: ids, skipped_hashes: [] }), { status: 200 });
+    if (body.op === "prepare") {
+      return new Response(JSON.stringify({ op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "mcpClient", version: null }), { status: 200 });
+    }
+    if (body.op === "insertAgent") {
+      const at = "2026-01-02T03:04:05.000Z";
+      return new Response(JSON.stringify({
+        op: "insertAgent", effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [], version: "1",
+        stored: { id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent", status: "active",
+          admin: false, defaultTrustTier: "unverified", publicKey: body.publicKey, runtime: "headless",
+          createdAt: at, updatedAt: at, originatorInstanceId: null },
+      }), { status: 200 });
     }
     return new Response("{}", { status: 200 });
   }) as unknown as typeof fetch;

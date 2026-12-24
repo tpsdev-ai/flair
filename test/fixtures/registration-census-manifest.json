@@ -232,7 +232,7 @@
         "Resource @Resource.static"
       ],
       "prototype": [
-        "Agent allowCreate allowDelete allowRead allowUpdate applyGuardedHomeStamp applyGuardedPrincipalWriteBack authorizePrincipalWrite patch post put",
+        "Agent allowCreate allowDelete allowRead allowUpdate applyGuardedHomeStamp applyGuardedPrincipalWriteBack authorizePrincipalWrite authorizePrincipalWriteOn patch post put",
         "Agent _loadRecord _setChanges _writeDelete _writeInvalidate _writePublish _writeRelocate _writeUpdate addTo admin{get,set} allowCreate allowDelete allowRead allowUpdate create createdAt{get,set} defaultTrustTier{get,set} delete deleteProperty displayName{get,set} doesExist ensureLoaded get getChanges getMetadata getProperty getRecord getUpdatedTime id{get,set} invalidate kind{get,set} lock name{get,set} originatorInstanceId{get,set} patch post publicKey{get,set} publish put role{get,set} runtime{get,set} runtimeEndpoint{get,set} save search set setRecord status{get,set} subjects{get,set} subscribe subtractFrom toJSON type{get,set} unlock update updatedAt{get,set} validate",
         "Resource @Resource.prototype",
         "(anonymous)"
@@ -2514,8 +2514,10 @@
       "dist/resources/admin-layout.js": [],
       "dist/resources/agent-admin.js": [],
       "dist/resources/agent-auth.js": [],
+      "dist/resources/agent-create.js": [],
       "dist/resources/agent-read-position-lib.js": [],
       "dist/resources/agent-read-position.js": [],
+      "dist/resources/agent-verb-write.js": [],
       "dist/resources/agent-write-lock.js": [],
       "dist/resources/agent-status-guard.js": [],
       "dist/resources/agentcard-fields.js": [],

@@ -62,7 +62,7 @@ describe("Presence collection GET before Harper authentication", () => {
     expect(res.status).toBe(200);
     expect(req.headers.get("authorization")).toBe(header);
     expect(req.user).toEqual(user);
-    expect(await resolveAgentAuth(req)).toEqual({ kind: "agent", agentId: agent.id, isAdmin: false });
+    expect(await resolveAgentAuth(req)).toEqual({ kind: "agent", agentId: agent.id, isAdmin: false, adminFromRow: true });
     expect((await middleware(requestWithHeader(header), harperAuth)).status).toBe(401);
   });
 
@@ -91,7 +91,7 @@ for (const { method, path } of TPS_ED25519_ROUTES) {
   test(`${method} ${path}: valid TPS passes Harper auth; invalid TPS is refused`, async () => {
     const req = request(path, path, method);
     expect((await middleware(req, harperAuth)).status).toBe(200);
-    expect(await resolveAgentAuth(req)).toEqual({ kind: "agent", agentId: agent.id, isAdmin: false });
+    expect(await resolveAgentAuth(req)).toEqual({ kind: "agent", agentId: agent.id, isAdmin: false, adminFromRow: true });
     let reached = false;
     const refused = await middleware(request(`${path}/wrong`, path, method), () => {
       reached = true;
@@ -164,10 +164,10 @@ for (const scheme of ["tps-ed25519", "TpS-eD25519"]) {
     req.headers.asObject.authorization = req.headers.asObject.authorization.replace("TPS-Ed25519", scheme);
     const res = await middleware(req, () => new Response());
     expect(res.status).toBe(200);
-    expect(await resolveAgentAuth(req)).toEqual({ kind: "agent", agentId: agent.id, isAdmin: false });
+    expect(await resolveAgentAuth(req)).toEqual({ kind: "agent", agentId: agent.id, isAdmin: false, adminFromRow: true });
     const fallback = request();
     fallback.headers.asObject.authorization = fallback.headers.asObject.authorization.replace("TPS-Ed25519", scheme);
-    expect(await resolveAgentAuth(fallback)).toEqual({ kind: "agent", agentId: agent.id, isAdmin: false });
+    expect(await resolveAgentAuth(fallback)).toEqual({ kind: "agent", agentId: agent.id, isAdmin: false, adminFromRow: true });
     const malformed = request("/Health", "/Health");
     malformed.headers.asObject.authorization = `${scheme} broken`;
     let reached = false;

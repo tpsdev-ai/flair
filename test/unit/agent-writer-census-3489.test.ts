@@ -35,7 +35,7 @@ interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: 
 
 const ADMIN_MUTATION_CLIENT_RE = /postAgentAdminMutation\(\{/g;
 /** The calls onto the creation helpers, which themselves send the typed commands. */
-const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|insertAgentViaAdminMutation|addPrincipalViaAdminMutation)\(/g;
+const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|insertAgentViaAdminMutation|addPrincipalViaAdminMutation|insertIdpPrincipalViaAdminMutation)\(/g;
 /** The rotation command's two typed calls: its preparation and the version-bound rotation. */
 const ROTATION_CLIENT_RE = /\b(?:prepareAgentRotation|rotateAgentKey)\(/g;
 /** The removal command's typed calls: its two preparations and the version-bound removal. */
@@ -50,6 +50,8 @@ const CREATION_CLIENT_FILES = new Set([
   "src/commands/agent.ts",
   "src/commands/init.ts",
   "src/commands/import.ts",
+  "src/commands/mcp.ts",
+  "src/lib/mcp-enable.ts",
 ]);
 const RAW_RE = /\.flair\.Agent\.(put|post|patch|delete)\s*\(/g;
 const SUPER_POST_RE = /super\.post\(/g;
@@ -132,13 +134,13 @@ function scanSource(file: string, text: string): Map<Kind, number> {
     add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
   }
   if (file === "resources/AgentKeyRegister.ts" || file === "resources/AgentAdminMutation.ts") add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
-  if (file === "resources/AgentAdminMutation.ts") add("agent-table-create", count(src, AGENT_TABLE_CREATE_RE));
+  if (file === "resources/AgentAdminMutation.ts" || file === "resources/agent-create.ts") add("agent-table-create", count(src, AGENT_TABLE_CREATE_RE));
   if (file === "resources/AgentAdminMutation.ts") add("agent-table-delete", count(src, AGENT_TABLE_DELETE_RE));
   if (file === "resources/Federation.ts") add("federation-receive", count(src, FEDERATION_RECEIVE_RE));
   if (CLIENT_FILES.has(file)) add("admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
   if (CREATION_CLIENT_FILES.has(file)) add("creation-client", count(src, CREATION_CLIENT_RE));
   if (file === "src/commands/agent.ts") add("rotation-client", count(src, ROTATION_CLIENT_RE));
-  if (file === "src/commands/agent.ts") add("removal-client", count(src, REMOVAL_CLIENT_RE));
+  if (file === "src/commands/agent.ts" || file === "src/commands/mcp.ts") add("removal-client", count(src, REMOVAL_CLIENT_RE));
   return found;
 }
 
@@ -154,31 +156,35 @@ function scan(): Map<string, number> {
 const TABLE: Row[] = [
   { file: "resources/Agent.ts", kind: "super-post", sites: 1, label: "POST", status: "pending-slice-3" },
   { file: "resources/Agent.ts", kind: "super-put", sites: 2, label: "PUT (both forms)", status: "pending-slice-3" },
-  { file: "resources/Agent.ts", kind: "super-patch", sites: 1, label: "ordinary PATCH", status: "pending-slice-3" },
+  { file: "resources/Agent.ts", kind: "super-patch", sites: 2, label: "ordinary PATCH through the verb helper, and the non-object body's unanswered passthrough", status: "converted-slice-3" },
   { file: "resources/Agent.ts", kind: "agent-table-update", sites: 2, label: "home-stamp and principal write-back PATCH", status: "pending-slice-3" },
   { file: "resources/AgentSeed.ts", kind: "raw", sites: 1, label: "seed write", status: "pending-slice-4" },
   { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration", status: "pending-slice-3" },
   { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
   { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
-  { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
+  { file: "resources/mcp-handler.ts", kind: "raw", sites: 0, label: "MCP principal create (now agent-create.ts)", status: "converted-slice-2c-iii" },
+  { file: "resources/agent-create.ts", kind: "agent-table-create", sites: 1, label: "the first-use principal's staged creates (Agent and Credential)", status: "converted-slice-2c-iii" },
   { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "Fabric provisioning agent insert", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "creation-client", sites: 2, label: "agent add's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/agent.ts", kind: "rotation-client", sites: 2, label: "agent rotate-key's prepare and rotateKey", status: "converted-slice-2b-ii" },
-  { file: "src/commands/agent.ts", kind: "removal-client", sites: 3, label: "agent remove's two preparations and its removal", status: "converted-slice-2b-ii" },
+  { file: "src/commands/agent.ts", kind: "removal-client", sites: 4, label: "agent remove's two preparations, its later reads for an id with no Agent row, and its removal", status: "converted-slice-2b-ii" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-delete", sites: 1, label: "the removal command's one staged delete", status: "converted-slice-2b-ii" },
   { file: "src/commands/init.ts", kind: "creation-client", sites: 4, label: "local and remote init's bootstrap prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/import.ts", kind: "creation-client", sites: 2, label: "import's prepare and insert", status: "converted-slice-2b-i" },
-  { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 5, label: "administrator-command sends: prepare, insertAgent, addPrincipal, rotateKey, remove", status: "converted-slice-2b-i" },
+  { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 6, label: "administrator-command sends: prepare, insertAgent, addPrincipal, insertIdpPrincipal, rotateKey, remove", status: "converted-slice-2b-i" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-create", sites: 1, label: "the insert commands' one staged create", status: "converted-slice-2b-i" },
   { file: "src/commands/principal.ts", kind: "ops-update", sites: 1, label: "disable's operations fallback (deliberate compatibility exception: no Agent write lock)", status: "converted-slice-2a" },
   { file: "src/commands/principal.ts", kind: "admin-mutation-client", sites: 3, label: "the three principal command call sites: status and promote write, recheck reads only", status: "converted-slice-2a" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 3, label: "2a status/promotion, 2b-i principal write-back and 2b-ii rotation", status: "converted-slice-2a" },
   { file: "src/commands/agent.ts", kind: "ops-update", sites: 0, label: "key rotation update (now the rotateKey command)", status: "converted-slice-2b-ii" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 0, label: "removal delete (now the remove command)", status: "converted-slice-2b-ii" },
-  { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 1, label: "grant insert", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 0, label: "grant insert (now the mcpClient insertAgent command)", status: "converted-slice-2c-i" },
   { file: "src/commands/mcp.ts", kind: "ops-delete", sites: 1, label: "grant delete", status: "pending-slice-2" },
-  { file: "src/commands/mcp.ts", kind: "sql-write", sites: 1, label: "grant rollback DELETE", status: "pending-slice-2" },
-  { file: "src/lib/mcp-enable.ts", kind: "ops-insert", sites: 1, label: "MCP enable insert", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "sql-write", sites: 0, label: "grant rollback DELETE (now the version-bound remove command)", status: "converted-slice-2c-i" },
+  { file: "src/commands/mcp.ts", kind: "creation-client", sites: 2, label: "grant preparation and insert", status: "converted-slice-2c-i" },
+  { file: "src/commands/mcp.ts", kind: "removal-client", sites: 1, label: "grant rollback removal", status: "converted-slice-2c-i" },
+  { file: "src/lib/mcp-enable.ts", kind: "ops-insert", sites: 0, label: "MCP enable insert (now the insertIdpPrincipal command)", status: "converted-slice-2c-ii" },
+  { file: "src/lib/mcp-enable.ts", kind: "creation-client", sites: 2, label: "identity mapping's prepare and insertIdpPrincipal", status: "converted-slice-2c-ii" },
 ];
 
 /** Not matched by any pattern above: listed so the inventory names them, not checked against the source. */
@@ -188,6 +194,12 @@ const DECLARED: DeclaredRow[] = [
 
   { file: "src/lib/agent-home.ts", kind: "delegated-write", sites: 1, label: "home-stamp PATCH over REST", status: "pending-slice-2", detection: "declared-not-detected" },
   { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
+];
+
+/** The (file, kind) keys slice 2c-iii converts. */
+const CONVERTED_SLICE_2C_III = [
+  "resources/mcp-handler.ts\u0000raw",
+  "resources/agent-create.ts\u0000agent-table-create",
 ];
 
 /** The (file, kind) keys slice 2a converts, plus its named compatibility exception (disable's operations fallback). */
@@ -206,6 +218,9 @@ const CONVERTED_SLICE_2B_I = [
   "src/commands/import.ts\u0000creation-client",
 ];
 
+/** The (file, kind) keys slice 3 part 1 converts: the ordinary PATCH alone. */
+const CONVERTED_SLICE_3 = ["resources/Agent.ts\u0000super-patch"];
+
 /** The (file, kind) keys slice 2b-ii converts. */
 const CONVERTED_SLICE_2B_II = [
   "src/commands/agent.ts\u0000ops-update",
@@ -215,24 +230,50 @@ const CONVERTED_SLICE_2B_II = [
   "resources/AgentAdminMutation.ts\u0000agent-table-delete",
 ];
 
+/** The (file, kind) keys slice 2c-i converts. */
+const CONVERTED_SLICE_2C_I = [
+  "src/commands/mcp.ts\u0000ops-insert",
+  "src/commands/mcp.ts\u0000sql-write",
+  "src/commands/mcp.ts\u0000creation-client",
+  "src/commands/mcp.ts\u0000removal-client",
+];
+
 /** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
 const PENDING_2A_CLI: string[] = [];
+
+/** The (file, kind) keys slice 2c-ii converts. */
+const CONVERTED_SLICE_2C_II = [
+  "src/lib/mcp-enable.ts\u0000ops-insert",
+  "src/lib/mcp-enable.ts\u0000creation-client",
+];
 
 /** The classification problems of a census table (empty when it matches). */
 function censusClassificationProblems(table: Row[]): string[] {
   const problems: string[] = [];
   const keyed = (status: string) => table.filter((row) => row.status === status).map((row) => `${row.file}\u0000${row.kind}`).sort();
+  if (JSON.stringify(keyed("converted-slice-2c-iii")) !== JSON.stringify([...CONVERTED_SLICE_2C_III].sort())) {
+    problems.push(`converted 2c-iii set is ${JSON.stringify(keyed("converted-slice-2c-iii"))}`);
+  }
   if (JSON.stringify(keyed("converted-slice-2a")) !== JSON.stringify([...CONVERTED_SLICE_2A].sort())) {
     problems.push(`converted set is ${JSON.stringify(keyed("converted-slice-2a"))}`);
   }
   if (JSON.stringify(keyed("pending-2a-cli")) !== JSON.stringify([...PENDING_2A_CLI].sort())) {
     problems.push(`pending-2a-cli set is ${JSON.stringify(keyed("pending-2a-cli"))}`);
   }
+  if (JSON.stringify(keyed("converted-slice-3")) !== JSON.stringify([...CONVERTED_SLICE_3].sort())) {
+    problems.push(`converted slice-3 set is ${JSON.stringify(keyed("converted-slice-3"))}`);
+  }
   if (JSON.stringify(keyed("converted-slice-2b-i")) !== JSON.stringify([...CONVERTED_SLICE_2B_I].sort())) {
     problems.push(`converted 2b-i set is ${JSON.stringify(keyed("converted-slice-2b-i"))}`);
   }
+  if (JSON.stringify(keyed("converted-slice-2c-ii")) !== JSON.stringify([...CONVERTED_SLICE_2C_II].sort())) {
+    problems.push(`converted 2c-ii set is ${JSON.stringify(keyed("converted-slice-2c-ii"))}`);
+  }
   if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
     problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
+  }
+  if (JSON.stringify(keyed("converted-slice-2c-i")) !== JSON.stringify([...CONVERTED_SLICE_2C_I].sort())) {
+    problems.push(`converted 2c-i set is ${JSON.stringify(keyed("converted-slice-2c-i"))}`);
   }
   return problems;
 }
@@ -253,7 +294,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii)$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-(2a|2b-i|2b-ii|2c-i|2c-ii|2c-iii|3))$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);
@@ -316,4 +357,49 @@ test("a line comment containing a glob leaves the following raw writer visible",
   const src = `// dist/resources/*.js
 await databases.flair.Agent.put({ id: "writer" }); /* trailing comment */`;
   expect([...scanSource("resources/X.ts", src)]).toEqual([["raw", 1]]);
+});
+
+/**
+ * Three ways to a verb of the Agent RESOURCE: a `super` verb, the registered
+ * resource through `.resources.get("Agent")`, or its module. A call through
+ * `getMatch` or resources/in-process-api.ts is not seen. The resource's PATCH
+ * takes the lock itself, and the other verbs are to follow. Not the raw table's
+ * verbs: they take no lock, and the table above counts them.
+ */
+const AGENT_RESOURCE_VERB_RE = /super\.(?:post|put|patch|delete)\s*\(|\.resources\.get\(\s*["'`]Agent["'`]\s*\)|["'`](?:\.{1,2}\/)+(?:resources\/)?Agent\.(?:js|ts)["'`]/;
+
+/** The Agent resource call in a source that takes the Agent write lock, or null. */
+function lockHolderVerb(file: string, source: string): string | null {
+  const src = stripComments(source);
+  if (!/(?:withAgentWriteLock|writeAgentVerb)\s*[(<]/.test(src)) return null;
+  // Agent.ts is exempt: its PATCH runs `super.patch` inside the helper's
+  // decision callback, and its other `super` calls run without the lock.
+  if (file === "resources/Agent.ts") return null;
+  return src.match(AGENT_RESOURCE_VERB_RE)?.[0] ?? null;
+}
+
+test("a file that takes the Agent write lock calls no Agent resource verb, except Agent.ts through the helper", () => {
+  const offenders: string[] = [];
+  for (const file of [...walk("resources"), ...walk("src")].sort()) {
+    const hit = lockHolderVerb(file, readFileSync(file, "utf8"));
+    if (hit) offenders.push(`${file}: ${hit}`);
+  }
+  expect(offenders, "a lock holder calling an Agent resource verb would wait on its own key").toEqual([]);
+});
+
+test("the lock-holder rule fires on each of these three ways to an Agent resource verb, and not on a raw table write or without the lock", () => {
+  const holders = ["await withAgentWriteLock(store, id, run, options);", "await writeAgentVerb<unknown>(options, decide);"];
+  const verbs = [
+    "return super.patch(content, query);",
+    'await server.resources.get("Agent").Resource.patch(id, data, context);',
+    'import { Agent } from "./Agent.js";',
+    'const { Agent } = await import("../resources/Agent.js");',
+  ];
+  for (const holder of holders) {
+    for (const verb of verbs) expect(lockHolderVerb("resources/X.ts", `${verb}\n${holder}`), `${verb} ${holder}`).not.toBeNull();
+    expect(lockHolderVerb("resources/X.ts", `await databases.flair.Agent.patch(id, data);\n${holder}`)).toBeNull();
+    expect(lockHolderVerb("resources/X.ts", `// ${verbs[1]}\n${holder}`)).toBeNull();
+    expect(lockHolderVerb("resources/Agent.ts", `${verbs[0]}\n${holder}`)).toBeNull();
+  }
+  for (const verb of verbs) expect(lockHolderVerb("resources/X.ts", verb)).toBeNull();
 });

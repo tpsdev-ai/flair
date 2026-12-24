@@ -16,10 +16,12 @@
  * test/unit/ in one process and dynamic imports are cached by resolved path).
  */
 import { describe, it, expect, beforeEach, mock } from "bun:test";
+import { agentVerbDouble, type AgentVerbDouble } from "../helpers/agent-verb-double";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 
 let agentStore: Map<string, any>;
+let verbDouble: AgentVerbDouble;
 // resources/instance-identity.ts's localInstanceId() reads this via
 // databases.flair.Instance.search().
 let instanceRow: any = null;
@@ -56,9 +58,13 @@ class BaseAgent {
   async patch(content: any) {
     const id = content?.id ?? (this as any)._targetId;
     const merged = { ...(agentStore.get(id) ?? {}), ...content };
-    agentStore.set(id, merged);
+    // The ordinary PATCH stages its write under the id's lock in an owned
+    // transaction (resources/agent-verb-write.ts); this double stages through
+    // the suite's transaction, which applies it when the callback settles.
+    verbDouble.stage(id, merged);
     return { ...merged };
   }
+  static primaryStore: Record<string, any>;
   // Real Harper's table is statically callable (`databases.flair.Agent.get(id)`),
   // which is how resources/originator-instance.ts's resolveStoredRow reads the
   // pre-existing row for the create/update decision.
@@ -100,19 +106,13 @@ beforeEach(() => {
   // Agent.put() re-reads the row and writes inside one owned transaction
   // (resources/request-transaction.ts, flair#2696); this mock supplies and
   // closes that transaction context (the stub table's writes land at once).
-  (globalThis as any).transaction = (ctx: any, cb: (txn: any) => any) => {
-    const context = ctx && typeof ctx === "object" ? ctx : {};
-    if (context.transaction && context.transaction.open === 1) return cb(context.transaction);
-    const txn: any = { open: 1, saveCommits: false };
-    context.transaction = txn;
-    let result: any;
-    try { result = cb(txn); } catch (e) { txn.open = 0; throw e; }
-    if (result && typeof result.then === "function") {
-      return result.then((v: any) => { txn.open = 0; return v; }, (e: any) => { txn.open = 0; throw e; });
-    }
-    txn.open = 0;
-    return result;
-  };
+  // The ordinary PATCH reads its row and version through the store's
+  // `getEntry`, takes the store's per-key lock and stages one operation into
+  // the owned transaction, so the double supplies those (test/helpers/
+  // agent-verb-double.ts).
+  verbDouble = agentVerbDouble(agentStore);
+  BaseAgent.primaryStore = verbDouble.store;
+  (globalThis as any).transaction = verbDouble.transaction;
 });
 
 describe("federation-edge-hardening slice 1 / flair#1965 — Agent.post() stamps a server-set originatorInstanceId", () => {

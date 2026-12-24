@@ -43,10 +43,13 @@ async function authSend(harper: HarperInstance, agent: TestAgent, method: string
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
+// `Connection: close`: one case sends nothing for about 31 s, and Harper closes an
+// idle connection at about that time (30 s keep-alive, closed after 31 s). A request
+// sent on it at that moment is reset. `versionProbe` sends it for the same reason.
 async function adminOp(harper: HarperInstance, op: Record<string, any>): Promise<Response> {
   return fetch(harper.opsURL, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+    headers: { Connection: "close", "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
     body: JSON.stringify(op),
   });
 }
@@ -123,7 +126,7 @@ interface VersionProbeAnswer { version: number | null; value: any }
 async function versionProbe(harper: HarperInstance, body: Record<string, unknown>): Promise<VersionProbeAnswer> {
   const res = await fetch(`${harper.httpURL}/WriteBackVersionProbe`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+    headers: { Connection: "close", "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
     body: JSON.stringify(body),
   });
   expect(res.status, await res.clone().text()).toBe(200);
