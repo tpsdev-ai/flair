@@ -1058,8 +1058,9 @@ export function applyAdminPassFile(
 }
 
 // The values this command's --admin-pass / --admin-pass-file gave, and which
-// flag gave each (flair#3232). Only these count as operator-supplied for the
-// credential guard's intent rule; see adminCredentialSource.
+// flag gave each (flair#3232). adminPassSource names a password after its flag,
+// or after Fabric provisioning when recordProvisionedAdminPass recorded it; the
+// credential guard's intent rule counts both as operator-supplied.
 const operatorAdminPasses = new Map<string, "--admin-pass" | "--admin-pass-file">();
 
 /** Test hook: forget the admin passwords this process's flags and Fabric provisioning gave. */
@@ -2213,7 +2214,10 @@ export function explicitRemoteSendNotice(
   }
   if (url.username !== "" || url.password !== "") return null;
   if (url.origin !== decision.httpOrigin && url.origin !== decision.opsOrigin) return null;
-  return `Notice: this command sends the admin credential given with ${source} to ${url.origin}, which is not a loopback address.`;
+  const credential = source === PROVISIONED_ADMIN_SOURCE
+    ? "the admin credential Fabric provisioning selected for this run"
+    : `the admin credential given with ${source}`;
+  return `Notice: this command sends ${credential} to ${url.origin}, which is not a loopback address.`;
 }
 
 /** How many `.key` files in `keysDir` load as an Ed25519 signing key (none when the directory cannot be read). */

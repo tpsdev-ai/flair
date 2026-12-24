@@ -710,7 +710,7 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
     return { ...shell, ops: opsOf(log) };
   }
 
-  const NOTICE = "Notice: this command sends the admin credential given with Fabric provisioning to https://hub.invalid:9926, which is not a loopback address.";
+  const NOTICE = "Notice: this command sends the admin credential Fabric provisioning selected for this run to https://hub.invalid:9926, which is not a loopback address.";
   const registered = `Agent '${agentId}' registered on remote instance`;
   const recoveryPrefix = "    FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init ";
 
