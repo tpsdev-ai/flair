@@ -817,6 +817,13 @@ bytes). With `FLAIR_MCP_ISSUER=https://flair.example.com`, the document for
 }
 ```
 
+`flair mcp grant <name>` creates such an agent record, with a new key pair,
+through the server's administrator command. On a server that does not have that
+command the grant refuses with the upgrade sentence and writes no key file.
+Create the first agent before the first grant: a machine client counts as an
+agent record, and once one exists the server refuses the first-agent setup of
+`flair init --agent-id <id>` (`flair agent add` still works).
+
 With neither variable set, the path answers HTTP 501 (`mcp_issuer_not_configured`).
 For an unknown agent, or one with no public key, it answers HTTP 404
 (`agent_not_found_or_no_key`). For a record whose public key does not decode to
