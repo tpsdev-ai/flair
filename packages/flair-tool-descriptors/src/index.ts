@@ -632,7 +632,7 @@ export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
   {
     "name": "flair_workspace_set",
     "description": "Set your agent's current workspace state in the Office Space coordination layer. Each call replaces the whole state stored for that ref: a field you leave out is cleared. Attributed to you — you can only write your own state.",
-    "stdioDescription": "Set your agent's current workspace state in the Office Space coordination layer. Each call replaces the whole state stored for that ref: a field you leave out is cleared. Exception: a ref with one dot followed by json, csv, cbor, msgpack or a column name of the table (config.json, x.summary) can be set only once; a second call is refused with 409. Attributed to you — you can only write your own state.",
+    "stdioDescription": "Set your agent's current workspace state in the Office Space coordination layer. Each call replaces the whole state stored for that ref: a field you leave out is cleared. Exception: a few refs with one dot, such as config.json or x.summary, can be set only once; a second call is refused with 409. Attributed to you — you can only write your own state.",
     "inputSchema": {
       "type": "object",
       "properties": {

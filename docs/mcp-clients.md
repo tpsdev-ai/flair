@@ -307,7 +307,7 @@ Clients on this page talk to the stdio server `@tpsdev-ai/flair-mcp`. Its `tools
 | `bootstrap` | Session-start context: soul, memories, and predicted context. Pass `subjects` for predictive loading |
 | `soul_set` | Advertised as setting a soul entry. Verified administrator Basic credentials are accepted; Ed25519 agent calls, including this tool's, are refused. Operators use `flair soul set` |
 | `soul_get` | Get a soul entry. `key` is 1 to 256 Unicode code points; an empty, longer or non-string key gets an argument error (-32602) |
-| `flair_workspace_set` | Set this agent's workspace state (ref, label, provider, task, phase, summary) in the Office Space. A later call for the same ref replaces the whole state, so a field it leaves out is cleared. A ref such as `config.json` or `x.summary` (one dot, then `json`, `csv`, `cbor`, `msgpack` or a column name) can be set only once |
+| `flair_workspace_set` | Set this agent's workspace state (ref, label, provider, task, phase, summary) in the Office Space. A later call for the same ref replaces the whole state, so a field it leaves out is cleared. A ref such as `config.json` or `x.summary` (one dot, then `json`, `csv`, `cbor`, `msgpack`, a column name or an `Object.prototype` property name) can be set only once |
 | `flair_orgevent` | Publish an org-wide coordination event (claim, release, or status), attributed to the caller |
 | `flair_catchup` | Drain this agent's own org-event catch-up feed. Page with `after`; advance the watermark with `ack` |
 | `team_directory` | List active agents with published tps-mail contacts. Filter by `id` or `name`; page with `cursor`/`limit` |

@@ -345,8 +345,8 @@ const soul_get: StdioHandler = async ({ key }, { flair, heartbeat }) => {
 export const WORKSPACE_ID_CUT_IN_PATH =
   /^[^.]*\.(?:json|csv|cbor|msgpack|id|agentId|ref|label|provider|timestamp|metadata|taskId|phase|summary|filesChanged|createdAt|entities)$/;
 
-/** Harper looks the rest up in a plain object, so it also cuts at a name every
- *  JavaScript object has (`config.toString`). */
+/** Harper looks the rest up in a plain object, so it also cuts at an
+ *  `Object.prototype` property name (`config.toString`). */
 function pathCutsWorkspaceId(id: string): boolean {
   const dot = id.indexOf(".");
   return WORKSPACE_ID_CUT_IN_PATH.test(id) || (dot >= 0 && id.slice(dot + 1) in {});
