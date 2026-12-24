@@ -461,15 +461,23 @@ fallback is described under the outcomes below.
     the CLI. Failing to confirm an answer does not by itself create one.
 - An ordinary `PATCH /Agent/<id>` decides under the same per-id lock the
   administrator commands take: the caller's verdict is resolved once before
-  the lock, the row and its version are read again inside a transaction the
-  handler owns, and the staged write applies only to that version. A caller
-  admitted as an administrator from its own stored row must still be one on
-  that fresh row, so a role removed while its own PATCH waited is not restored,
-  and a grant that commits while a non-administrator waits adds no rights.
-  `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`
-  and `409 stored_row_changed` are the answers these checks add; the key is
-  held until the write has settled. PUT, the home stamp, the write-back,
-  DELETE, POST and key registration still write outside the lock.
+  the lock, the row is read again inside a transaction the handler owns, and
+  the staged write applies only to that row, and only when it is newer than
+  what is stored. A caller admitted as an administrator from its own stored row
+  must still be an active administrator on that fresh row to change its own
+  admin status or write its own `status`, so its PATCH neither restores an
+  admin role that was removed nor undoes a deactivation that committed while it
+  waited. A grant that commits while a non-administrator waits adds no rights.
+  The authority over another principal's row is not decided again. Of two
+  changes of the same field made under this lock, the one that takes the lock
+  last stands, whichever request arrived first.
+  `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`,
+  `409 stored_row_changed` and `500 agent_write_not_applied` are the answers
+  these checks add; the lock is held until the write has settled. PUT, the home
+  stamp, the write-back, DELETE, POST and the operations API write without this
+  lock; key registration takes it, but not the fence or the administrator
+  priority. A change made without the lock can still be lost under a PATCH that
+  writes the same field, if it started before that PATCH and commits after it.
 - In the `AgentAdminMutation` handler, a request needs credential evidence in
   `Authorization`: a `Basic` value or a `TPS-Ed25519` signed request. A request
   carrying neither answers `401 authentication required` before any row is

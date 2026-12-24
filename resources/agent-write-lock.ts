@@ -4,9 +4,9 @@
  * `Agent.primaryStore`'s lock, `["flair-agent-key-register", id]` — the key
  * registration already uses (resources/AgentKeyRegister.ts), so a converted
  * writer interlocks with registration from its first deploy. This slice adds
- * the helper, its admission markers and the writer census;
- * `AgentAdminMutation.post` uses it for status and promotion writes, and only
- * the remaining writers are deferred.
+ * the helper, its admission markers and the writer census. Its callers are
+ * `AgentAdminMutation.post` and the ordinary `PATCH /Agent/<id>`
+ * (resources/agent-verb-write.ts); the remaining writers are deferred.
  *
  * Evaluation order: a call on an id its own async call chain already holds
  * throws first (re-entrancy, below). Otherwise each attempt checks the outcome
@@ -23,9 +23,11 @@
  * — including attempts already in their retry loop — answers `busy` at its
  * next attempt instead of trying the lock. In the order above the fence comes
  * first: on a fenced id a non-admin attempt answers `outcome_unknown`, even
- * while an administrator waits. The mark clears when the administrator
- * acquires the key or gives up. `admin` must come from the request's
- * authenticated admission, never from the body or the stored row.
+ * while an administrator waits. So an immediate `agent_busy` shows a
+ * non-administrator that an administrator waits on its own id; accepted. The
+ * mark clears when the administrator acquires the key or gives up. `admin` must
+ * come from the request's authenticated admission or a trusted internal call,
+ * never from the body or the stored row.
  *
  * Hold limit: the callback receives an `AbortSignal` whose timer is set for
  * {@link AGENT_LOCK_HOLD_LIMIT_MS} after admission, strictly under the waiters'

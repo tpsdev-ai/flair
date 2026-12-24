@@ -9,6 +9,7 @@ import { AGENT_HOME_STAMP_FIELD, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIP
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnFault, txnPausePoint } from "./txn-pause-point.js";
 import { INVALID_AGENT_KIND, invalidAgentKindMessage, isAgentKindInput } from "../src/lib/principal-kind.js";
+import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 import { classifyPrincipalRecord, refusePrincipal } from "./principal-policy.js";
 import { patchCreateRefusal } from "./table-patch-policy.js";
 import { writeAgentVerb } from "./agent-verb-write.js";
@@ -260,9 +261,9 @@ export class Agent extends (databases as any).flair.Agent {
   /**
    * The same three rules, decided on a verdict resolved ONCE by the caller and
    * on a row that caller already holds: `fresh` is the row the ordinary PATCH
-   * read under the key (flair#3489 slice 3), so no rule runs on the record
-   * loaded before the handler did. `null` means the caller has no such read
-   * and the rules take `super.get()` as before (put()).
+   * read under the key (flair#3489 slice 3). `null` means the caller has no
+   * such read, and the rules take `super.get()`: put(), and patch()'s first
+   * check before the key, which its check under the key repeats.
    */
   private async authorizePrincipalWriteOn(
     content: any,
@@ -484,10 +485,11 @@ export class Agent extends (databases as any).flair.Agent {
     const idDenial = agentIdDenial(writeTargetId(this, content));
     if (idDenial) return idDenial;
 
-    // flair#3489 slice 3 — the caller's verdict is resolved ONCE, here, before
-    // the key, and every decision below takes its authority from this verdict.
-    // Resolving it again under the key would also re-decide deactivation, which
-    // flair#2696 case (b) pins: a PATCH admitted while active is stored.
+    // flair#3489 slice 3 — for the ordinary PATCH the caller's verdict is
+    // resolved ONCE, here, before the key, and the decisions under the key take
+    // their authority from it. Resolving it again there would refuse a PATCH
+    // that was admitted while its caller was active, which flair#2696 case (b)
+    // pins as stored.
     const auth = await resolveAgentAuth((this as any).getContext?.());
     const denial = await this.authorizePrincipalWriteOn(content, auth, null);
     if (denial) return denial;
@@ -522,9 +524,9 @@ export class Agent extends (databases as any).flair.Agent {
       }
     }
 
-    // flair#3489 slice 3 — the id to lock is the URL-bound id (P10). Without
-    // one there is no row for the lock to serialize; main answers 400 for this
-    // request as well, and the helper never locks a body id.
+    // flair#3489 slice 3 — the id to lock is the URL-bound id. Without one
+    // there is no row to serialize and nothing Harper would write (it refuses a
+    // PATCH without a primary key, 400); a body id is never locked.
     const target = urlBoundId(this);
     if (target === null) {
       return new Response(JSON.stringify({
@@ -541,15 +543,17 @@ export class Agent extends (databases as any).flair.Agent {
     const prePause = txnPausePoint("agent-patch-pre");
     if (prePause) await prePause;
 
-    // A body that is not an object carries no field to merge and keeps main's
-    // answer; the helper below requires exactly one staged Agent operation.
+    // A body that is not an object carries no field to merge: Harper refuses it
+    // (400) and nothing is written, so it needs no key.
     if (content == null || typeof content !== "object") return super.patch(content, query);
 
     // The ordinary PATCH now decides and writes inside an owned transaction
-    // under this id's key (resources/agent-verb-write.ts): the row, its version
-    // and every decision input are read again there, and the staged write
-    // applies only to that version, so an older-started competing write is
-    // refused with 409 instead of being overwritten.
+    // under this id's key (resources/agent-verb-write.ts): the row and every
+    // decision input taken from it are read again there, and the staged write
+    // applies only to that row. When another write changes the row before this
+    // one commits, this PATCH answers 409 and the other write stands. What that
+    // does not cover is in the helper's header. A trusted internal call gets an
+    // administrator's priority for the key, but not the fence exemption.
     const admin = auth.kind === "agent" && auth.isAdmin === true;
     const result = await writeAgentVerb<unknown>(
       {
@@ -557,22 +561,24 @@ export class Agent extends (databases as any).flair.Agent {
         store: (databases as any).flair.Agent.primaryStore,
         table: (databases as any).flair.Agent,
         id: target,
-        admin,
+        admin: admin || auth.kind === "internal",
         establishes: admin && "status" in content,
       },
       async (fresh) => {
-        // A body id that disagrees with the address the PATCH was sent to names
-        // no row this write lands on: refused 400 before any decision, as
-        // resolveStoredRow refuses it on PUT.
-        if (content.id != null && String(content.id) !== String(target)) {
+        // A body id that is not a string or number, or that disagrees with the
+        // address the PATCH was sent to, names no row this write lands on:
+        // refused 400 as resolveStoredRow refuses it on PUT.
+        if (content.id != null && ((typeof content.id !== "string" && typeof content.id !== "number") || String(content.id) !== String(target))) {
           return { kind: "refused" as const, response: idTargetMismatchDenial(content.id, target) };
         }
-        // P5 to P9: decide again ONLY the caller's own administrator status, and
-        // only narrow. A caller admitted as an administrator from its own stored
-        // row, writing its own row, must still be one on the fresh row; a grant
-        // that commits while it waits adds no rights.
+        // Decide again ONLY the caller's own administrator status, and only
+        // narrow: a caller admitted as an administrator from its own stored row,
+        // writing its own row, must still be an active administrator on the
+        // fresh row. Otherwise it goes on as a non-administrator, so it can
+        // neither take back a removed role nor write `status` over its own
+        // deactivation. A grant that commits while it waits adds no rights.
         const effective = auth.kind === "agent" && admin && auth.adminFromRow === true && String(auth.agentId) === String(target)
-          ? { ...auth, isAdmin: agentIsAdmin(auth.agentId, fresh.present ? fresh.row : null) }
+          ? { ...auth, isAdmin: agentIsAdmin(auth.agentId, fresh.row) && !isPrincipalDeactivated(fresh.row) }
           : auth;
         const freshDenial = await this.authorizePrincipalWriteOn(content, effective, fresh);
         if (freshDenial) return { kind: "refused" as const, response: freshDenial };
@@ -583,9 +589,9 @@ export class Agent extends (databases as any).flair.Agent {
         if (targetDenial) return { kind: "refused" as const, response: targetDenial };
         const kindDenial = guardDenial(() => requireAgentKindInput(content));
         if (kindDenial) return { kind: "refused" as const, response: kindDenial };
-        // A PATCH never creates a non-administrator's row. Harper's table guard
-        // asks this of the row loaded before the handler ran, so it is asked
-        // again here, on the fresh row: absent at the read is what decides.
+        // A non-administrator's PATCH never creates a row. The table guard
+        // (resources/table-patch-policy.ts) asks this of the row loaded before
+        // the handler ran, so it is asked again here, on the fresh row.
         if (!fresh.present) {
           const createRefusal = patchCreateRefusal("Agent", effective);
           if (createRefusal) throw createRefusal;

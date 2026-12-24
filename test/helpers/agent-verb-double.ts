@@ -22,8 +22,6 @@ export interface AgentVerbDouble {
   stage(id: string, record: Record<string, any>): Record<string, any>;
   /** `globalThis.transaction` for the suite: joins an open transaction, else owns one. */
   transaction(ctx: any, cb: (txn: any) => any): any;
-  /** The stored version of `id`, as the helper compares it (as a string). */
-  versionIn(id: string): string;
 }
 
 export function agentVerbDouble(rows: Map<string, any>): AgentVerbDouble {
@@ -53,9 +51,8 @@ export function agentVerbDouble(rows: Map<string, any>): AgentVerbDouble {
       key: id,
       store,
       entry: store.getEntry(id),
-      // Harper sets `stagedEntry` when it stages a write; the journal records
-      // the operation as APPLIED from it, and the helper's sole-entry check
-      // requires an applied entry.
+      // Harper sets `stagedEntry` when the operation's commit stages a write;
+      // the journal records the operation as applied from it.
       stagedEntry: { value: record },
       commit(_version: unknown, _entry: unknown) {
         rows.set(id, record);
@@ -88,7 +85,8 @@ export function agentVerbDouble(rows: Map<string, any>): AgentVerbDouble {
     activeTxn = txn;
     const settle = (value: any) => {
       activeTxn = prior;
-      for (const operation of txn.writes) operation.commit(2, operation.entry);
+      // Each write is newer than the entry it lands on, as the helper requires.
+      for (const operation of txn.writes) operation.commit((operation.entry?.version ?? 0) + 1, operation.entry);
       txn.open = 0;
       return value;
     };
@@ -105,5 +103,5 @@ export function agentVerbDouble(rows: Map<string, any>): AgentVerbDouble {
     }
   }
 
-  return { store, stage, transaction, versionIn: (id: string) => String(versions.get(id) ?? 1) };
+  return { store, stage, transaction };
 }

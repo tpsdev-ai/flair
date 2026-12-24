@@ -227,7 +227,7 @@ export function idTargetMismatchDenial(bodyId: unknown, targetId: unknown): Resp
 /** A 500 for a stored-row lookup that FAILED. A lookup failure is never read as
  *  "no stored row": treating it as a create would let an existing row be
  *  re-stamped when the read fails but the write succeeds. */
-function storedRowLookupFailure(tableName: string, err: unknown): Response {
+export function storedRowLookupFailure(tableName: string, err: unknown): Response {
   // Constant format string + a structured data object: a template literal here
   // would let anything interpolated into the format position forge the log
   // (semgrep javascript.lang.security.audit.unsafe-formatstring).

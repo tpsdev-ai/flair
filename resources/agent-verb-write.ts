@@ -14,24 +14,38 @@
  *   3. `withOwnedTransaction`, journalled. The row and its VERSION are read in
  *      that transaction, uncached: `super.get()` returns the record loaded
  *      before the handler ran, so every decision would be taken on a stale row.
+ *      A read that fails refuses the write, 500 `stored_row_lookup_failed`.
  *   4. The verb's decision on that row, then its own `super.<verb>` write.
  *   5. Exactly one staged Agent operation for the id, its `commit` guarded: the
- *      staged write applies only to the presence and version read in step 3.
- *      The guard is checked on every call of the wrapper, because Harper runs a
- *      staged operation again on the row it finds after a conflict.
+ *      staged write applies only to the row read in step 3 (presence, version
+ *      and value), and only when it is newer than the entry stored there.
+ *      Harper runs the operation once inside `super.<verb>` and again after a
+ *      conflict, each time on the row it finds then; the guard checks every run.
  *   6. `commitMayHaveBegun` last: before it, a failure wrote nothing; after it,
  *      the outcome may be unknown, so the id is fenced.
- *   7. After settlement the stored version is read again, outside both
- *      transactions: still the version read in step 3 means the write was not
+ *   7. After settlement the stored row is read again, outside both
+ *      transactions: still the row read in step 3 means the write was not
  *      applied (a known outcome, no fence).
  *   8. The key is held until the transaction has settled, on every path.
+ *
+ * What is decided again under the key: the caller's own administrator status,
+ * and whether the caller may still write its own `status`, because the lock
+ * would otherwise change those outcomes. Not decided again: whether a
+ * deactivated caller may store its other fields, and the authority over another
+ * agent's row, which is fixed at admission. Of two changes of the same field
+ * under the key, the one that takes the key last stands, whichever request
+ * arrived first.
+ *
+ * Not covered: a writer that does not take the key (the operations API, and the
+ * verbs still to be converted), started before this write and committed after
+ * it. Harper can then apply that write below this one, field by field.
  *
  * The guard's own error is tested BEFORE the unknown-outcome branch. The lanes
  * in AgentAdminMutation.ts test it the other way round on purpose; copying
  * their block would turn this guard's 409 into a fence. The two may be merged
  * only after 2c-iii, and that difference must be decided then.
  *
- * Census rule (P22): a file that calls `withAgentWriteLock` calls no Agent verb,
+ * Census rule: a file that calls `withAgentWriteLock` calls no Agent verb,
  * except Agent.ts through this helper. No MQTT route resolves to Agent.patch
  * today; PATCH returns its refusals, so such a route would confirm a refused
  * message.
@@ -40,6 +54,8 @@ import { WriteJournal } from "./write-journal.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { agentLockRefusal, markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
 import { txnPausePoint } from "./txn-pause-point.js";
+import { storedRowLookupFailure } from "./originator-instance.js";
+import { sameFullStoredRow } from "./write-back.js";
 
 export interface AgentVerbWriteOptions {
   /** The resource's request context; an owned transaction hangs off it. */
@@ -50,9 +66,9 @@ export interface AgentVerbWriteOptions {
   readonly table: any;
   /** The URL-bound id of the resource; the caller refuses a write without one. */
   readonly id: string | number;
-  /** The admission's `admin` — from the request's authenticated admission only. */
+  /** Priority for the key: an admitted administrator or a trusted internal call. */
   readonly admin: boolean;
-  /** True only for a write that sets a known state (the fence exemption). */
+  /** The fence exemption: true only for an administrator's write that sets a known state. */
   readonly establishes: boolean;
 }
 
@@ -72,10 +88,10 @@ export type AgentVerbResult<T> =
   | { kind: "done"; value: T }
   | { kind: "refusal"; response: Response };
 
-/** Marks a context with an open helper section (P11); a Symbol, so no body can set it. */
+/** Marks a context with an open helper section; a Symbol, so no body can set it. */
 const SECTION = Symbol("flair.agentVerbSection");
 
-/** The row changed under the guard: 409, the other write stands. */
+/** The guard refused the write: 409, what is stored stands. */
 class StoredRowChanged extends Error {
   constructor() {
     super("the stored row changed under the guard");
@@ -105,19 +121,41 @@ function readOf(entry: any): AgentVerbRead {
   };
 }
 
-/** Does the base entry Harper is committing onto still match the one read under the key? */
-function sameStoredRow(basis: AgentVerbRead, entry: any): boolean {
-  const present = entry != null && entry.value != null;
-  if (present !== basis.present) return false;
-  return !present || String(entry.version) === basis.version;
+/**
+ * Is this entry still the one read under the key: the same version and the
+ * same value, or absent both times? The value counts too: Harper merges a write
+ * that started earlier into a newer row without changing the row's version.
+ */
+function sameEntry(basis: AgentVerbRead, entry: any): boolean {
+  const now = readOf(entry);
+  return now.version === basis.version && sameFullStoredRow(now.row, basis.row);
 }
 
-/** Refuse the staged write unless it applies to the presence and version read under the key. */
-function guardCommit(operation: any, basis: AgentVerbRead): void {
+/**
+ * May a write of this version apply to this stored entry? Only when the entry is
+ * still the one read under the key and is older than the write. Harper merges a
+ * write below a newer row, and drops one below a newer deletion (an entry
+ * without a value), both without an error.
+ */
+function applies(basis: AgentVerbRead, version: any, entry: any): boolean {
+  return sameEntry(basis, entry) && !(entry?.version >= version);
+}
+
+/**
+ * Refuse the staged write unless it applies to the row read under the key.
+ * Harper's `patch()` has already run the operation once when it returns, so that
+ * run is checked here, with the version the journal recorded, and every later
+ * run in the wrapper. The first run can be on a newer row: on Harper 5.4.6 a
+ * request with `If-Match` gives up the transaction's read handle before it
+ * writes.
+ */
+function guardCommit(staged: { operation: any; version?: number }, basis: AgentVerbRead): void {
+  const { operation, version: firstVersion } = staged;
   const commit = operation.commit;
   if (typeof commit !== "function") throw new Error("agent verb write: the staged Agent operation has no commit");
+  if (operation.saved === true && !applies(basis, firstVersion, operation.entry)) throw new StoredRowChanged();
   operation.commit = function guarded(this: any, version: unknown, entry: any, ...rest: any[]) {
-    if (!sameStoredRow(basis, entry)) throw new StoredRowChanged();
+    if (!applies(basis, version, entry)) throw new StoredRowChanged();
     return commit.apply(this, [version, entry, ...rest]);
   };
 }
@@ -172,9 +210,12 @@ async function runVerb<T>(
       // The transactional read of the row, uncached. The table read first only
       // gives the owned transaction its read handle (`txnForContext`); the
       // entry below is the authoritative read, with its version.
-      await table.get(id, c);
-      const entry = await store.getEntry(id, { transaction: c.transaction.getReadTxn(), uncachedRead: true });
-      basis = readOf(entry);
+      try {
+        await table.get(id, c);
+        basis = readOf(await store.getEntry(id, { transaction: c.transaction.getReadTxn(), uncachedRead: true }));
+      } catch (error) {
+        return { kind: "refused" as const, response: storedRowLookupFailure("Agent", error) };
+      }
       // Test-only: under the key, after the read, before the decision.
       const readPause = txnPausePoint("agent-verb-after-read");
       if (readPause) await readPause;
@@ -182,14 +223,13 @@ async function runVerb<T>(
       const decision = await decide(basis);
       if (decision.kind === "refused") return decision;
       if (signal.aborted) throw new ExpiredHold();
-      // Exactly one staged Agent operation for this id, before the commit the
-      // journal has not applied yet: a verb that staged nothing, or something
-      // else, must not answer success.
+      // Exactly one staged Agent operation for this id: a verb that staged
+      // none, or two, must not answer success.
       const staged = journal.entries.filter((entry) => entry?.operation?.store === store && entry.operation.key === String(id));
       if (staged.length !== 1) {
         throw new Error(`agent verb write: expected one staged Agent operation for id ${String(id)}, found ${staged.length}`);
       }
-      guardCommit(staged[0].operation, basis);
+      guardCommit(staged[0], basis);
       // Test-only: the staged write is guarded; a competing write commits now.
       const guardPause = txnPausePoint("agent-verb-before-commit");
       if (guardPause) await guardPause;
@@ -199,12 +239,12 @@ async function runVerb<T>(
     }));
     if (staged.kind === "expired") return refusalOf<T>("agent_busy");
     if (staged.kind === "refused") return refusalOf<T>(staged.response);
-    // P15: the confirmation read is uncached and outside both transactions.
-    const settled = readOf(await store.getEntry(id, { uncachedRead: true }));
-    if (settled.present === basis.present && settled.version === basis.version) return refusalOf<T>("agent_write_not_applied");
+    // The confirmation read is uncached and outside both transactions.
+    const settled = await store.getEntry(id, { uncachedRead: true });
+    if (sameEntry(basis, settled)) return refusalOf<T>("agent_write_not_applied");
     return { kind: "done", value: staged.value };
   } catch (error) {
-    // P14: the guard's 409 first — before it would be mistaken for a fence.
+    // The guard's 409 first — before it would be mistaken for a fence.
     if (error instanceof StoredRowChanged) return refusalOf<T>("stored_row_changed");
     if (error instanceof ExpiredHold) return refusalOf<T>("agent_busy");
     if (commitMayHaveBegun) {

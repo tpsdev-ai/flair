@@ -278,13 +278,14 @@ export type AgentAuthVerdict =
  *   - **internal**: no HTTP request at all → a programmatic/in-process call
  *     (maintenance, consolidation). Trusted; callers may run unfiltered.
  *   - **agent**: a verified agent (Ed25519). Carries agentId + isAdmin.
- *     `adminFromRow` says the `isAdmin` value was decided from an Agent ROW:
- *     set on an annotated request the gate verified the signature for
+ *     `adminFromRow` says `isAdmin` is agentIsAdmin() of the Agent row the
+ *     signature was verified against (its role, or a configured id): set on an
+ *     annotated request the gate verified the signature for
  *     (`tpsAgentAdminFromVerifiedRow`) and on the signed-request fallback. It is
  *     absent for a Basic credential, an in-process `adminContext()` and any
- *     other caller whose authority is not stored in the row. A handler that
- *     re-decides the caller's own administrator status under a write lock
- *     (flair#3489 slice 3) must ask only when it is set.
+ *     other caller. A handler that re-decides the caller's own administrator
+ *     status under a write lock (flair#3489 slice 3) must ask only when it is
+ *     set.
  *   - **anonymous**: an HTTP request with NO valid agent → MUST be denied.
  *
  * Pass the RESOURCE CONTEXT (`getContext()`), not `getContext().request`:
