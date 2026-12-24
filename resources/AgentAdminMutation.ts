@@ -351,7 +351,7 @@ type HeldOutcome =
       readonly ack: "inserted_hashes" | "update_hashes" | "deleted_hashes";
       readonly stored: Record<string, unknown> | null;
       /** A create's stored-row version, or null when the entry read under the
-       *  lock is not the committed row (2c-i section 2). */
+       *  lock is not the committed row or cannot be read (2c-i section 2). */
       readonly version?: string | null;
     };
 
@@ -1339,7 +1339,7 @@ export class AgentAdminMutation extends Resource {
       skipped_hashes: [],
       stored: mutated.stored,
     };
-    // A create carries the stored-row version the rollback binds to (2c-i).
+    // insertAgent alone answers the stored-row version a grant's rollback binds to (2c-i).
     if (command.op === "insertAgent") body.version = mutated.version ?? null;
     return jsonResponse(200, body);
   }

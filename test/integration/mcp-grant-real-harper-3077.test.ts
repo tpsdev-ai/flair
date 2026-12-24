@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { startHarper, stopHarper, HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { nodeBin } from "../helpers/node-runtime";
 import { grantMcpClient } from "../../src/cli.ts";
+import { prepareAgentRemoval, removeAgentViaAdminMutation } from "../../src/lib/agent-creation.ts";
 import { isDeleteCall } from "../helpers/mcp-rollback-deletes.ts";
 
 const ISSUER = "https://agent-a.example.test";
@@ -195,6 +196,19 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(doc.client_name).toBe(CLIENT);
     expect(doc.jwks.keys).toHaveLength(1);
     expect(doc.jwks.keys[0]).toMatchObject({ kty: "OKP", crv: "Ed25519", x: publicKey });
+  }, 60_000);
+
+  test("(t) a removal that names a public key deletes only a row with that key", async () => {
+    const id = "client-key-bound";
+    await seedAgent(id);
+    const target = { httpUrl: harper.httpURL, opsUrl: harper.opsURL, adminUser: harper.admin.username, adminPass: harper.admin.password };
+    const prepared = await prepareAgentRemoval(target, id);
+    if (prepared.kind !== "prepared") throw new Error(`prepare answered ${JSON.stringify(prepared)}`);
+    // The version is right both times, so only the key decides.
+    expect(await removeAgentViaAdminMutation(target, id, prepared.version, "another-public-key")).toMatchObject({ kind: "refused", status: 409, code: "stored_row_changed" });
+    expect((await readAgent(id)).map((row) => row.publicKey)).toEqual(["existing-public-key"]);
+    expect(await removeAgentViaAdminMutation(target, id, prepared.version, "existing-public-key")).toEqual({ kind: "deleted" });
+    expect(await readAgent(id)).toHaveLength(0);
   }, 60_000);
 
   test("(i) a manifest write failure after the create rolls the row back through the command", async () => {
