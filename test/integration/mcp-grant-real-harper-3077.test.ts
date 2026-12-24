@@ -483,7 +483,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
     expect(run.stdout).toContain("Memory and Soul rows stored under 'client-revoke' were not removed.");
     expect(run.stdout).not.toContain("could not be compared");
     expect(await readAgent("client-revoke")).toHaveLength(0);
-    expect((await fetch(`${harper.httpURL}/MCPClientMetadata/client-revoke`)).status).toBe(404);
+    expect((await fetch(`${harper.httpURL}/MCPClientMetadata/client-revoke`, { signal: AbortSignal.timeout(15_000) })).status).toBe(404);
     expect(localState(entry)).toEqual(GONE);
   }, 60_000);
 
@@ -529,7 +529,7 @@ describe("flair#3077 slice C — mcp grant against a real Harper", () => {
   }, 60_000);
 
   test("(s) an absent row finishes the local cleanup only where the instance publishes the entry's issuer", async () => {
-    const served = (await (await fetch(`${harper.httpURL}/.well-known/oauth-authorization-server`)).json() as { issuer: string }).issuer;
+    const served = (await (await fetch(`${harper.httpURL}/.well-known/oauth-authorization-server`, { signal: AbortSignal.timeout(15_000) })).json() as { issuer: string }).issuer;
     const own = await grantFor("client-own-issuer", served);
     const other = await grantFor("client-other-issuer", ISSUER);
     await ops({ operation: "delete", table: "Agent", ids: [own.agentId, other.agentId] });
