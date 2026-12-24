@@ -27,9 +27,9 @@
  *     signer the caller names (`signer`, else the pinned `agentId`), sent only
  *     when that agent owns the record and its key loads; otherwise nothing is
  *     sent, and `SignedFallbackOtherAgent` (another agent's record) or the
- *     refusal is thrown. A refused credential this command's --admin-pass or
- *     --admin-pass-file gave, or a refusal for an HTTP port no visible process
- *     serves, is thrown.
+ *     refusal is thrown. The refusal of an operator-supplied credential
+ *     (isOperatorSupplied), or for an HTTP port no visible process serves, is
+ *     thrown.
  *
  * Either way a refused admin credential is not sent again: the helper does
  * not check the instance again and does not try another endpoint. A signed
@@ -207,8 +207,9 @@ async function signOwnRecord(
  * agent signature instead (`signInsteadOfAmbient`, or the `ownRecordsOf`
  * rule), or the refusal is thrown when no key can sign it or the instance
  * rejects the signature. When every signed request sent fails to connect,
- * the connect failure is thrown instead. A refusal of a credential given on this command, or one for
- * an HTTP port no visible process serves, is thrown.
+ * the connect failure is thrown instead. The refusal of an operator-supplied
+ * credential (isOperatorSupplied), or for an HTTP port no visible process
+ * serves, is thrown.
  */
 export async function instanceRestRequest(
   endpoints: InstanceEndpoints,

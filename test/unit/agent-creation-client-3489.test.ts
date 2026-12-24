@@ -5,7 +5,7 @@
  */
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { provableLoopbackIo } from "../helpers/simulated-instance-guard.ts";
-import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.js";
+import { PROVISIONED_ADMIN_SOURCE, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.js";
 import { LSOF_PATH, PS_PATH } from "../../src/lib/listener-table.js";
 import { spawn } from "node:child_process";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
@@ -35,6 +35,7 @@ import {
 } from "../../src/lib/agent-admin-mutation.js";
 import { soleAgentEntryForBasis } from "../../resources/write-journal-confirmation.js";
 import nacl from "tweetnacl";
+import { creationDestinationProblem, prepareAgentCreationAfterDeployment } from "../../src/lib/agent-creation.js";
 
 const KEY = "A".repeat(43);
 
@@ -1002,6 +1003,171 @@ describe("flair agent rotate-key over the administrator command", () => {
       }
     });
   }
+});
+
+// ─── flair#3489 slice 2d: the repeated prepare, the destination check, not sent ──
+
+const LOOPBACK_TARGET = { httpUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925", adminUser: "admin", adminPass: "test" };
+const REMOTE_TARGET = { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925", adminUser: "admin", adminPass: "test" };
+
+/** A prepare answer the fixture script can hand back, and the requests it captured. */
+function prepareServer(script: Array<() => Response>): { bodies: Array<Record<string, unknown>>; send: ReturnType<typeof spyOn> } {
+  const bodies: Array<Record<string, unknown>> = [];
+  const send = spyOn(globalThis, "fetch").mockImplementation((async (_input: string | URL, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    const answer = script.shift();
+    if (answer === undefined) throw new Error("the fixture ran out of answers");
+    return answer();
+  }) as typeof fetch);
+  return { bodies, send };
+}
+
+const prepared = (mode: "bootstrap" | "ordinary" = "ordinary") =>
+  () => new Response(JSON.stringify({ op: "prepare", for: "agentAdd", id: "agent-a", protocol: 1, mode, version: null }),
+    { status: 200, headers: { "content-type": "application/json" } });
+const upgrade = () => new Response("", { status: 404 });
+
+describe("the post-deployment prepare repeats while an old worker may answer", () => {
+  const clock = () => {
+    let t = 1_000;
+    return { now: () => t, sleep: async (ms: number) => { t += ms; } };
+  };
+
+  test("an untyped 404, an untyped 405 and a typed invalid command are each followed by a success", async () => {
+    const restore = simulateProvableInstances();
+    try {
+      for (const first of [
+        () => new Response("", { status: 404 }),
+        () => new Response("", { status: 405 }),
+        () => new Response(JSON.stringify({ error: "invalid_agent_command" }), { status: 400, headers: { "content-type": "application/json" } }),
+      ]) {
+        const { bodies, send } = prepareServer([first, prepared()]);
+        try {
+          expect(await prepareAgentCreationAfterDeployment(LOOPBACK_TARGET, "agent-a", clock())).toEqual({ kind: "prepared", mode: "ordinary", version: null });
+          expect(bodies.map((b) => [b.op, b.for])).toEqual([["prepare", "agentAdd"], ["prepare", "agentAdd"]]);
+        } finally {
+          send.mockRestore();
+        }
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  test("a closed connection, a 503 and a malformed body are each followed by a success", async () => {
+    const restore = simulateProvableInstances();
+    try {
+      for (const first of [
+        () => { throw new TypeError("connection closed"); },
+        () => new Response("", { status: 503 }),
+        () => new Response("not json", { status: 200, headers: { "content-type": "text/plain" } }),
+      ]) {
+        const { bodies, send } = prepareServer([first as () => Response, prepared("bootstrap")]);
+        try {
+          expect(await prepareAgentCreationAfterDeployment(LOOPBACK_TARGET, "agent-a", clock())).toEqual({ kind: "prepared", mode: "bootstrap", version: null });
+          expect(bodies).toHaveLength(2);
+        } finally {
+          send.mockRestore();
+        }
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  test("a server that never has the command is asked 31 times, then reported", async () => {
+    const restore = simulateProvableInstances();
+    try {
+      const { bodies, send } = prepareServer(Array.from({ length: 31 }, () => upgrade));
+      try {
+        expect(await prepareAgentCreationAfterDeployment(LOOPBACK_TARGET, "agent-a", clock())).toEqual({ kind: "upgrade_required" });
+        expect(bodies).toHaveLength(31);
+      } finally {
+        send.mockRestore();
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  test("a 401 and a destination refusal are not repeated", async () => {
+    const restore = simulateProvableInstances();
+    try {
+      for (const [target, first] of [
+        [LOOPBACK_TARGET, () => new Response(JSON.stringify({ error: "authentication required" }), { status: 401, headers: { "content-type": "application/json" } })],
+      ] as const) {
+        const { bodies, send } = prepareServer([first]);
+        const time = clock();
+        try {
+          expect(await prepareAgentCreationAfterDeployment(target, "agent-a", time)).toEqual({ kind: "refused", status: 401, code: "authentication required" });
+          expect(bodies).toHaveLength(1);
+          expect(time.now(), "it returned without a pause").toBe(1_000);
+        } finally {
+          send.mockRestore();
+        }
+      }
+      const refused = prepareServer([prepared()]);
+      const time = clock();
+      try {
+        expect((await prepareAgentCreationAfterDeployment(REMOTE_TARGET, "agent-a", time)).kind).toBe("not_sent");
+        expect(refused.bodies).toEqual([]);
+        // Nothing reaches the server either way: only the clock shows a repeat.
+        expect(time.now(), "it returned without a pause").toBe(1_000);
+      } finally {
+        refused.send.mockRestore();
+      }
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("the destination check says which of its four refusals applies", () => {
+  test("http to a non-loopback host, two hosts, a path prefix and a loopback host that is not 127.0.0.1", () => {
+    const good = { httpUrl: "https://host-a.example", opsUrl: "https://host-a.example:9925", adminUser: "admin", adminPass: "test" };
+    expect(creationDestinationProblem(good, PROVISIONED_ADMIN_SOURCE)).toBeNull();
+
+    const http = creationDestinationProblem({ ...good, httpUrl: "http://host-a.example" }, "--admin-pass");
+    expect(http?.guardRefusal).toBe(true);
+    expect(http?.text).toContain("is not a loopback address and does not use https");
+
+    const twoHosts = creationDestinationProblem({ ...good, opsUrl: "https://host-b.example:9925" }, "--admin-pass");
+    expect(twoHosts?.guardRefusal).toBe(true);
+    expect(twoHosts?.text).toContain("is not on the HTTP endpoint's host");
+
+    const path = creationDestinationProblem({ ...good, httpUrl: "https://host-a.example/flair" }, "--admin-pass");
+    expect(path).toEqual({ text: "agent creation requires a served origin without a path prefix.", guardRefusal: false });
+
+    const loopback = creationDestinationProblem(
+      { httpUrl: "http://127.0.0.2:9926", opsUrl: "http://127.0.0.2:9925", adminUser: "admin", adminPass: "test" }, "--admin-pass");
+    expect(loopback).toEqual({ text: "local recovery requires 127.0.0.1 for both HTTP and operations.", guardRefusal: false });
+  });
+
+  test("127.0.0.1 and localhost count as one host for the two endpoints, whichever names which", () => {
+    for (const [httpHost, opsHost] of [["127.0.0.1", "localhost"], ["localhost", "127.0.0.1"]]) {
+      const mixed = { httpUrl: `http://${httpHost}:9926`, opsUrl: `http://${opsHost}:9925`, adminUser: "admin", adminPass: "test" };
+      expect(creationDestinationProblem(mixed, PROVISIONED_ADMIN_SOURCE)).toBeNull();
+    }
+  });
+});
+
+describe("a request that was not sent names why, apart from what to do", () => {
+  test("the reason is the refusal's actor and state, and not its remedy", async () => {
+    const restore = simulateProvableInstances();
+    const send = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected send"));
+    try {
+      const outcome = await prepareAgentCreation(REMOTE_TARGET, "agent-a", "agentAdd");
+      expect(outcome.kind).toBe("not_sent");
+      if (outcome.kind !== "not_sent") return;
+      expect(outcome.reason).toContain("the admin credential from ~/.flair/admin-pass");
+      expect(outcome.reason).toContain("is not a loopback address");
+      expect(outcome.reason).not.toContain("Give this command");
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+      restore();
+    }
+  });
 });
 
 /**

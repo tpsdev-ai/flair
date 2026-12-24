@@ -10,7 +10,8 @@
  * 1. The intent rule, {@link decideCredentialDestination}: a pure function of
  *    where the credential came from and where it would be sent.
  *    - An operator-supplied credential is one given on this command with
- *      `--admin-pass` or `--admin-pass-file`. No other source counts.
+ *      `--admin-pass` or `--admin-pass-file`, or the administrator password
+ *      Fabric provisioning selected ({@link PROVISIONED_ADMIN_SOURCE}).
  *    - With an operator-supplied credential, a non-loopback destination is
  *      allowed when the HTTP and ops endpoints both use https on the same host.
  *    - With an ambient credential (FLAIR_ADMIN_PASS, HDB_ADMIN_PASSWORD,
@@ -50,30 +51,19 @@ import {
 } from "./instance-listener-proof.js";
 import type { AbsoluteToolIo } from "./listener-table.js";
 
-/** Credential sources given on this command. The intent rule admits only these as operator-supplied. */
-export const OPERATOR_SUPPLIED_SOURCES = ["--admin-pass", "--admin-pass-file"] as const;
+/** Credential sources the intent rule admits as operator-supplied. */
+export const OPERATOR_SUPPLIED_SOURCES = ["--admin-pass", "--admin-pass-file", "Fabric provisioning"] as const;
+/** The label adminPassSource selects for the administrator password `flair init` provisioning selected. */
+export const PROVISIONED_ADMIN_SOURCE = "Fabric provisioning" as const;
 /** Credential sources the command picked up from its environment or the local file. */
 export const AMBIENT_SOURCES = ["FLAIR_ADMIN_PASS", "HDB_ADMIN_PASSWORD", "FLAIR_TOKEN", "~/.flair/admin-pass"] as const;
 
-/**
- * The label adminPassSource selects for the administrator password `flair
- * init` provisioning selected, when neither --admin-pass nor
- * --admin-pass-file gave that password: the created or updated administrator
- * with the saved Flair password file, or a reused cluster administrator with
- * a file holding its own password, as the init recovery selects it.
- * Provisioning records it even when a matching flag takes precedence; a
- * refusal need not name a credential.
- */
-export type ProvisionedAdminSource =
-  | `administrator '${string}' (~/.tps/secrets/flair-fabric-hdb)`
-  | `cluster administrator '${string}' (a file holding its own password)`;
-
 /** Where a request's admin credential came from. */
-export type AdminCredentialSource = (typeof OPERATOR_SUPPLIED_SOURCES)[number] | (typeof AMBIENT_SOURCES)[number] | ProvisionedAdminSource;
+export type AdminCredentialSource = (typeof OPERATOR_SUPPLIED_SOURCES)[number] | (typeof AMBIENT_SOURCES)[number];
 
-/** Whether `source` was given on this command (`--admin-pass` or `--admin-pass-file`). */
+/** Whether `source` is one OPERATOR_SUPPLIED_SOURCES lists. */
 export function isOperatorSupplied(source: AdminCredentialSource): boolean {
-  return source === "--admin-pass" || source === "--admin-pass-file";
+  return (OPERATOR_SUPPLIED_SOURCES as readonly AdminCredentialSource[]).includes(source);
 }
 
 /** The two endpoints of one instance, as this command resolved them. */

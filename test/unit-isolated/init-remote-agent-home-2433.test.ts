@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { ensureCliBuild } from "../helpers/build-cli-once.ts";
 import nacl from "tweetnacl";
+import { creationDestinationProblem } from "../../src/lib/agent-creation.js";
+import { PROVISIONED_ADMIN_SOURCE } from "../../src/lib/guarded-instance-fetch.js";
 
 /** A seed whose public key's standard base64 contains `+` or `/`. */
 function seedWithUrlAlphabet(): Buffer {
@@ -155,11 +157,13 @@ function runRemoteInit(home: string, options: { target?: string; opsTarget?: str
 describe("flair init --remote hub registration (flair#2433)", () => {
   const local = { target: "http://127.0.0.1:29926", opsTarget: "http://127.0.0.1:29925" };
   for (const [target, message, opsTarget] of [
-    ["http://hub.invalid:9926", "is not a loopback address and does not use https"],
-    ["https://hub.invalid:9926/space", "without a path prefix"],
-    ["http://[::1]:29926", "local recovery requires 127.0.0.1", "http://[::1]:29925"],
-    ["http://127.0.0.2:29926", "local recovery requires 127.0.0.1", local.opsTarget],
-    [local.target, "local recovery requires 127.0.0.1", "http://[::1]:29925"],
+    ["http://hub.invalid:9926", "Error: the preparation request was not sent. credential_destination_refused: refusing to send the admin credential to " +
+      "http://hub.invalid:9926 (ops https://hub.invalid:9925): the HTTP endpoint http://hub.invalid:9926 is not a loopback address and does not use https. " +
+      "Use the instance's https URL, or run this command on the instance's host against its loopback endpoints."],
+    ["https://hub.invalid:9926/space", "Error: agent creation requires a served origin without a path prefix."],
+    ["http://[::1]:29926", "Error: local recovery requires 127.0.0.1 for both HTTP and operations.", "http://[::1]:29925"],
+    ["http://127.0.0.2:29926", "Error: local recovery requires 127.0.0.1 for both HTTP and operations.", local.opsTarget],
+    [local.target, "Error: local recovery requires 127.0.0.1 for both HTTP and operations.", "http://[::1]:29925"],
   ]) {
     test(`remote init refuses ${target} before authentication`, () => {
       const home = tempDir("irh-refused-");
@@ -168,7 +172,7 @@ describe("flair init --remote hub registration (flair#2433)", () => {
       expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(false);
       expect(existsSync(join(home, "ops.jsonl"))).toBe(false);
       expect(existsSync(join(home, "keys", "hub-first.key"))).toBe(false);
-      expect(result.stderr).toContain(message);
+      expect(result.stderr.split("\n").filter((line) => line.startsWith("Error: "))).toEqual([message]);
     }, 60_000);
   }
 
@@ -506,29 +510,15 @@ describe("flair init --remote hub registration (flair#2433)", () => {
   }, 60_000);
 });
 
-// flair#2084: on the provisioning leg, an agent registration init could neither
-// confirm nor read back (the insert is skipped or its success body stalls, and
-// the guard refuses the provisioning credential's read of a remote instance),
-// or whose insert outcome is unknown (no answer, or a failed retry after an
-// attempt that may have landed), is refused with a recovery for the
-// administrator provisioning selected. Running the printed recovery through a
-// shell, with the cluster variables still set, resumes against the existing
-// instance without provisioning and resubmits the same public key.
-describe("flair#2084 — remote init refuses an unverified registration with a recovery for the selected administrator", () => {
+// flair#3489 slice 2d: on the provisioning leg, init creates its agent through
+// the server's administrator command. The fixture serves /AgentAdminMutation
+// and refuses an operations insert into Agent, so nothing can fall back to the
+// old path.
+describe("flair#3489 — the provisioning leg creates its agent through the administrator command", () => {
   const INIT = pathToFileURL(join(import.meta.dir, "../../src/commands/init.ts")).href;
-  const AUTH = pathToFileURL(join(import.meta.dir, "../../src/lib/auth-resolve.ts")).href;
-  /** The built modules, for a run under node. */
-  const BUILT = {
-    cli: pathToFileURL(join(import.meta.dir, "../../dist/cli.js")).href,
-    init: pathToFileURL(join(import.meta.dir, "../../dist/commands/init.js")).href,
-    auth: pathToFileURL(join(import.meta.dir, "../../dist/lib/auth-resolve.js")).href,
-  };
-  /**
-   * A node preload that holds each synchronous burst of stderr writes until
-   * the next turn of the event loop. Node drops writes still held when
-   * process.exit runs, so a message arrives only if the command waits for
-   * stderr before exiting.
-   */
+  const BUILT_INIT = pathToFileURL(join(import.meta.dir, "../../dist/commands/init.js")).href;
+  const BUILT_CLI = pathToFileURL(join(import.meta.dir, "../../dist/cli.js")).href;
+  /** A node preload that holds each burst of stderr writes until the next turn of the event loop. */
   const HOLD_STDERR = [
     "const stderr = process.stderr;",
     "const write = stderr.write;",
@@ -543,45 +533,76 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
     { name: "created", principal: { username: "admin", password: "generated-admin-pass", created: true } },
     { name: "reused", principal: { username: "cluster-root", password: "cluster-root-pass", created: false } },
   ] as const;
-  /** How the instance answers the provisioning run's Agent insert. */
-  const answers = ["duplicate", "stalled-body", "exhausted-timeout", "lost-transport"] as const;
-  type Answer = (typeof answers)[number] | "http-refusal" | "http-401" | "http-500" | "confirmed";
-  /**
-   * How the instance answers the stored-row read: its row, a stored surface
-   * kind, or a failure (HTTP 500, no rows, a body that is not JSON, another
-   * id's row, a request that fails before any response, a body that breaks
-   * off while it is read).
-   */
-  type Read = "row" | "http-500" | "surface" | "empty" | "malformed" | "wrong-id" | "transport" | "unreadable";
+  type Principal = { username: string; password: string; created: boolean };
+  type PrepareAnswer = "ordinary" | "bootstrap" | "upgrade" | "unconfirmed" | "refused-401" | "refused-403" | "refused-roster";
+  type InsertAnswer = "confirmed" | "closed" | "deadline" | "stalled-body" | "http-500" | "unknown-503"
+    | "untyped-404" | "invalid-command-400" | "http-401" | "http-403" | "duplicate" | "stored-row-changed" | "roster-not-empty";
+
   /** Operations only the provisioning leg sends. */
   const PROVISIONING_OPERATIONS = ["list_users", "add_user", "alter_user", "list_roles", "add_role", "alter_role", "deploy_component"];
 
-  /**
-   * A child script whose fetch is an in-memory instance at any URL; it logs
-   * each operation to `log`. `answer` is every Agent insert's answer, or one
-   * per attempt in order; `read` is the stored-row read's.
-   */
-  function fixtureScript(log: string, answer: Answer | readonly Answer[], body: string, read: Read = "row", cli = CLI): string {
-    const plan = typeof answer === "string" ? [answer] : answer;
+  /** What the child's in-memory instance answers, and the row it already stores. */
+  interface Fixture {
+    prepare?: PrepareAnswer;
+    insert?: InsertAnswer;
+    /** Move Date.now 31 s forward after the first prepare answer, so no case waits. */
+    advanceClock?: boolean;
+    stored?: { id: string; publicKey: string; kind?: string } | null;
+    /** Prove any loopback pair, and set HTTP_PROXY for the guard once the preparation is answered. */
+    proxyAfterPrepare?: boolean;
+  }
+
+  function fixtureScript(log: string, fixture: Fixture, body: string, cli = CLI): string {
     return `
       const { appendFileSync } = await import("node:fs");
+      const f = ${JSON.stringify(fixture)};
       const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-      const plan = ${JSON.stringify(plan)};
-      let agentInserts = 0;
-      // A stalled answer outlasts the seed's 10 s attempt deadline, shortened here.
-      if (plan.includes("stalled-body") || plan.includes("exhausted-timeout")) {
-        const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-        AbortSignal.timeout = (ms) => realTimeout(ms === 10000 ? 200 : ms);
-      }
-      let instances = [];
+      // A stalled answer or a deadline probe would outlast the 10 s attempt deadline, shortened here.
+      const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => realTimeout(ms === 10000 ? 200 : ms);
+      const realNow = Date.now;
+      let advanced = false;
+      if (f.advanceClock) Date.now = () => realNow() + (advanced ? 31_000 : 0);
       const rest = new Map();
+      let instances = [];
+      const guardEnv = {};
+      if (f.proxyAfterPrepare) {
+        const { simulateProvableInstances } = await import(${JSON.stringify(new URL("../helpers/simulated-instance-guard.ts", import.meta.url).href)});
+        simulateProvableInstances("127.0.0.1", guardEnv);
+      }
       globalThis.fetch = async (input, init = {}) => {
         const url = new URL(String(input));
         const body = typeof init.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : undefined;
         if (url.pathname === "/AgentAdminMutation" && init.method === "POST") {
-          appendFileSync(${JSON.stringify(log)}, JSON.stringify({ operation: body.op, authorization: new Headers(init.headers).get("authorization"), publicKey: body.publicKey }) + "\\n");
-          if (body.op === "prepare" && body.for === "bootstrap") return json({ ...body, protocol: 1, mode: "bootstrap", version: null });
-          if (body.op !== "insertAgent" || body.mode !== "bootstrap") return json({}, 400);
+          appendFileSync(${JSON.stringify(log)}, JSON.stringify({ op: body.op, for: body.for, mode: body.mode, table: undefined,
+            authorization: new Headers(init.headers).get("authorization"), publicKey: body.publicKey }) + "\\n");
+          if (body.op === "prepare") {
+            const answer = f.prepare ?? "ordinary";
+            if (f.advanceClock) advanced = true;
+            if (f.proxyAfterPrepare) guardEnv.HTTP_PROXY = "http://proxy.invalid:3128";
+            if (answer === "upgrade") return new Response("", { status: 404 });
+            if (answer === "unconfirmed") return new Response("not json", { status: 200, headers: { "content-type": "text/plain" } });
+            if (answer === "refused-401") return json({ error: "authentication required" }, 401);
+            if (answer === "refused-403") return json({ error: "forbidden" }, 403);
+            if (answer === "refused-roster") return json({ error: "bootstrap_roster_not_empty" }, 409);
+            return json({ ...body, protocol: 1, mode: answer, version: null });
+          }
+          if (body.op !== "insertAgent") return json({}, 400);
+          const answer = f.insert ?? "confirmed";
+          if (answer === "closed") throw new TypeError("fetch failed");
+          if (answer === "deadline") return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+          if (answer === "stalled-body") {
+            return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("{")); c.close(); } }), { status: 200 });
+          }
+          if (answer === "http-500") return json({}, 500);
+          if (answer === "unknown-503") return json({ error: "write_outcome_unknown" }, 503);
+          if (answer === "untyped-404") return new Response("", { status: 404 });
+          if (answer === "invalid-command-400") return json({ error: "invalid_agent_command" }, 400);
+          if (answer === "http-401") return json({ error: "authentication required" }, 401);
+          if (answer === "http-403") return json({ error: "forbidden" }, 403);
+          if (answer === "duplicate") return json({ error: "agent_already_exists" }, 409);
+          if (answer === "stored-row-changed") return json({ error: "stored_row_changed" }, 409);
+          if (answer === "roster-not-empty") return json({ error: "bootstrap_roster_not_empty" }, 409);
           const now = new Date().toISOString();
           return json({ op: body.op, effect: "inserted", inserted_hashes: [body.id], skipped_hashes: [],
             stored: { id: body.id, name: body.id, displayName: body.id, type: "agent", kind: "agent", status: "active",
@@ -589,45 +610,21 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
               originatorInstanceId: null } });
         }
         if (body?.operation) {
-          appendFileSync(${JSON.stringify(log)}, JSON.stringify({ operation: body.operation, table: body.table, authorization: new Headers(init.headers).get("authorization"), publicKey: body.records?.[0]?.publicKey }) + "\\n");
+          appendFileSync(${JSON.stringify(log)}, JSON.stringify({ operation: body.operation, table: body.table,
+            authorization: new Headers(init.headers).get("authorization") }) + "\\n");
+          if (body.operation === "insert" && body.table === "Agent") throw new Error("the operations insert must not be used");
+          if (body.operation === "search_by_id" && body.table === "Agent") {
+            return json(f.stored == null ? [] : [f.stored]);
+          }
           if (body.operation === "list_roles" || body.operation === "list_users") return json([]);
           if (body.operation === "sql") return json(instances);
           if (body.operation === "insert" && body.table === "Instance") { instances = [...instances, ...body.records]; return json({ inserted_hashes: [] }); }
-          if (body.operation === "insert") {
-            const signal = init.signal;
-            const answer = plan[Math.min(agentInserts++, plan.length - 1)];
-            if (answer === "stalled-body") {
-              return new Response(new ReadableStream({ start(c) { signal.addEventListener("abort", () => c.error(signal.reason), { once: true }); } }), { status: 200 });
-            }
-            if (answer === "exhausted-timeout") return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
-            if (answer === "lost-transport") throw new TypeError("fetch failed");
-            if (answer === "http-refusal") return json({ error: "invalid record" }, 400);
-            if (answer === "http-401") return json({ error: "login failed" }, 401);
-            if (answer === "http-500") return json({ error: "storage failed" }, 500);
-            if (answer === "confirmed") return json({ message: "inserted 1 of 1 records", inserted_hashes: [${JSON.stringify(agentId)}], skipped_hashes: [] });
-            // The Agent insert is skipped: an earlier attempt may have landed.
-            return json({ message: "inserted 0 of 1 records", inserted_hashes: [], skipped_hashes: [${JSON.stringify(agentId)}] });
-          }
-          if (body.operation === "search_by_id") {
-            const read = ${JSON.stringify(read)};
-            if (read === "http-500") return json({ error: "storage failed" }, 500);
-            if (read === "empty") return json([]);
-            if (read === "malformed") return new Response("[{not json", { status: 200, headers: { "content-type": "application/json" } });
-            if (read === "wrong-id") return json([{ id: ${JSON.stringify(`${agentId}-other`)}, name: ${JSON.stringify(`${agentId}-other`)} }]);
-            if (read === "transport") throw new TypeError("fetch failed");
-            if (read === "unreadable") {
-              return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("[")); c.error(new TypeError("body stream broke off")); } }), { status: 200 });
-            }
-            return json([{ id: ${JSON.stringify(agentId)}, name: ${JSON.stringify(agentId)}, ...(read === "surface" ? { kind: "surface" } : {}) }]);
-          }
           return json({});
         }
         if (url.pathname === "/Health") return json({ ok: true });
-        // The provisioning leg's closing connectivity check.
-        if (url.pathname === "/FederationInstance") return json(instances);
+        if (url.pathname === "/FederationInstance") return json([]);
         const method = init.method ?? "GET";
         if (method === "PUT") {
-          // The resource stores the id the URL binds (resources/OrgSkillAssignment.ts).
           const stored = { ...body, id: decodeURIComponent(url.pathname.split("/").at(-1)) };
           rest.set(url.pathname, stored);
           return json(stored);
@@ -640,51 +637,34 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
     `;
   }
 
-  /** The environment without the operator's Flair, Harper or Fabric variables. */
   function cleanEnv(home: string): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       !/^(FLAIR_|HARPER_|HDB_|FABRIC_|TPS_TEST_ROOT$|ROOTPATH$)/.test(key)));
     return { ...env, HOME: home, USERPROFILE: home, NO_COLOR: "1" };
   }
 
-  function opsOf(log: string): Array<{ operation: string; table?: string; authorization: string | null; publicKey?: string }> {
+  function opsOf(log: string): Array<Record<string, any>> {
     return existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
   }
 
-  // A keys directory whose name holds a space and a single quote, so the
-  // printed command is runnable only if it quotes its arguments.
   const keysDirOf = (home: string) => join(home, "agent's keys");
+  const keyPathOf = (home: string) => join(keysDirOf(home), `${agentId}.key`);
+  const hub = { baseUrl: "https://hub.invalid:9926", opsUrl: "https://hub.invalid:9925" };
 
-  type Principal = { readonly username: string; readonly password: string; readonly created: boolean };
-
-  /** The provisioning leg's registration as finishRemoteInit runs it; its operations go to ops-provisioning.jsonl. */
-  function refuse(home: string, principal: Principal, answer: Answer | readonly Answer[],
-    endpoints: { baseUrl: string; opsUrl: string } = { baseUrl: "https://hub.invalid:9926", opsUrl: "https://hub.invalid:9925" },
-    explicit?: "--admin-pass-file" | "--admin-pass",
-    more: { read?: Read; remote?: boolean; env?: Record<string, string>; heldStderrUnderNode?: boolean } = {}) {
-    const log = join(home, "ops-provisioning.jsonl");
-    // The run's own flag also gave the password provisioning selected, as the
-    // CLI's --admin-pass-file / --admin-pass registration records it.
-    let applyFlag = "";
-    if (explicit === "--admin-pass-file") {
-      const file = join(home, "selected-admin.pass");
-      writeFileSync(file, principal.password, { mode: 0o600 });
-      applyFlag = `(await import(${JSON.stringify(AUTH)})).applyAdminPassFile({ adminPassFile: ${JSON.stringify(file)} });`;
-    } else if (explicit === "--admin-pass") {
-      applyFlag = `(await import(${JSON.stringify(AUTH)})).applyAdminPassFile({ adminPass: ${JSON.stringify(principal.password)} });`;
-    }
+  /** Run the provisioning leg's finishRemoteInit in a child whose fetch is the fixture. */
+  function refuse(home: string, principal: Principal, fixture: Fixture, endpoints = hub,
+    more: { env?: Record<string, string>; remote?: boolean; heldStderrUnderNode?: boolean } = {}) {
+    const log = join(home, "ops.jsonl");
     const node = more.heldStderrUnderNode === true;
-    const script = fixtureScript(log, answer, `
-      const init = await import(${JSON.stringify(node ? BUILT.init : INIT)});
-      ${node ? applyFlag.replace(AUTH, BUILT.auth) : applyFlag}
+    const body = `
+      const init = await import(${JSON.stringify(node ? BUILT_INIT : INIT)});
       await init.finishRemoteInit(${JSON.stringify(principal)}, { baseUrl: ${JSON.stringify(endpoints.baseUrl)}, opsUrl: ${JSON.stringify(endpoints.opsUrl)},
         remote: ${more.remote === true}, provisioningLeg: true, agentId: ${JSON.stringify(agentId)}, keysDir: ${JSON.stringify(keysDirOf(home))} });
-    `, more.read, node ? BUILT.cli : CLI);
+    `;
+    const script = fixtureScript(log, fixture, body, node ? BUILT_CLI : CLI);
     let runtime = process.execPath;
     let args = ["-e", script];
     if (node) {
-      // The built CLI under node with stderr held (HOLD_STDERR): bun flushes a
-      // held write at process.exit, node does not.
       const preload = join(home, "hold-stderr.cjs");
       writeFileSync(preload, HOLD_STDERR);
       runtime = "node";
@@ -695,15 +675,14 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
   }
 
   /**
-   * Run the printed recovery line through a POSIX shell that still holds the
+   * Run the printed resume command through a POSIX shell that still holds the
    * cluster variables. `flair` on the shell's PATH runs the CLI against an
-   * in-memory instance accepting bootstrap. Its operations go to
-   * ops-recovery.jsonl.
+   * in-memory instance; its requests go to ops-recovery.jsonl.
    */
   function resume(home: string, printed: string, principal: Principal, passwordFile?: string) {
     const log = join(home, "ops-recovery.jsonl");
     const script = join(home, "recovery.mjs");
-    writeFileSync(script, fixtureScript(log, "duplicate", `
+    writeFileSync(script, fixtureScript(log, { prepare: "bootstrap" }, `
       const { program } = await import(${JSON.stringify(CLI)});
       await program.parseAsync([...process.argv.slice(2), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"], { from: "user" });
     `));
@@ -712,7 +691,7 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
     writeFileSync(join(bin, "flair"), '#!/bin/sh\nexec "$FIXTURE_BUN" "$FIXTURE_SCRIPT" "$@"\n', { mode: 0o755 });
     // The operator sets cluster_admin_password_file as a shell variable, not in the environment.
     const shell = spawnSync("sh", ["-c",
-      'PATH="$FIXTURE_BIN:$PATH"; if [ -n "$FIXTURE_PASSWORD_FILE" ]; then cluster_admin_password_file="$FIXTURE_PASSWORD_FILE"; fi; eval "$FLAIR_RECOVERY_COMMAND_2084"'], {
+      'PATH="$FIXTURE_BIN:$PATH"; if [ -n "$FIXTURE_PASSWORD_FILE" ]; then cluster_admin_password_file="$FIXTURE_PASSWORD_FILE"; fi; eval "$FIXTURE_COMMAND"'], {
       cwd: home,
       encoding: "utf8",
       timeout: 30_000,
@@ -724,207 +703,19 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
         FIXTURE_BUN: process.execPath,
         FIXTURE_SCRIPT: script,
         FIXTURE_PASSWORD_FILE: passwordFile ?? "",
-        FLAIR_RECOVERY_COMMAND_2084: printed,
+        FIXTURE_COMMAND: printed,
         FLAIR_TEST_ALLOW_BUN_HARPER: "Run the printed init recovery command through the POSIX shell",
       },
     });
     return { ...shell, ops: opsOf(log) };
   }
 
-  const RECOVERY_PREFIX = "    FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init ";
+  const NOTICE = "Notice: this command sends the admin credential Fabric provisioning selected for this run to https://hub.invalid:9926, which is not a loopback address.";
+  const registered = `Agent '${agentId}' registered on remote instance`;
+  const recoveryPrefix = "    FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init ";
 
-  for (const { name, principal } of outcomes) {
-    for (const answer of answers) {
-      const outcomeUnknown = answer === "exhausted-timeout" || answer === "lost-transport";
-
-      test(`remote-init:refuse-unverified-registration (${name} administrator, ${answer} insert)`, () => {
-        const home = tempDir(`irh-refuse-${name}-`);
-        const result = refuse(home, principal, answer);
-        const err = result.stderr;
-        expect(result.status, result.stdout + err).toBe(1);
-        expect(err).toContain(outcomeUnknown
-          ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.`
-          : `agent '${agentId}' was not confirmed as inserted, and its stored row could not be read`);
-        expect(err).not.toContain("rerun the same init command");
-        expect(err).toContain("Fabric provisioning may already have completed");
-        const quotedKeysDir = `'${join(home, "agent")}'\\''s keys'`;
-        expect(err).toContain(`${RECOVERY_PREFIX}--target https://hub.invalid:9926 --ops-target https://hub.invalid:9925 --agent-id ${agentId} --keys-dir ${quotedKeysDir} --force --admin-user ${principal.username} --admin-pass-file `);
-        expect(err).toContain("Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.");
-        if (!outcomeUnknown) {
-          // The guard's refusal names the credential the recovery selects, not
-          // the local admin-pass file: provisioning selected it, and neither
-          // --admin-pass nor --admin-pass-file supplied it for this read.
-          expect(err).toContain(principal.created
-            ? `the admin credential from administrator '${principal.username}' (~/.tps/secrets/flair-fabric-hdb) was not supplied through --admin-pass or --admin-pass-file`
-            : `the admin credential from cluster administrator '${principal.username}' (a file holding its own password) was not supplied through --admin-pass or --admin-pass-file`);
-        }
-        expect(err).not.toContain("~/.flair/admin-pass");
-        if (principal.created) {
-          expect(err).toContain(`--admin-pass-file ${join(home, ".tps", "secrets", "flair-fabric-hdb")}`);
-        } else {
-          expect(err).toContain('--admin-pass-file "${cluster_admin_password_file:?set the password file path}"');
-          expect(err).toContain(`Set the shell variable cluster_admin_password_file to the path of a file (mode 0600) holding the password of cluster administrator '${principal.username}' itself`);
-          expect(err).not.toContain("flair-fabric-hdb");
-        }
-        // A timed-out first attempt is retried once; a duplicate or a lost answer is not.
-        const inserts = answer === "stalled-body" || answer === "exhausted-timeout" ? 2 : 1;
-        expect(result.ops.filter((op) => op.operation === "insert" && op.table === "Agent")).toHaveLength(inserts);
-        // No stored-row request was sent. For an unknown insert outcome,
-        // verification was never attempted. For an unconfirmed success, the
-        // guard refused the read.
-        expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
-      }, 60_000);
-
-      test(`remote-init:resume-registration (${name} administrator, ${answer} insert)`, () => {
-        const home = tempDir(`irh-resume-${name}-`);
-        const refused = refuse(home, principal, answer);
-        // Found without its prefix, so the shell run below is what proves the prefix works.
-        const printed = refused.stderr.split("\n").find((line) => line.includes(" flair init --target "));
-        expect(printed, refused.stderr).toBeDefined();
-        const keyPath = join(keysDirOf(home), `${agentId}.key`);
-        const key = readFileSync(keyPath);
-        // Provisioning saved the created administrator's password; the operator
-        // holds the reused one's, here in a file whose name needs quoting.
-        const passwordFile = principal.created ? join(home, ".tps", "secrets", "flair-fabric-hdb") : join(home, "cluster root's password");
-        mkdirSync(join(passwordFile, ".."), { recursive: true });
-        writeFileSync(passwordFile, principal.password, { mode: 0o600 });
-        const resumed = resume(home, printed!.trim(), principal, principal.created ? undefined : passwordFile);
-        expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
-        expect(resumed.stdout).toContain(`Reusing existing key: ${keyPath}`);
-        expect(resumed.stdout).toContain(`Agent '${agentId}' registered on remote instance ✓`);
-        expect(resumed.stdout).toContain("✅ Remote Flair initialized");
-        expect(resumed.stdout).toContain(`Private key: ${keyPath}`);
-        expect(readFileSync(keyPath).equals(key)).toBe(true);
-        const agentKey = refused.ops.find((op) => op.operation === "insert" && op.table === "Agent")?.publicKey;
-        expect(typeof agentKey).toBe("string");
-        expect(resumed.ops.find((op) => op.operation === "insertAgent")?.publicKey).toBe(agentKey);
-        // No provisioning, though the shell still holds the cluster variables.
-        expect(resumed.ops.filter((op) => PROVISIONING_OPERATIONS.includes(op.operation))).toEqual([]);
-        const insert = resumed.ops.find((op) => op.operation === "insertAgent");
-        expect(insert?.authorization).toBe(`Basic ${Buffer.from(`${principal.username}:${principal.password}`).toString("base64")}`);
-      }, 60_000);
-    }
-
-    test(`remote-init:refused-insert-prints-no-recovery (${name} administrator)`, () => {
-      const home = tempDir(`irh-refused-${name}-`);
-      const result = refuse(home, principal, "http-refusal");
-      const out = result.stdout + result.stderr;
-      expect(result.status, out).toBe(1);
-      expect(out).toContain("Operations API insert failed (400)");
-      expect(out).not.toContain("Fabric provisioning may already have completed");
-      expect(out).not.toContain(RECOVERY_PREFIX.trim());
-    }, 60_000);
-  }
-
-  // An insert attempt that timed out, before an answer or while its success
-  // body was read, may have landed, so a failed retry leaves the registration
-  // unknown and init prints the recovery. Init lists the individual attempts
-  // when at least one received a response; otherwise it reports that the
-  // insert got no answer. A confirmed retry registers.
-  const attemptOutcome: Record<string, string> = {
-    "exhausted-timeout": "timed out before an answer",
-    "stalled-body": "returned HTTP 200, whose body did not arrive in time",
-    "http-refusal": "was refused with HTTP 400",
-    "http-401": "was refused with HTTP 401",
-    "http-500": "was refused with HTTP 500",
-    "lost-transport": "failed before an answer",
-  };
-  const retryPlans: Array<readonly [Answer, Answer]> = [
-    ...(["http-refusal", "http-401", "http-500", "lost-transport", "confirmed"] as const).map((r) => ["exhausted-timeout", r] as const),
-    ...(["http-refusal", "http-401", "http-500", "lost-transport", "exhausted-timeout", "confirmed"] as const).map((r) => ["stalled-body", r] as const),
-  ];
-  for (const { name, principal } of outcomes) {
-    for (const plan of retryPlans) {
-      test(`remote-init:retry-outcome (${name} administrator, ${plan[0]} then ${plan[1]})`, () => {
-        const home = tempDir(`irh-retry-${name}-`);
-        const result = refuse(home, principal, plan);
-        const out = result.stdout + result.stderr;
-        expect(result.ops.filter((op) => op.operation === "insert" && op.table === "Agent")).toHaveLength(2);
-        if (plan[1] === "confirmed") {
-          expect(result.status, out).toBe(0);
-          expect(result.stdout).toContain(`Agent '${agentId}' registered on remote instance ✓`);
-          expect(out).not.toContain("Fabric provisioning may already have completed");
-          return;
-        }
-        expect(result.status, out).toBe(1);
-        const answered = plan[0] === "stalled-body" || plan[1].startsWith("http-");
-        expect(result.stderr).toContain(answered
-          ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert was inconclusive ` +
-            `(attempt 1 ${attemptOutcome[plan[0]]}; attempt 2 ${attemptOutcome[plan[1]]}), so it may have landed.\n`
-          : `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.\n`);
-        expect(result.stderr).toContain("  Fabric provisioning may already have completed");
-        expect(result.stderr).toContain(`${RECOVERY_PREFIX}--target https://hub.invalid:9926 --ops-target https://hub.invalid:9925 --agent-id ${agentId} `);
-        expect(out).not.toContain("registered on remote instance");
-        expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
-      }, 60_000);
-    }
-  }
-
-  // Endpoints the guard refuses for --admin-pass-file, with the endpoint
-  // correction init prints for them.
-  const ineligible = [
-    { name: "split-host https", baseUrl: "https://hub.invalid:9926", opsUrl: "https://ops.invalid:9925",
-      remedy: "Point the ops endpoint at the HTTP endpoint's host." },
-    { name: "non-loopback http", baseUrl: "http://hub.invalid:9926", opsUrl: "http://hub.invalid:9925",
-      remedy: "Use the instance's https URLs, or its loopback endpoints from the instance's own host." },
-  ];
-  for (const endpoints of ineligible) {
-    for (const { name, principal } of outcomes) {
-      for (const answer of answers) {
-        test(`remote-init:recovery-endpoint-remedy (${endpoints.name}, ${name} administrator, ${answer} insert)`, () => {
-          const home = tempDir(`irh-remedy-${name}-`);
-          const result = refuse(home, principal, answer, endpoints);
-          const err = result.stderr;
-          expect(result.status, result.stdout + err).toBe(1);
-          expect(err).toContain("Fabric provisioning may already have completed");
-          expect(err).toContain(`  No resume command is printed: flair would refuse to send the --admin-pass-file password to ${endpoints.baseUrl} (ops ${endpoints.opsUrl}): `);
-          expect(err).toContain(`  Do not repeat provisioning. ${endpoints.remedy}\n`);
-          // The resume it describes: the existing instance, --force, this run's
-          // agent, keys and --remote setting, and the selected administrator's
-          // own password file.
-          const quotedKeysDir = `'${join(home, "agent")}'\\''s keys'`;
-          const passwordFile = principal.created
-            ? join(home, ".tps", "secrets", "flair-fabric-hdb")
-            : `naming a file (mode 0600) holding the password of cluster administrator '${principal.username}' itself, not a saved Flair administrator password`;
-          expect(err).toContain(`  After correcting the endpoints, resume against the existing instance: run flair init with --target and --ops-target naming them, --force, ` +
-            `the same --agent-id ${agentId}, --keys-dir ${quotedKeysDir} and no --remote as this run, --admin-user ${principal.username} and --admin-pass-file ${passwordFile}.\n`);
-          expect(err).toContain("  Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.");
-          // No instruction to run the provisioning command again, and no runnable command.
-          expect(err).not.toContain("run this command");
-          expect(err).not.toContain("rerun the same init command");
-          expect(err).not.toContain(RECOVERY_PREFIX.trim());
-          expect(err).not.toContain("flair init --");
-          expect(err).not.toContain("cluster_admin_password_file");
-        }, 60_000);
-      }
-    }
-  }
-
-  // A run whose own --admin-pass-file or --admin-pass gave the password
-  // provisioning selected: the stored read is refused for these endpoints
-  // with the guard's generic remedy, which init leaves out of its first error.
-  for (const explicit of ["--admin-pass-file", "--admin-pass"] as const) {
-    for (const endpoints of ineligible) {
-      for (const { name, principal } of outcomes) {
-        for (const answer of ["duplicate", "stalled-body"] as const) {
-          test(`remote-init:recovery-endpoint-remedy-explicit-flag (${explicit}, ${endpoints.name}, ${name} administrator, ${answer} insert)`, () => {
-            const home = tempDir(`irh-flag-${name}-`);
-            const result = refuse(home, principal, answer, endpoints, explicit);
-            const err = result.stderr;
-            expect(result.status, result.stdout + err).toBe(1);
-            expect(err).toContain(`Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.\n`);
-            expect(err).not.toContain("re-run this command");
-            expect(err).not.toContain("run this command");
-            expect(err).toContain(`  Do not repeat provisioning. ${endpoints.remedy}\n`);
-            expect(err).not.toContain(RECOVERY_PREFIX.trim());
-          }, 60_000);
-        }
-      }
-    }
-  }
-
-  /** The recovery lines when a resume command is printed, as unverifiedRegistrationRecovery words them. */
-  function resumeLines(home: string, principal: Principal, endpoints: { baseUrl: string; opsUrl: string }, remote = false): string[] {
+  /** The recovery's lines when it prints a resume command. */
+  function recoveryLines(home: string, principal: Principal, endpoints = hub, remote = false): string[] {
     const saved = join(home, ".tps", "secrets", "flair-fabric-hdb");
     const quotedKeysDir = `'${join(home, "agent")}'\\''s keys'`;
     return [
@@ -933,10 +724,165 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
         : `  Fabric provisioning may already have completed: this run reused the super_user cluster administrator '${principal.username}'.`,
       ...(principal.created ? [] : [`  Set the shell variable cluster_admin_password_file to the path of a file (mode 0600) holding the password of cluster administrator '${principal.username}' itself, not a saved Flair administrator password.`]),
       "  Resume against the existing instance, without provisioning:",
-      `${RECOVERY_PREFIX}--target ${endpoints.baseUrl} --ops-target ${endpoints.opsUrl} --agent-id ${agentId} --keys-dir ${quotedKeysDir}${remote ? " --remote" : ""} ` +
+      `${recoveryPrefix}--target ${endpoints.baseUrl} --ops-target ${endpoints.opsUrl} --agent-id ${agentId} --keys-dir ${quotedKeysDir}${remote ? " --remote" : ""} ` +
         `--force --admin-user ${principal.username} --admin-pass-file ${principal.created ? saved : '"${cluster_admin_password_file:?set the password file path}"'}`,
       "  Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS.",
     ];
+  }
+  /** A run's whole stderr: these lines, each ended by a newline. */
+  const whole = (...lines: string[]) => lines.join("\n") + "\n";
+
+  for (const { name, principal } of outcomes) {
+    // Preparation answers: each row of the texts, with no key file and no insert.
+    const prepareRows: Array<{ answer: PrepareAnswer; line: string; recovery: boolean }> = [
+      { answer: "upgrade", line: `Error: https://hub.invalid:9926 does not accept the administrator command that creates agents, 30 seconds after the deployment. Agent '${agentId}' was not registered.`, recovery: true },
+      { answer: "unconfirmed", line: `Error: could not confirm the preparation of agent '${agentId}' on https://hub.invalid:9926 (HTTP 200 with a body this CLI could not read). Agent '${agentId}' was not registered.`, recovery: true },
+      { answer: "refused-401", line: `Error: https://hub.invalid:9926 refused to prepare agent '${agentId}' (HTTP 401 authentication required). Agent '${agentId}' was not registered.`, recovery: false },
+      { answer: "refused-403", line: `Error: https://hub.invalid:9926 refused to prepare agent '${agentId}' (HTTP 403 forbidden). Agent '${agentId}' was not registered.`, recovery: false },
+      { answer: "refused-roster", line: `Error: https://hub.invalid:9926 refused to prepare agent '${agentId}' (HTTP 409 bootstrap_roster_not_empty). Agent '${agentId}' was not registered.`, recovery: false },
+    ];
+    for (const row of prepareRows) {
+      test(`remote-init:prepare-answer (${row.answer}, ${name} administrator)`, () => {
+        const home = tempDir(`irh-2d-prep-${row.answer}-`);
+        const result = refuse(home, principal, { prepare: row.answer, advanceClock: row.answer === "upgrade" || row.answer === "unconfirmed" });
+        expect(result.status, result.stdout + result.stderr).toBe(1);
+        expect(result.stderr).toBe(whole(NOTICE, row.line, ...(row.recovery ? recoveryLines(home, principal) : [])));
+        expect(existsSync(keyPathOf(home))).toBe(false);
+        expect(result.ops.filter((op) => op.op === "insertAgent")).toEqual([]);
+      }, 60_000);
+    }
+
+    // The preparation was answered, so the key file exists; the insert is refused before it leaves.
+    test(`remote-init:insert-not-sent (proxy variable, ${name} administrator)`, () => {
+      const home = tempDir(`irh-2d-ins-proxy-${name}-`);
+      const endpoints = { baseUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925" };
+      const result = refuse(home, principal, { proxyAfterPrepare: true }, endpoints);
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toBe(whole(
+        `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: this command's environment sets HTTP_PROXY, so fetch may send the request through a proxy.`,
+        "  Correct that before resuming.",
+        ...recoveryLines(home, principal, endpoints)));
+      expect(result.stdout).not.toContain(registered);
+      expect(existsSync(keyPathOf(home))).toBe(true);
+      expect(result.ops.filter((op) => op.op !== undefined).map((op) => op.op)).toEqual(["prepare"]);
+    }, 60_000);
+
+    // The credential rule's loopback branch still refuses the provisioning password behind a proxy
+    // variable before the preparation leaves: not sent, corrected, then the recovery.
+    test(`remote-init:prepare-not-sent (proxy variable, ${name} administrator)`, async () => {
+      const home = tempDir(`irh-2d-prep-proxy-${name}-`);
+      const [httpPort, opsPort] = await unheldLoopbackPorts();
+      const endpoints = { baseUrl: `http://127.0.0.1:${httpPort}`, opsUrl: `http://127.0.0.1:${opsPort}` };
+      const result = refuse(home, principal, {}, endpoints, { env: { HTTP_PROXY: "http://proxy.invalid:3128" } });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toBe(whole(
+        `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: this command's environment sets HTTP_PROXY, so fetch may send the request through a proxy.`,
+        "  Correct that before resuming.",
+        ...recoveryLines(home, principal, endpoints)));
+      expect(result.ops.filter((op) => op.op !== undefined)).toEqual([]);
+    }, 60_000);
+  }
+
+  // The provisioning leg reaches a non-loopback Fabric target on the recorded
+  // password alone: no flag records it, the notice names the source, and the
+  // two commands carry that administrator's Basic credential.
+  for (const { name, principal } of outcomes) {
+    test(`remote-init:provisioning-credential-sends (${name} administrator)`, () => {
+      const home = tempDir(`irh-2d-ok-${name}-`);
+      const mode = principal.created ? "bootstrap" : "ordinary";
+      const result = refuse(home, principal, { prepare: mode, insert: "confirmed" });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stderr.split("\n")[0]).toBe(NOTICE);
+      expect(result.stdout).toContain(registered);
+      const basic = `Basic ${Buffer.from(`${principal.username}:${principal.password}`).toString("base64")}`;
+      const commands = result.ops.filter((op) => op.op !== undefined);
+      expect(commands.map((op) => op.op)).toEqual(["prepare", "insertAgent"]);
+      expect(commands.every((op) => op.authorization === basic)).toBe(true);
+      expect(commands[0].for).toBe("agentAdd");
+      expect(commands[1].mode).toBe(mode);
+      expect(commands[1].publicKey).toBe(publicKeyOf(home));
+      expect(result.ops.filter((op) => op.operation === "insert" && op.table === "Agent")).toEqual([]);
+    }, 60_000);
+  }
+
+  for (const { name, principal } of outcomes) {
+    const unknown: Array<[InsertAnswer, string]> = [
+      ["closed", "transport error"],
+      ["deadline", "transport error"],
+      ["stalled-body", "HTTP 200 with a body this CLI could not read"],
+      ["http-500", "HTTP 500"],
+      ["unknown-503", "HTTP 503 write_outcome_unknown"],
+    ];
+    for (const [answer, observed] of unknown) {
+      test(`remote-init:insert-unknown (${answer}, ${name} administrator)`, () => {
+        const home = tempDir(`irh-2d-unk-${answer}-`);
+        const result = refuse(home, principal, { insert: answer });
+        expect(result.status, result.stdout + result.stderr).toBe(1);
+        expect(result.stderr).toBe(whole(NOTICE,
+          `Error: the registration of agent '${agentId}' on https://hub.invalid:9926 is unknown (${observed}), so it may have landed.`,
+          ...recoveryLines(home, principal)));
+        expect(result.ops.filter((op) => op.op === "insertAgent")).toHaveLength(1);
+      }, 60_000);
+    }
+    for (const answer of ["untyped-404", "invalid-command-400"] as const) {
+      test(`remote-init:insert-no-command (${answer}, ${name} administrator)`, () => {
+        const home = tempDir(`irh-2d-nocmd-${answer}-`);
+        const result = refuse(home, principal, { insert: answer });
+        expect(result.status, result.stdout + result.stderr).toBe(1);
+        expect(result.stderr).toBe(whole(NOTICE,
+          `Error: https://hub.invalid:9926 did not accept the command that creates the agent. Agent '${agentId}' was not registered.`,
+          ...recoveryLines(home, principal)));
+        expect(result.ops.filter((op) => op.op === "insertAgent")).toHaveLength(1);
+      }, 60_000);
+    }
+    const refusedRows: Array<[InsertAnswer, string]> = [
+      ["http-401", "HTTP 401 authentication required"],
+      ["http-403", "HTTP 403 forbidden"],
+      ["duplicate", "HTTP 409 agent_already_exists"],
+      ["stored-row-changed", "HTTP 409 stored_row_changed"],
+      ["roster-not-empty", "HTTP 409 bootstrap_roster_not_empty"],
+    ];
+    for (const [answer, status] of refusedRows) {
+      test(`remote-init:insert-refused (${answer}, ${name} administrator)`, () => {
+        const home = tempDir(`irh-2d-ref-${answer}-`);
+        const result = refuse(home, principal, { insert: answer });
+        expect(result.status, result.stdout + result.stderr).toBe(1);
+        const refusal = answer === "duplicate"
+          ? `Error: agent '${agentId}' already exists on https://hub.invalid:9926, and init could not match its stored key to ` +
+            `${keyPathOf(home)}. Its row was not changed. Use --keys-dir with that agent's own key, or choose another --agent-id.`
+          : `Error: https://hub.invalid:9926 refused to register agent '${agentId}' (${status}).` +
+            (answer === "roster-not-empty" ? " Use `flair agent add` to add an agent to an instance that already has one." : "") +
+            ` Private key: ${keyPathOf(home)}`;
+        expect(result.stderr).toBe(whole(NOTICE, refusal));
+        expect(result.ops.filter((op) => op.op === "insertAgent")).toHaveLength(1);
+      }, 60_000);
+    }
+
+    test(`remote-init:resume-registration (${name} administrator)`, () => {
+      const home = tempDir(`irh-2d-resume-${name}-`);
+      const lost = refuse(home, principal, { insert: "closed" });
+      // Found without its prefix, so the shell run below is what proves the prefix works.
+      const printed = lost.stderr.split("\n").find((line) => line.includes(" flair init --target "));
+      expect(printed, lost.stderr).toBeDefined();
+      const key = readFileSync(keyPathOf(home));
+      // Provisioning saved the created administrator's password; the operator
+      // holds the reused one's, here in a file whose name needs quoting.
+      const passwordFile = principal.created ? join(home, ".tps", "secrets", "flair-fabric-hdb") : join(home, "cluster root's password");
+      mkdirSync(join(passwordFile, ".."), { recursive: true });
+      writeFileSync(passwordFile, principal.password, { mode: 0o600 });
+      const resumed = resume(home, printed!.trim(), principal, principal.created ? undefined : passwordFile);
+      expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
+      expect(resumed.stdout).toContain(`Reusing existing key: ${keyPathOf(home)}`);
+      expect(resumed.stdout).toContain(`${registered} ✓`);
+      expect(readFileSync(keyPathOf(home)).equals(key)).toBe(true);
+      // The resumed run is the other leg: it prepares for bootstrap, as the selected administrator, with the kept key.
+      const basic = `Basic ${Buffer.from(`${principal.username}:${principal.password}`).toString("base64")}`;
+      expect(resumed.ops.filter((op) => op.op !== undefined).map((op) => [op.op, op.for ?? op.mode, op.authorization, op.publicKey])).toEqual([
+        ["prepare", "bootstrap", basic, undefined], ["insertAgent", "bootstrap", basic, publicKeyOf(home)],
+      ]);
+      // No provisioning, though the shell still holds the cluster variables.
+      expect(resumed.ops.filter((op) => PROVISIONING_OPERATIONS.includes(op.operation))).toEqual([]);
+    }, 60_000);
   }
 
   /** Two loopback ports this fixture binds and releases; that they stay free afterwards cannot be guaranteed. */
@@ -950,183 +896,176 @@ describe("flair#2084 — remote init refuses an unverified registration with a r
     return [ports[0], ports[1]];
   }
 
-  const NO_PROXY_ENV = { HTTP_PROXY: "", http_proxy: "", HTTPS_PROXY: "", https_proxy: "", ALL_PROXY: "", all_proxy: "" };
-  const unconfirmedLine = `Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.`;
-  const correctFirst = "  Correct that before resuming: if verification is needed again, the same check applies.";
+  const publicKeyOf = (home: string): string => {
+    const seed = readFileSync(keyPathOf(home));
+    return Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(seed)).publicKey).toString("base64url");
+  };
 
-  // The guard refuses the provisioning run's stored-row read: init names the
-  // refusal's reason, never its remedy (which would run init again), and when
-  // the refusal came while sending, what to correct before resuming. The
-  // whole stderr is checked, and the refused read is never sent.
+  // A run whose local key matches the stored row sends the stored read and no
+  // command; another key meets the server's duplicate refusal, which leaves
+  // the row alone.
   for (const { name, principal } of outcomes) {
-    test(`remote-init:refused-read-stderr (provisioned credential, ${name} administrator)`, () => {
-      const home = tempDir(`irh-read-prov-${name}-`);
-      const endpoints = { baseUrl: "https://hub.invalid:9926", opsUrl: "https://hub.invalid:9925" };
-      const result = refuse(home, principal, "duplicate", endpoints);
-      expect(result.status, result.stdout + result.stderr).toBe(1);
-      const source = principal.created
-        ? `administrator '${principal.username}' (~/.tps/secrets/flair-fabric-hdb)`
-        : `cluster administrator '${principal.username}' (a file holding its own password)`;
-      expect(result.stderr).toBe([
-        unconfirmedLine,
-        `  That read was refused before it was sent: the admin credential from ${source} was not supplied through --admin-pass or --admin-pass-file, and https://hub.invalid:9926 is not a loopback address.`,
-        ...resumeLines(home, principal, endpoints),
-      ].join("\n") + "\n");
-      expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
+    test(`remote-init:second-run-same-key (${name} administrator)`, () => {
+      const home = tempDir(`irh-2d-same-${name}-`);
+      const first = refuse(home, principal, { prepare: "ordinary", insert: "confirmed" });
+      expect(first.status, first.stdout + first.stderr).toBe(0);
+      const stored = { id: agentId, name: agentId, publicKey: publicKeyOf(home) };
+      const before = opsOf(join(home, "ops.jsonl")).length;
+      const second = refuse(home, principal, { stored });
+      expect(second.status, second.stdout + second.stderr).toBe(0);
+      expect(second.stdout).toContain(`Agent '${agentId}' is already registered with this key`);
+      expect(second.stdout).not.toContain(registered);
+      const calls = opsOf(join(home, "ops.jsonl")).slice(before);
+      expect(calls.filter((op) => op.op !== undefined)).toEqual([]);
+      expect(calls.filter((op) => op.operation === "search_by_id").map((op) => op.table)).toEqual(["Agent"]);
     }, 60_000);
 
-    test(`remote-init:refused-read-stderr (proxy variable, ${name} administrator)`, async () => {
-      const home = tempDir(`irh-read-proxy-${name}-`);
-      const [httpPort, opsPort] = await unheldLoopbackPorts();
-      const endpoints = { baseUrl: `http://127.0.0.1:${httpPort}`, opsUrl: `http://127.0.0.1:${opsPort}` };
-      const result = refuse(home, principal, "duplicate", endpoints, undefined, { env: { ...NO_PROXY_ENV, HTTP_PROXY: "http://proxy.invalid:3128" } });
-      expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stderr).toBe([
-        unconfirmedLine,
-        "  That read was refused before it was sent: this command's environment sets HTTP_PROXY, so fetch may send the request through a proxy.",
-        correctFirst,
-        ...resumeLines(home, principal, endpoints),
-      ].join("\n") + "\n");
-      expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
-    }, 60_000);
-
-    test(`remote-init:refused-read-stderr (listener check, ${name} administrator)`, async () => {
-      const home = tempDir(`irh-read-listener-${name}-`);
-      const [httpPort, opsPort] = await unheldLoopbackPorts();
-      const endpoints = { baseUrl: `http://127.0.0.1:${httpPort}`, opsUrl: `http://127.0.0.1:${opsPort}` };
-      const result = refuse(home, principal, "duplicate", endpoints, undefined, { env: NO_PROXY_ENV });
-      expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stderr).toBe([
-        unconfirmedLine,
-        `  That read was refused before it was sent: HTTP port ${httpPort} has no listening process this CLI can see.`,
-        correctFirst,
-        ...resumeLines(home, principal, endpoints),
-      ].join("\n") + "\n");
-      expect(result.ops.some((op) => op.operation === "search_by_id")).toBe(false);
+    test(`remote-init:second-run-other-key (${name} administrator)`, () => {
+      const home = tempDir(`irh-2d-other-${name}-`);
+      const first = refuse(home, principal, { prepare: "ordinary", insert: "confirmed" });
+      expect(first.status, first.stdout + first.stderr).toBe(0);
+      const stored = { id: agentId, name: agentId, publicKey: Buffer.alloc(32, 7).toString("base64url") };
+      const second = refuse(home, principal, { prepare: "ordinary", insert: "duplicate", stored });
+      expect(second.status, second.stdout + second.stderr).toBe(1);
+      expect(second.stderr).toContain(
+        `Error: agent '${agentId}' already exists on https://hub.invalid:9926, and init could not match its stored key to ` +
+          `${keyPathOf(home)}. Its row was not changed. Use --keys-dir with that agent's own key, or choose another --agent-id.\n`);
+      expect(second.stdout).not.toContain(registered);
     }, 60_000);
   }
 
-  const hub = { baseUrl: "https://hub.invalid:9926", opsUrl: "https://hub.invalid:9925" };
-  const registered = `Agent '${agentId}' registered on remote instance`;
-  const sourceOf = (principal: Principal) => principal.created
-    ? `administrator '${principal.username}' (~/.tps/secrets/flair-fabric-hdb)`
-    : `cluster administrator '${principal.username}' (a file holding its own password)`;
-  const provisionedRefusal = (principal: Principal) =>
-    `  That read was refused before it was sent: the admin credential from ${sourceOf(principal)} was not supplied through --admin-pass or --admin-pass-file, and https://hub.invalid:9926 is not a loopback address.`;
-
-  // A hub run (--remote): the printed resume command keeps --remote, and the
-  // endpoint correction names it as this run's setting.
-  for (const { name, principal } of outcomes) {
-    test(`remote-init:recovery-keeps-remote (resume command, ${name} administrator)`, () => {
-      const home = tempDir(`irh-remote-${name}-`);
-      const result = refuse(home, principal, "duplicate", hub, undefined, { remote: true });
+  // The endpoints the guard refuses for a --admin-pass-file password keep their
+  // endpoint correction, and print no resume command.
+  const ineligible = [
+    { name: "split-host https", baseUrl: "https://hub.invalid:9926", opsUrl: "https://ops.invalid:9925",
+      reason: "the ops endpoint https://ops.invalid:9925 is not on the HTTP endpoint's host (hub.invalid)",
+      remedy: "Point the ops endpoint at the HTTP endpoint's host." },
+    { name: "non-loopback http", baseUrl: "http://hub.invalid:9926", opsUrl: "http://hub.invalid:9925",
+      reason: "the HTTP endpoint http://hub.invalid:9926 is not a loopback address and does not use https",
+      remedy: "Use the instance's https URLs, or its loopback endpoints from the instance's own host." },
+  ];
+  for (const endpoints of ineligible) {
+    test(`remote-init:recovery-endpoint-remedy (${endpoints.name})`, () => {
+      const home = tempDir("irh-2d-remedy-");
+      const result = refuse(home, { username: "admin", password: "generated-admin-pass", created: true }, { insert: "confirmed" }, endpoints);
       expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stderr).toBe([unconfirmedLine, provisionedRefusal(principal), ...resumeLines(home, principal, hub, true)].join("\n") + "\n");
-      expect(result.stdout + result.stderr).not.toContain(registered);
-    }, 60_000);
-
-    test(`remote-init:recovery-keeps-remote (endpoint correction, ${name} administrator)`, () => {
-      const home = tempDir(`irh-remote-fix-${name}-`);
-      const result = refuse(home, principal, "duplicate", { baseUrl: "https://hub.invalid:9926", opsUrl: "https://ops.invalid:9925" }, undefined, { remote: true });
-      expect(result.status, result.stdout + result.stderr).toBe(1);
-      const quotedKeysDir = `'${join(home, "agent")}'\\''s keys'`;
-      expect(result.stderr).toContain(`the same --agent-id ${agentId}, --keys-dir ${quotedKeysDir} and --remote as this run, --admin-user ${principal.username} and --admin-pass-file `);
-      expect(result.stderr).not.toContain("no --remote");
-      expect(result.stdout + result.stderr).not.toContain(registered);
+      // No line asks for a correction before resuming: the recovery describes it.
+      expect(result.stderr).toBe(whole(
+        `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: ${endpoints.reason}.`,
+        `  Fabric provisioning may already have completed: this run created or updated the administrator 'admin', whose password is saved at ${join(home, ".tps", "secrets", "flair-fabric-hdb")}.`,
+        `  No resume command is printed: flair would refuse to send the --admin-pass-file password to ${endpoints.baseUrl} (ops ${endpoints.opsUrl}): ${endpoints.reason}.`,
+        `  Do not repeat provisioning. ${endpoints.remedy}`,
+        "  After correcting the endpoints, resume against the existing instance: run flair init with --target and --ops-target naming them, --force, " +
+          `the same --agent-id ${agentId}, --keys-dir '${join(home, "agent")}'\\''s keys' and no --remote as this run, --admin-user admin and --admin-pass-file ${join(home, ".tps", "secrets", "flair-fabric-hdb")}.`,
+        "  Omit --cluster-admin-user, --cluster-admin-pass and --flair-admin-pass, and unset FLAIR_CLUSTER_ADMIN_USER and FLAIR_CLUSTER_ADMIN_PASS."));
+      expect(result.ops.filter((op) => op.op !== undefined)).toEqual([]);
     }, 60_000);
   }
-
-  // A reused super_user that happens to be named admin keeps its own password
-  // file: the saved Flair password is only for an administrator this run
-  // created or updated. The printed command resumes as it.
-  test("remote-init:recovery-reused-admin-named-admin", () => {
-    const principal = { username: "admin", password: "reused-admin-pass", created: false };
-    const home = tempDir("irh-reused-admin-");
-    const refused = refuse(home, principal, "duplicate");
-    expect(refused.status, refused.stdout + refused.stderr).toBe(1);
-    expect(refused.stderr).toBe([unconfirmedLine, provisionedRefusal(principal), ...resumeLines(home, principal, hub)].join("\n") + "\n");
-    expect(refused.stdout + refused.stderr).not.toContain(registered);
-    const passwordFile = join(home, "admin's own password");
-    writeFileSync(passwordFile, principal.password, { mode: 0o600 });
-    const printed = refused.stderr.split("\n").find((line) => line.includes(" flair init --target "))!.trim();
-    const resumed = resume(home, printed, principal, passwordFile);
-    expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
-    expect(resumed.ops.filter((op) => PROVISIONING_OPERATIONS.includes(op.operation))).toEqual([]);
-    expect(resumed.ops.find((op) => op.operation === "insertAgent")?.authorization).toBe(`Basic ${Buffer.from("admin:reused-admin-pass").toString("base64")}`);
-  }, 60_000);
 
   // The recovery is several lines written just before init exits. Under node
-  // with stderr held until the next turn of the event loop, all of it arrives
-  // only because init waits for stderr before exiting.
-  for (const { name, principal } of outcomes) {
-    test(`remote-init:recovery-reaches-held-stderr (${name} administrator)`, () => {
-      ensureCliBuild();
-      const home = tempDir(`irh-held-${name}-`);
-      const result = refuse(home, principal, "duplicate", hub, undefined, { heldStderrUnderNode: true });
+  // with stderr held, all of it arrives only because the command waits.
+  test("remote-init:recovery-reaches-held-stderr", () => {
+    ensureCliBuild();
+    const home = tempDir("irh-2d-held-");
+    const principal = { username: "admin", password: "generated-admin-pass", created: true };
+    const result = refuse(home, principal, { insert: "unknown-503" }, hub, { heldStderrUnderNode: true });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toBe(whole(NOTICE,
+      `Error: the registration of agent '${agentId}' on https://hub.invalid:9926 is unknown (HTTP 503 write_outcome_unknown), so it may have landed.`,
+      ...recoveryLines(home, principal)));
+    expect(result.stdout + result.stderr).not.toContain(registered);
+  }, 180_000);
+
+  test("remote-init:recovery-keeps-remote (resume command)", () => {
+    const home = tempDir("irh-2d-remote-cmd-");
+    const principal = { username: "admin", password: "generated-admin-pass", created: true };
+    const result = refuse(home, principal, { insert: "unknown-503" }, hub, { remote: true });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toBe(whole(NOTICE,
+      `Error: the registration of agent '${agentId}' on https://hub.invalid:9926 is unknown (HTTP 503 write_outcome_unknown), so it may have landed.`,
+      ...recoveryLines(home, principal, hub, true)));
+    // The hub's Instance row is written between the preparation and the insert.
+    expect(result.ops.map((op) => op.op ?? `${op.operation} ${op.table ?? ""}`).filter((name) => ["prepare", "insert Instance", "insertAgent"].includes(name)))
+      .toEqual(["prepare", "insert Instance", "insertAgent"]);
+  }, 60_000);
+
+  test("remote-init:recovery-keeps-remote (endpoint correction)", () => {
+    const home = tempDir("irh-2d-remote-");
+    const principal = { username: "admin", password: "generated-admin-pass", created: true };
+    const result = refuse(home, principal, { insert: "duplicate" }, { baseUrl: "https://hub.invalid:9926", opsUrl: "https://ops.invalid:9925" }, { remote: true });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toContain("and --remote as this run");
+    expect(result.stderr).not.toContain("no --remote");
+  }, 60_000);
+
+  test("remote-init:recovery-reused-admin-named-admin", () => {
+    const home = tempDir("irh-2d-reused-admin-");
+    const principal = { username: "admin", password: "reused-admin-pass", created: false };
+    const result = refuse(home, principal, { insert: "unknown-503" });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toBe(whole(NOTICE,
+      `Error: the registration of agent '${agentId}' on https://hub.invalid:9926 is unknown (HTTP 503 write_outcome_unknown), so it may have landed.`,
+      ...recoveryLines(home, principal)));
+    expect(result.stderr).not.toContain("flair-fabric-hdb");
+  }, 60_000);
+
+  test("remote-init:prepare-not-sent (listener check, created administrator)", async () => {
+    const home = tempDir("irh-2d-prep-listener-");
+    const [httpPort, opsPort] = await unheldLoopbackPorts();
+    const endpoints = { baseUrl: `http://127.0.0.1:${httpPort}`, opsUrl: `http://127.0.0.1:${opsPort}` };
+    const principal = { username: "admin", password: "generated-admin-pass", created: true };
+    const result = refuse(home, principal, {}, endpoints, { env: { HTTP_PROXY: "", http_proxy: "", HTTPS_PROXY: "", https_proxy: "", ALL_PROXY: "", all_proxy: "" } });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toBe(whole(
+      `Error: the request to register agent '${agentId}' on ${endpoints.baseUrl} was not sent: HTTP port ${httpPort} has no listening process this CLI can see.`,
+      "  Correct that before resuming.",
+      ...recoveryLines(home, principal, endpoints)));
+    expect(result.ops.filter((op) => op.op !== undefined)).toEqual([]);
+  }, 60_000);
+
+  // Through the CLI program, the cluster-administrator branch checks the
+  // endpoints before the first cluster write. With --agent-id the two lines are
+  // the whole output and no request is made; without it, provisioning starts.
+  const cliCases = [
+    { name: "plain http", target: "http://hub.invalid:9926", opsTarget: "http://hub.invalid:9925" },
+    { name: "two hosts", target: "https://hub.invalid:9926", opsTarget: "https://ops.invalid:9925" },
+    { name: "a path prefix", target: "https://hub.invalid:9926/flair", opsTarget: "https://hub.invalid:9925" },
+  ];
+  for (const row of cliCases) {
+    test(`remote-init:cli-refuses ${row.name} with --agent-id, before any request`, () => {
+      const home = tempDir("irh-2d-cli-ref-");
+      const log = join(home, "ops.jsonl");
+      const args = ["init", "--target", row.target, "--ops-target", row.opsTarget, "--force",
+        "--cluster-admin-user", "cluster-east", "--cluster-admin-pass", "cluster-east-pass",
+        "--agent-id", "agent-x", "--keys-dir", join(home, "keys"), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"];
+      const script = fixtureScript(log, {}, `
+        const { program } = await import(${JSON.stringify(CLI)});
+        await program.parseAsync(${JSON.stringify(args)}, { from: "user" });
+      `);
+      const result = spawnSync(process.execPath, ["-e", script], { cwd: home, env: cleanEnv(home), encoding: "utf8", timeout: 30_000 });
+      const problem = creationDestinationProblem(
+        { httpUrl: row.target.replace(/\/$/, ""), opsUrl: row.opsTarget, adminUser: "cluster-east", adminPass: "cluster-east-pass" },
+        PROVISIONED_ADMIN_SOURCE,
+      );
+      expect(problem).not.toBeNull();
       expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stderr).toBe([unconfirmedLine, provisionedRefusal(principal), ...resumeLines(home, principal, hub)].join("\n") + "\n");
-      expect(result.stdout + result.stderr).not.toContain(registered);
-    }, 180_000);
-  }
+      expect(result.stderr).toBe(`Error: agent 'agent-x' cannot be registered on this target. ${problem!.text}\n  The cluster was not changed.\n`);
+      expect(existsSync(log)).toBe(false);
+    }, 60_000);
 
-  // With the run's own --admin-pass-file or --admin-pass giving the password
-  // provisioning selected, the flag names it, so the guard sends the read
-  // with that credential; a 500 answer leaves the registration unverified,
-  // so the recovery follows. A stored kind that may not act is a definite
-  // answer: no recovery.
-  const basicOf = (principal: Principal) => `Basic ${Buffer.from(`${principal.username}:${principal.password}`).toString("base64")}`;
-  for (const { name, principal } of outcomes) {
-    for (const flag of ["--admin-pass-file", "--admin-pass"] as const) {
-      test(`remote-init:recovery-after-failed-read (${flag}, ${name} administrator)`, () => {
-        const home = tempDir(`irh-read500-${name}-`);
-        const result = refuse(home, principal, "duplicate", hub, flag, { read: "http-500" });
-        expect(result.status, result.stdout + result.stderr).toBe(1);
-        expect(result.stderr).toBe([
-          `Notice: this command sends the admin credential given with ${flag} to https://hub.invalid:9925, which is not a loopback address.`,
-          `Error: agent '${agentId}' was not confirmed as inserted, and reading its stored row failed (500); the seed was refused.`,
-          ...resumeLines(home, principal, hub),
-        ].join("\n") + "\n");
-        expect(result.ops.filter((op) => op.operation === "search_by_id").map((op) => op.authorization)).toEqual([basicOf(principal)]);
-        expect(result.stdout + result.stderr).not.toContain(registered);
-      }, 60_000);
-    }
-
-    // A stored-row read that answers no rows, a body that is not JSON or
-    // another id's row, or that fails before a response or while its body is
-    // read, is not a definite answer: the registration is unverified and the
-    // recovery follows, after one authenticated read.
-    const notOneRow = `agent '${agentId}' was not confirmed as inserted, and the stored-row read did not answer exactly one row for it; the seed was refused.`;
-    const unanswered = {
-      empty: notOneRow,
-      malformed: notOneRow,
-      "wrong-id": notOneRow,
-      transport: `agent '${agentId}' was not confirmed as inserted, and its stored row could not be read (fetch failed); the seed was refused.`,
-      unreadable: `agent '${agentId}' was not confirmed as inserted, and its stored row could not be read (body stream broke off); the seed was refused.`,
-    } as const;
-    for (const read of Object.keys(unanswered) as Array<keyof typeof unanswered>) {
-      test(`remote-init:recovery-after-unanswered-read (${read}, ${name} administrator)`, () => {
-        const home = tempDir(`irh-read-${read}-${name}-`);
-        const result = refuse(home, principal, "duplicate", hub, "--admin-pass-file", { read });
-        expect(result.status, result.stdout + result.stderr).toBe(1);
-        expect(result.stderr).toBe([
-          "Notice: this command sends the admin credential given with --admin-pass-file to https://hub.invalid:9925, which is not a loopback address.",
-          `Error: ${unanswered[read]}`,
-          ...resumeLines(home, principal, hub),
-        ].join("\n") + "\n");
-        expect(result.ops.filter((op) => op.operation === "search_by_id").map((op) => op.authorization)).toEqual([basicOf(principal)]);
-        expect(result.stdout + result.stderr).not.toContain(registered);
-      }, 60_000);
-    }
-
-    test(`remote-init:stored-kind-refusal-prints-no-recovery (${name} administrator)`, () => {
-      const home = tempDir(`irh-surface-${name}-`);
-      const result = refuse(home, principal, "duplicate", hub, "--admin-pass-file", { read: "surface" });
-      const out = result.stdout + result.stderr;
-      expect(result.status, out).toBe(1);
-      expect(result.stderr).toContain(`agent '${agentId}' already exists with a stored kind that may not act (surface_principal_dormant), so the seed was refused.`);
-      expect(out).not.toContain("Fabric provisioning may already have completed");
-      expect(out).not.toContain(RECOVERY_PREFIX.trim());
-      expect(out).not.toContain(registered);
+    test(`remote-init:cli-provisions ${row.name} without --agent-id, and the first request is list_users`, () => {
+      const home = tempDir("irh-2d-cli-noid-");
+      const log = join(home, "ops.jsonl");
+      const args = ["init", "--target", row.target.replace(/\/$/, ""), "--ops-target", row.opsTarget, "--force",
+        "--cluster-admin-user", "cluster-east", "--cluster-admin-pass", "cluster-east-pass",
+        "--keys-dir", join(home, "keys"), "--no-mcp", "--skip-soul", "--skip-smoke", "--skip-hook", "--skip-claude-md"];
+      const script = fixtureScript(log, {}, `
+        const { program } = await import(${JSON.stringify(CLI)});
+        await program.parseAsync(${JSON.stringify(args)}, { from: "user" });
+      `);
+      spawnSync(process.execPath, ["-e", script], { cwd: home, env: cleanEnv(home), encoding: "utf8", timeout: 30_000 });
+      const first = opsOf(log)[0];
+      expect(first?.operation).toBe("list_users");
     }, 60_000);
   }
 });

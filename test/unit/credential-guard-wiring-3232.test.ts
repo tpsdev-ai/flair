@@ -17,12 +17,14 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import {
   ApiRequestOutcomeUnknown,
+  adminPassSource,
   applyAdminPassFile,
   authedRequest,
+  recordProvisionedAdminPass,
   resetIdentityOverrideNotices,
   resetOperatorAdminPasses,
 } from "../../src/lib/auth-resolve.ts";
-import { forgetCommandInstanceGuards, InstanceGuardRefusal, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
+import { forgetCommandInstanceGuards, InstanceGuardRefusal, PROVISIONED_ADMIN_SOURCE, resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
 import { LSOF_PATH, PS_PATH } from "../../src/lib/listener-table.ts";
 import {
   credentialOpsUrl,
@@ -227,6 +229,27 @@ describe("where an explicit admin password came from decides a remote destinatio
     const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { ...REMOTE, explicitAdminPass: "stub-pass", keysDir: tempDir("flair-3232-1b-keys-") }));
     expect(refusal.actor).toBe("the admin credential from FLAIR_ADMIN_PASS");
     expect(refusal.remedy).toBe("Give this command the remote instance's admin password with --admin-pass-file <path>.");
+    expect(calls).toEqual([]);
+  });
+
+  test("a password Fabric provisioning recorded answers the provisioning source", () => {
+    recordProvisionedAdminPass("stub-pass");
+    expect(adminPassSource("stub-pass")).toBe(PROVISIONED_ADMIN_SOURCE);
+  });
+
+  test("the same password given with a flag answers the flag", () => {
+    const opts: { adminPass?: string; adminPassFile?: string } = { adminPass: "stub-pass" };
+    applyAdminPassFile(opts);
+    recordProvisionedAdminPass("stub-pass");
+    expect(adminPassSource("stub-pass")).toBe("--admin-pass");
+  });
+
+  test("a password that was not recorded stays ambient", async () => {
+    expect(adminPassSource("stub-pass")).toBe("~/.flair/admin-pass");
+    recordProvisionedAdminPass("another-pass");
+    const calls = recordFetch();
+    const refusal = await refusalOf(authedRequest("GET", "/Agent", undefined, { ...REMOTE, explicitAdminPass: "stub-pass", keysDir: tempDir("flair-3232-1b-keys-") }));
+    expect(refusal.actor).toBe("the admin credential from ~/.flair/admin-pass");
     expect(calls).toEqual([]);
   });
 

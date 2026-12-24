@@ -22,17 +22,20 @@ import {
 } from "../lib/init-admin-pass.js";
 import {
   checkCreationDestination,
+  creationDestinationProblem,
   insertAgentViaAdminMutation,
   prepareAgentCreation,
+  prepareAgentCreationAfterDeployment,
   printCreationUnconfirmed,
   printCreationNotSent,
   printServerUpgradeRequired,
+  type AgentCreationOutcome,
 } from "../lib/agent-creation.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
 import { readStoredAgentRow } from "../lib/agent-home.js";
 import { storedAgentKeyMatches } from "../lib/agent-public-key.js";
 import { instanceOpsFetcher, type InstanceCredential } from "../lib/instance-credential-send.js";
-import { decideCredentialDestination, InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
+import { decideCredentialDestination, InstanceGuardRefusal, PROVISIONED_ADMIN_SOURCE } from "../lib/guarded-instance-fetch.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { mcpServerSpec, unpinnedSpecWarning } from "../lib/mcp-spec.js";
@@ -48,7 +51,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { ensureAgentKeysDir, readAgentKeyForReuse, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { stageRemoteAdminPassword, type RemoteAdminPassStage } from "../lib/remote-admin-pass.js";
-import type { AgentInsertAttempt, FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
+import type { FabricProvisionHooks, ProvisionedFabricPrincipal } from "../cli.js";
 
 import { join, resolve } from "node:path";
 import { localPortState, readinessDial } from "../lib/init-tcp-probe.js";
@@ -552,9 +555,8 @@ const CLUSTER_ADMIN_PASSWORD_FILE_ARG = '"${cluster_admin_password_file:?set the
  * command again, or else the guard's remedy verbatim; then how to resume
  * afterwards as the selected administrator. A refusal the send check raises
  * during the send, before anything is transmitted (a proxy variable, the
- * local listener check), still gets the command, after
- * unverifiedRegistrationError's line saying to correct it first. Nothing is
- * retried here.
+ * local listener check), still gets the command, after the failure's line
+ * saying to correct it first. Nothing is retried here.
  */
 export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, opts: RemoteInitLaterOptions): string[] {
   const savedPassFile = join(resolveHome(), ".tps", "secrets", "flair-fabric-hdb");
@@ -591,52 +593,87 @@ export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, o
   ];
 }
 
+/** Whether `unverifiedRegistrationRecovery` prints a resume command. */
+function recoveryPrintsCommand(lines: readonly string[]): boolean {
+  return lines.some((line) => line.startsWith("    FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init"));
+}
+
 /**
- * flair#2084 — the error lines before unverifiedRegistrationRecovery's, or
- * undefined when `err` is neither an unverified nor an unknown registration.
- * These error lines omit the guard's remedy, which can instruct the operator
- * to repeat provisioning. The recovery supplies the applicable endpoint
- * correction. When the recovery prints a resume command, the refusal is
- * named by its reason, and a refusal the send check raised during the send,
- * before anything was transmitted (a proxy variable, or the local listener
- * check), is to be corrected first. When it prints none, only the first line is returned: the
- * recovery then describes the endpoint refusal a --admin-pass-file password
- * would meet, and its correction, in place of the refusal this read met.
+ * Print a provisioning run's registration failure, then RECOVERY, and exit 1.
+ * With `correctBefore`, the correction line follows the first line only
+ * when RECOVERY prints a resume command; a recovery that prints none already
+ * describes the correction. The wait lets a piped or backpressured stderr
+ * drain first.
  */
-export function unverifiedRegistrationError(
-  err: unknown,
+async function failProvisionedRegistration(
+  firstLine: string,
+  principal: RemoteInitPrincipal,
+  opts: RemoteInitLaterOptions,
+  correctBefore = false,
+): Promise<never> {
+  const recovery = unverifiedRegistrationRecovery(principal, opts);
+  console.error(firstLine);
+  if (correctBefore && recoveryPrintsCommand(recovery)) console.error("  Correct that before resuming.");
+  for (const line of recovery) console.error(line);
+  await new Promise<void>((resolve) => {
+    process.stderr.write("", () => resolve());
+  });
+  process.exit(1);
+}
+
+/** Return when a provisioning run's `insertAgent` stored the agent; report any other answer and exit 1. */
+async function reportProvisionedInsert(
+  created: AgentCreationOutcome,
   agentId: string,
-  endpoints: { baseUrl: string; opsUrl: string },
-  adminPass: string,
-): string[] | undefined {
-  const flags = err as { seedUnverified?: unknown; insertOutcomeUnknown?: unknown; insertAttempts?: AgentInsertAttempt[]; guardRefusal?: unknown } | null;
-  if (flags?.insertOutcomeUnknown === true) {
-    const attempts = flags.insertAttempts ?? [];
-    return [attempts.some((a) => a.answered)
-      ? `Error: the registration of agent '${agentId}' is unknown: its operations API insert was inconclusive ` +
-        `(${attempts.map((a, i) => `attempt ${i + 1} ${a.outcome}`).join("; ")}), so it may have landed.`
-      : `Error: the registration of agent '${agentId}' is unknown: its operations API insert got no answer, so it may have landed.`];
+  origin: string,
+  privPath: string,
+  principal: RemoteInitPrincipal,
+  opts: RemoteInitLaterOptions,
+): Promise<void> {
+  if (created.kind === "inserted") return;
+  if (created.kind === "refused") {
+    if (created.status === 409 && created.code === "agent_already_exists") {
+      console.error(
+        `Error: agent '${agentId}' already exists on ${origin}, and init could not match its stored key to ${privPath}. ` +
+          "Its row was not changed. Use --keys-dir with that agent's own key, or choose another --agent-id.",
+      );
+      process.exit(1);
+    }
+    console.error(
+      `Error: ${origin} refused to register agent '${agentId}' (HTTP ${created.status} ${created.code}).` + bootstrapRefusal(created.code) +
+        ` Private key: ${privPath}`,
+    );
+    process.exit(1);
   }
-  if (flags?.seedUnverified !== true) return undefined;
-  const refusal = flags.guardRefusal;
-  if (!(refusal instanceof InstanceGuardRefusal)) return [`Error: ${(err as Error).message}`];
-  const lines = [`Error: agent '${agentId}' was not confirmed as inserted, and its stored row could not be read; the seed was refused.`];
-  const destination = { httpUrl: endpoints.baseUrl, opsUrl: endpoints.opsUrl };
-  if (decideCredentialDestination("--admin-pass-file", destination).kind === "refused") return lines;
-  lines.push(`  That read was refused before it was sent: ${refusal.actor} ${refusal.state}.`);
-  if (decideCredentialDestination(adminPassSource(adminPass), destination).kind !== "refused") {
-    lines.push("  Correct that before resuming: if verification is needed again, the same check applies.");
+  if (created.kind === "not_sent") {
+    return failProvisionedRegistration(
+      `Error: the request to register agent '${agentId}' on ${origin} was not sent: ${created.reason ?? "the request was refused"}.`,
+      principal,
+      opts,
+      true,
+    );
   }
-  return lines;
+  if (created.kind === "unconfirmed" && created.noCommand === true) {
+    return failProvisionedRegistration(
+      `Error: ${origin} did not accept the command that creates the agent. Agent '${agentId}' was not registered.`,
+      principal,
+      opts,
+    );
+  }
+  return failProvisionedRegistration(
+    `Error: the registration of agent '${agentId}' on ${origin} is unknown (${created.kind === "unconfirmed" ? created.observed : "unexpected effect"}), so it may have landed.`,
+    principal,
+    opts,
+  );
 }
 
 /**
  * The calls a `flair init` run makes after provisioning. On the provisioning
  * leg they are the flair_agent role and shared agent user (plus the
  * flair_pair_initiator role and the federation-instance reconcile with
- * `--remote`), the agent seed with `--agent-id`, the org-wide skill seed and
- * the verification read; every one authenticates as the `principal`
- * provisioning returned. On the already-running-instance leg only the
+ * `--remote`), the agent preparation and registration with `--agent-id`, the
+ * org-wide skill seed and the verification read; every one authenticates as
+ * the `principal` provisioning returned. On the already-running-instance leg only the
  * `/Health` connectivity check sends no Authorization header; the other calls
  * authenticate as that principal too.
  */
@@ -663,12 +700,11 @@ export async function finishRemoteInit(
   // Agent writes.
   await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass, skillFetch);
 
-  // flair#2084 — record the label adminPassSource selects for this password
-  // when neither --admin-pass nor --admin-pass-file gave it: the administrator
-  // and password file unverifiedRegistrationRecovery selects. It is recorded
-  // even when a matching flag takes precedence. A guard refusal that names a
-  // credential names it by the label adminPassSource selects.
-  if (provisioningLeg) recordProvisionedAdminPass(adminPass, principal);
+  // flair#3489 — record the provisioning source for this password once the
+  // cluster accepted it, so the credential guard counts it as operator-supplied:
+  // it may go to a remote https instance, and a notice on stderr names that
+  // instance's origin. It is recorded even when a matching flag takes precedence.
+  if (provisioningLeg) recordProvisionedAdminPass(adminPass);
 
   if (provisioningLeg) {
     // Hub instances (--remote) receive federation pair requests and need
@@ -738,31 +774,80 @@ export async function finishRemoteInit(
       privPath = agentPrivPath;
       const pubPath = pubKeyPath(agentId, keysDir);
 
-      const reusedPublicKey = provisioningLeg ? null : await reusableAgentPublicKey(creationTarget, agentId, keysDir, agentPrivPath);
-      if (!provisioningLeg && reusedPublicKey === null) {
-        const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
-        if (prepared.kind === "upgrade_required") {
-          printServerUpgradeRequired(baseUrl, "prepare");
-          process.exit(1);
-        }
-        if (prepared.kind === "refused") {
-          console.error(
-            `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}).` + bootstrapRefusal(prepared.code),
-          );
-          process.exit(1);
-        }
-        if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
-          if (prepared.kind === "not_sent") {
-            printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+      const origin = new URL(baseUrl).origin;
+      const reusedPublicKey = await reusableAgentPublicKey(creationTarget, agentId, keysDir, agentPrivPath);
+      // The mode the preparation answered; the already-running-instance leg prepares for bootstrap.
+      let creationMode: "bootstrap" | "ordinary" = "bootstrap";
+      if (reusedPublicKey === null) {
+        if (provisioningLeg) {
+          const prepared = await prepareAgentCreationAfterDeployment(creationTarget, agentId);
+          if (prepared.kind !== "prepared") {
+            switch (prepared.kind) {
+              case "upgrade_required":
+                await failProvisionedRegistration(
+                  `Error: ${origin} does not accept the administrator command that creates agents, 30 seconds after the deployment. Agent '${agentId}' was not registered.`,
+                  principal,
+                  opts,
+                );
+                break;
+              case "refused":
+                console.error(
+                  `Error: ${origin} refused to prepare agent '${agentId}' (HTTP ${prepared.status} ${prepared.code}). Agent '${agentId}' was not registered.`,
+                );
+                break;
+              case "not_sent":
+                await failProvisionedRegistration(
+                  `Error: the request to register agent '${agentId}' on ${origin} was not sent: ` +
+                    `${prepared.reason ?? "the preparation request was refused"}.`,
+                  principal,
+                  opts,
+                  true,
+                );
+                break;
+              case "unconfirmed":
+                await failProvisionedRegistration(
+                  `Error: could not confirm the preparation of agent '${agentId}' on ${origin} (${prepared.observed}). Agent '${agentId}' was not registered.`,
+                  principal,
+                  opts,
+                );
+                break;
+            }
             process.exit(1);
           }
-          printCreationUnconfirmed(
-            "the preparation read",
-            agentId,
-            creationTarget,
-            prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
-          );
-          process.exit(1);
+          if (prepared.mode === null) {
+            await failProvisionedRegistration(
+              `Error: could not confirm the preparation of agent '${agentId}' on ${origin} (a prepare answer without a creation mode). Agent '${agentId}' was not registered.`,
+              principal,
+              opts,
+            );
+            process.exit(1);
+          }
+          creationMode = prepared.mode;
+        } else {
+          const prepared = await prepareAgentCreation(creationTarget, agentId, "bootstrap");
+          if (prepared.kind === "upgrade_required") {
+            printServerUpgradeRequired(baseUrl, "prepare");
+            process.exit(1);
+          }
+          if (prepared.kind === "refused") {
+            console.error(
+              `Error: the server refused to prepare principal '${agentId}' for bootstrap (HTTP ${prepared.status} ${prepared.code}).` + bootstrapRefusal(prepared.code),
+            );
+            process.exit(1);
+          }
+          if (prepared.kind !== "prepared" || prepared.mode !== "bootstrap") {
+            if (prepared.kind === "not_sent") {
+              printCreationNotSent("preparation", prepared.refusal ?? prepared.remedy);
+              process.exit(1);
+            }
+            printCreationUnconfirmed(
+              "the preparation read",
+              agentId,
+              creationTarget,
+              prepared.kind === "unconfirmed" ? prepared.observed : "unexpected mode",
+            );
+            process.exit(1);
+          }
         }
       }
 
@@ -798,22 +883,8 @@ export async function finishRemoteInit(
       } else {
         console.log(`Seeding agent '${agentId}' on ${baseUrl}...`);
         if (provisioningLeg) {
-          try {
-            await cli.seedAgentWithLocalHome(opsUrl, agentId, pubKeyB64url, adminUser, adminPass, undefined, undefined, baseUrl);
-          } catch (err) {
-            // flair#2084 — on the provisioning leg, a registration init could
-            // neither confirm nor read back, or whose insert outcome is unknown (no
-            // answer, or a failed retry after an attempt that may have landed), is
-            // refused with the recovery for the administrator this run selected.
-            const lines = unverifiedRegistrationError(err, agentId, opts, adminPass);
-            if (lines === undefined) throw err;
-            for (const line of [...lines, ...unverifiedRegistrationRecovery(principal, opts)]) console.error(line);
-            // Let the recovery reach a piped or backpressured stderr before exiting.
-            await new Promise<void>((resolve) => {
-              process.stderr.write("", () => resolve());
-            });
-            process.exit(1);
-          }
+          const created = await insertAgentViaAdminMutation(creationTarget, agentId, creationMode, pubKeyB64url!);
+          await reportProvisionedInsert(created, agentId, origin, agentPrivPath, principal, opts);
         } else {
           const created = await insertAgentViaAdminMutation(creationTarget, agentId, "bootstrap", pubKeyB64url!);
           if (created.kind === "refused") {
@@ -968,6 +1039,21 @@ addAdminPassOptions(
           console.error("Error: --force is required with --target/--ops-target (remote init provisions a live Fabric instance)");
           console.error("  Pass --force to confirm this is intended.");
           process.exit(1);
+        }
+
+        // flair#3489 — the endpoint check runs before the first cluster write.
+        // The credential is the one provisioning selects, so it is named here
+        // rather than derived from a password not yet recorded.
+        if (agentId) {
+          const problem = creationDestinationProblem(
+            { httpUrl: baseUrl, opsUrl, adminUser: clusterAdminUser, adminPass: clusterAdminPass },
+            PROVISIONED_ADMIN_SOURCE,
+          );
+          if (problem !== null) {
+            console.error(`Error: agent '${agentId}' cannot be registered on this target. ${problem.text}`);
+            console.error("  The cluster was not changed.");
+            process.exit(1);
+          }
         }
 
         // Generate flair admin pass if not provided

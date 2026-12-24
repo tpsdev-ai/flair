@@ -72,7 +72,7 @@ export type AgentAdminMutationPostResult =
   | { readonly kind: "untyped_status"; readonly status: number }
   | { readonly kind: "redirect"; readonly status: number }
   | { readonly kind: "transport_error"; readonly reason: string; readonly status?: number }
-  | { readonly kind: "not_sent"; readonly remedy: string; readonly refusal: string }
+  | { readonly kind: "not_sent"; readonly remedy: string; readonly refusal: string; readonly reason: string }
   | { readonly kind: "malformed_success"; readonly status: number };
 
 export interface PostAgentAdminMutationOptions {
@@ -140,8 +140,12 @@ export async function postAgentAdminMutation(opts: PostAgentAdminMutationOptions
     });
   } catch (err) {
     // A guard refusal happens before the request leaves this process: it is
-    // neither a connection failure nor an unknown outcome.
-    if (err instanceof InstanceGuardRefusal) return { kind: "not_sent", remedy: err.remedy, refusal: err.message };
+    // neither a connection failure nor an unknown outcome. `reason` is the
+    // refusal's actor and state; `remedy` is kept apart for callers that
+    // print their own next step.
+    if (err instanceof InstanceGuardRefusal) {
+      return { kind: "not_sent", remedy: err.remedy, refusal: err.message, reason: `${err.actor} ${err.state}` };
+    }
     return { kind: "transport_error", reason: fetchErrorLabel(err) };
   }
 

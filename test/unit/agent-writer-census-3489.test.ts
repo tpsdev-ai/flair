@@ -35,7 +35,7 @@ interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: 
 
 const ADMIN_MUTATION_CLIENT_RE = /postAgentAdminMutation\(\{/g;
 /** The calls onto the creation helpers, which themselves send the typed commands. */
-const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|insertAgentViaAdminMutation|addPrincipalViaAdminMutation|insertIdpPrincipalViaAdminMutation)\(/g;
+const CREATION_CLIENT_RE = /\b(?:prepareAgentCreation|prepareAgentCreationAfterDeployment|insertAgentViaAdminMutation|addPrincipalViaAdminMutation|insertIdpPrincipalViaAdminMutation)\(/g;
 /** The rotation command's two typed calls: its preparation and the version-bound rotation. */
 const ROTATION_CLIENT_RE = /\b(?:prepareAgentRotation|rotateAgentKey)\(/g;
 /** The removal command's typed calls: its two preparations and the version-bound removal. */
@@ -169,7 +169,7 @@ const TABLE: Row[] = [
   { file: "src/commands/agent.ts", kind: "rotation-client", sites: 2, label: "agent rotate-key's prepare and rotateKey", status: "converted-slice-2b-ii" },
   { file: "src/commands/agent.ts", kind: "removal-client", sites: 4, label: "agent remove's two preparations, its later reads for an id with no Agent row, and its removal", status: "converted-slice-2b-ii" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-delete", sites: 1, label: "the removal command's one staged delete", status: "converted-slice-2b-ii" },
-  { file: "src/commands/init.ts", kind: "creation-client", sites: 4, label: "local and remote init's bootstrap prepare and insert", status: "converted-slice-2b-i" },
+  { file: "src/commands/init.ts", kind: "creation-client", sites: 6, label: "local, remote and Fabric init's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/import.ts", kind: "creation-client", sites: 2, label: "import's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/lib/agent-creation.ts", kind: "admin-mutation-client", sites: 6, label: "administrator-command sends: prepare, insertAgent, addPrincipal, insertIdpPrincipal, rotateKey, remove", status: "converted-slice-2b-i" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-create", sites: 1, label: "the insert commands' one staged create", status: "converted-slice-2b-i" },

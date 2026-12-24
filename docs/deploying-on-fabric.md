@@ -58,6 +58,13 @@ flair init --target https://<cluster>.<org>.harperfabric.com \
 - `--force` is required — this writes to a live instance.
 - `--remote` marks it a federation **hub** and creates the `flair_pair_initiator` role;
   without it, pairing later fails role-not-found.
+- `--agent-id <id>` registers that agent through the server's administrator command. It
+  needs `https`, or `http` on `127.0.0.1` or `localhost`, with one host for both
+  endpoints (`127.0.0.1` and `localhost` count as one), and a target without a path.
+  With an existing id, init goes on only when the stored key is the local one. When the
+  result is unknown, init prints a command that resumes without provisioning again. If
+  the instance already has other agents and this one was not stored, that command stops
+  and names `flair agent add`.
 - Before attempting to set `admin`'s password, init saves the chosen or generated
   password locally in a mode-`0600` file; `--flair-admin-pass` chooses your own. The
   final credential path is `~/.tps/secrets/flair-fabric-hdb`. Init attempts this save
@@ -150,6 +157,7 @@ flair init --target https://<cluster>.<org>.harperfabric.com \
 
 **Pass `--ops-target <url>` explicitly** (or set `FLAIR_OPS_TARGET`) on any command that
 touches the ops API: `init --target`, `agent add --target`, `federation token --target`.
+`--agent-id` does not accept a target with a path segment.
 
 Precedence: `--target` > `--url` > `FLAIR_TARGET` > `FLAIR_URL` > localhost. For ops:
 `--ops-target` > `FLAIR_OPS_TARGET` > derived > localhost.
