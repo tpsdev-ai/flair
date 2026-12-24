@@ -159,6 +159,8 @@ interface TableSpec {
   mut: string;
   /** The owner can PATCH an ordinary field of its own row (false for tables whose own rule refuses it). */
   ownerPatchable: boolean;
+  /** A path takes the whole id, with no format or attribute suffix (resources/WorkspaceState.ts, flair#3557). */
+  wholeIdPath?: true;
   idFor: (n: string, ownerId: string) => string;
   row: (id: string, ownerId: string) => Record<string, any>;
 }
@@ -187,7 +189,7 @@ const SPECS: TableSpec[] = [
     row: (id, o) => ({ id, from: o, to: "osw-recipient", kind: "text", body: "orig", state: "pending", createdAt: NOW }) },
   { table: "OrgEvent", pk: "id", mut: "summary", ownerPatchable: true, idFor: (n) => `osw-oe-${n}`,
     row: (id, o) => ({ id, authorId: o, kind: "k", summary: "orig", createdAt: NOW }) },
-  { table: "WorkspaceState", pk: "id", mut: "ref", ownerPatchable: true, idFor: (n) => `osw-ws-${n}`,
+  { table: "WorkspaceState", pk: "id", mut: "ref", ownerPatchable: true, wholeIdPath: true, idFor: (n) => `osw-ws-${n}`,
     row: (id, o) => ({ id, agentId: o, ref: "orig", provider: "git", timestamp: NOW, createdAt: NOW }) },
   // Presence uses fresh ids for other rows and reuses caller.id for the caller's row.
   { table: "Presence", pk: "agentId", mut: "activity", ownerPatchable: true, idFor: (n) => `osw-presence-${n}`,
@@ -199,6 +201,7 @@ const ownerIsKey = (s: TableSpec) => ownerFieldOf(s) === s.pk;
 
 const COLLECTION_REFUSAL = (t: string) => ({ error: `forbidden: a non-admin write to ${t} must address one record by its id` });
 const RECORD_REFUSAL = (t: string) => ({ error: `forbidden: cannot modify ${t} owned by another principal` });
+const ID_REFUSAL = { error: "write_id_not_addressed", message: "a write may name only the record it addresses" };
 
 /** A write body for `row` with the ordinary field changed, the owner field kept or left out. */
 function changed(s: TableSpec, row: Record<string, any>, ownerInBody: boolean): Record<string, any> {
@@ -226,6 +229,12 @@ interface Shape {
   slashId?: boolean;
   /** The request also names the caller's own row, which must be left unchanged too. */
   namesOwnRow?: boolean;
+  /**
+   * The answer of a `wholeIdPath` table, where the suffixed path names a row
+   * that does not exist rather than the seeded one: its status, and its body
+   * when that is one fixed value.
+   */
+  wholeId?: { status: number; body?: unknown };
   build: (f: Fixture, ownerInBody: boolean) => { method: string; path: string; body?: unknown };
 }
 
@@ -264,17 +273,22 @@ const SHAPES: Shape[] = [
   // ── Addressed to one record owned by another principal ────────────────────
   { label: "PATCH by id", refusal: "record",
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${e(f.otherId)}`, body: { [f.s.mut]: "changed" } }) },
-  { label: "PATCH by id with a format suffix", refusal: "record",
+  // An agent's PATCH does not create a row.
+  { label: "PATCH by id with a format suffix", refusal: "record", wholeId: { status: 404 },
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${e(f.otherId)}.json`, body: { [f.s.mut]: "changed" } }) },
-  { label: "PATCH by id with an attribute suffix", refusal: "record",
+  { label: "PATCH by id with an attribute suffix", refusal: "record", wholeId: { status: 404 },
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${e(f.otherId)}.${f.s.mut}`, body: { [f.s.mut]: "changed" } }) },
-  { label: "PUT by id with a format suffix", refusal: "record", ownerInBody: false,
+  // The body's id is not the whole addressed id.
+  { label: "PUT by id with a format suffix", refusal: "record", ownerInBody: false, wholeId: { status: 403, body: ID_REFUSAL },
     build: (f, o) => ({ method: "PUT", path: `/${f.s.table}/${e(f.otherId)}.json`, body: changed(f.s, f.other, o) }) },
+  // The body is a bare value, so the row it would create names no owner.
   { label: "PUT by id with an attribute suffix", refusal: "record",
+    wholeId: { status: 403, body: { error: "forbidden: cannot write workspace state for another agent" } },
     build: (f) => ({ method: "PUT", path: `/${f.s.table}/${e(f.otherId)}.${f.s.mut}`, body: "changed" }) },
-  { label: "POST by id with a format suffix", refusal: "record", ownerInBody: false,
+  { label: "POST by id with a format suffix", refusal: "record", ownerInBody: false, wholeId: { status: 403, body: ID_REFUSAL },
     build: (f, o) => ({ method: "POST", path: `/${f.s.table}/${e(f.otherId)}.json`, body: changed(f.s, f.other, o) }) },
-  { label: "DELETE by id with a format suffix", refusal: "record",
+  // Deleting a row that does not exist answers like any delete.
+  { label: "DELETE by id with a format suffix", refusal: "record", wholeId: { status: 200, body: true },
     build: (f) => ({ method: "DELETE", path: `/${f.s.table}/${e(f.otherId)}.json` }) },
   { label: "PATCH by an id that contains a slash", refusal: "record", slashId: true,
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${f.otherId}`, body: { [f.s.mut]: "changed" } }) },
@@ -305,6 +319,7 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
     for (const a of [owner, caller]) {
       await seed("Agent", { id: a.id, name: a.id, role: "agent", admin: false, publicKey: a.publicKey, createdAt: NOW });
     }
+    await seed("Agent", { id: `${caller.id}-2`, name: "second", role: "agent", publicKey: mkAgent("second").publicKey, createdAt: NOW });
     await seed("Agent", { id: adminAgent.id, name: adminAgent.id, role: "admin", publicKey: adminAgent.publicKey, createdAt: NOW });
   }, 240_000);
 
@@ -314,7 +329,9 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
     describe(s.table, () => {
       for (const shape of SHAPES) {
         const variant = shape.ownerInBody === undefined ? "" : shape.ownerInBody ? " (owner field in body)" : " (no owner field in body)";
-        test(`${s.table}: ${shape.label}${variant} is refused with 403 and leaves the target row unchanged`, async () => {
+        const whole = s.wholeIdPath ? shape.wholeId : undefined;
+        const outcome = whole ? `addresses the row of that whole id (${whole.status}) and leaves the row without the suffix unchanged` : "is refused with 403 and leaves the target row unchanged";
+        test(`${s.table}: ${shape.label}${variant} ${outcome}`, async () => {
           const f = await fixture(s, shape.slashId === true);
           const otherBefore = await storedRow(s.table, s.pk, f.otherId);
           const mineBefore = await storedRow(s.table, s.pk, f.mineId);
@@ -323,9 +340,9 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
           const r = shape.build(f, shape.ownerInBody === true);
           const res = await send(caller, r.method, r.path, r.body);
           const text = await res.text();
-          expect(res.status, `${r.method} ${r.path} returned ${res.status}: ${text.slice(0, 200)}`).toBe(403);
-          const expected = shape.refusal === "collection" ? COLLECTION_REFUSAL(s.table) : RECORD_REFUSAL(s.table);
-          expect(JSON.parse(text), `${r.method} ${r.path} answered with a different refusal`).toEqual(expected);
+          expect(res.status, `${r.method} ${r.path} returned ${res.status}: ${text.slice(0, 200)}`).toBe(whole?.status ?? 403);
+          const expected = whole ? whole.body : shape.refusal === "collection" ? COLLECTION_REFUSAL(s.table) : RECORD_REFUSAL(s.table);
+          if (expected !== undefined) expect(JSON.parse(text), `${r.method} ${r.path} answered with a different refusal`).toEqual(expected);
 
           expect(await storedRow(s.table, s.pk, f.otherId), `${s.table} row owned by another principal changed`).toEqual(otherBefore);
           if (shape.namesOwnRow) {
@@ -375,6 +392,14 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
       expect(await storedRow("Relationship", "id", literal.id), "the literally suffixed row owned by another principal changed").toEqual(literalBefore);
     }, 30_000);
 
+    test("WorkspaceState: the caller's PATCH by id with a format suffix is a 404 when no row has that whole id, and leaves the row without the suffix unchanged", async () => {
+      const f = await fixture(SPECS.find((x) => x.wholeIdPath)!);
+      const before = await storedRow(f.s.table, f.s.pk, f.mineId);
+      const res = await send(caller, "PATCH", `/${f.s.table}/${e(f.mineId)}.json`, { [f.s.mut]: "mine-by-suffix" });
+      expect(res.status, await res.text()).toBe(404);
+      expect(await storedRow(f.s.table, f.s.pk, f.mineId)).toEqual(before);
+    }, 30_000);
+
     for (const s of SPECS.filter((x) => x.ownerPatchable)) {
       test(`${s.table}: the caller's PATCH to its own record by id succeeds and persists`, async () => {
         const f = await fixture(s);
@@ -383,7 +408,7 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
         expect((await storedRow(s.table, s.pk, f.mineId))?.[s.mut]).toBe("mine-by-id");
       }, 30_000);
 
-      test(`${s.table}: the caller's PATCH to its own record by id with a format suffix succeeds and persists`, async () => {
+      if (!s.wholeIdPath) test(`${s.table}: the caller's PATCH to its own record by id with a format suffix succeeds and persists`, async () => {
         const f = await fixture(s);
         const res = await send(caller, "PATCH", `/${s.table}/${e(f.mineId)}.json`, { [s.mut]: "mine-by-suffix" });
         expect(res.status, `${s.table} own suffixed PATCH returned ${res.status}: ${await res.text()}`).toBeLessThan(300);
@@ -687,6 +712,139 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
       expect(res.status, `admin suffixed PATCH returned ${res.status}: ${await res.text()}`).toBeLessThan(300);
       expect((await storedRow("Relationship", "id", f.otherId))?.object).toBe("admin-edit");
     }, 30_000);
+  });
+
+  // ── WorkspaceState paths take the whole id (flair#3557) ───────────────────
+  describe("WorkspaceState: a ref with a format or attribute ending keeps its own row", () => {
+    for (const [who, agent] of [["an agent", caller], ["an administrator", adminAgent]] as const) {
+      // Harper also cuts at a name every JavaScript object has.
+      for (const ending of ["json", "csv", "cbor", "msgpack", "summary", "toString"]) {
+        test(`${who}: GET, PUT, PATCH and DELETE of <ref>.${ending} reach that row, and the row of <ref> stays as it was`, async () => {
+          const ref = `config-${randomUUID().slice(0, 8)}`;
+          const row = (r: string) => ({ id: `${agent.id}:${r}`, agentId: agent.id, ref: r, provider: "cli", summary: `state of ${r}`, timestamp: NOW, createdAt: NOW });
+          const base = row(ref);
+          const dotted = row(`${ref}.${ending}`);
+          const stored = (r: typeof base) => storedRow("WorkspaceState", "id", r.id);
+          const path = (r: typeof base) => `/WorkspaceState/${e(r.id)}`;
+          const ok = async (method: string, r: typeof base, body?: unknown) => {
+            const res = await send(agent, method, path(r), body);
+            const text = await res.text();
+            expect(res.status, `${method} ${path(r)}: ${text.slice(0, 200)}`).toBeLessThan(300);
+            return text;
+          };
+          await ok("PUT", base, base);
+          await ok("PUT", dotted, dotted);
+          expect(await stored(base)).toEqual(base);
+          expect(await stored(dotted)).toEqual(dotted);
+          expect(JSON.parse(await ok("GET", base))).toEqual(base);
+          expect(JSON.parse(await ok("GET", dotted))).toEqual(dotted);
+          await ok("PATCH", dotted, { phase: "review" });
+          expect(await stored(base)).toEqual(base);
+          expect(await stored(dotted)).toEqual({ ...dotted, phase: "review" });
+          await ok("DELETE", dotted);
+          expect(await stored(base)).toEqual(base);
+          expect(await stored(dotted)).toBeNull();
+        }, 30_000);
+      }
+    }
+
+    test("the Accept header selects the format and ?select one column, for a ref with a format ending", async () => {
+      const ref = `config-${randomUUID().slice(0, 8)}.json`;
+      const row = { id: `${caller.id}:${ref}`, agentId: caller.id, ref, provider: "cli", summary: "a,b", timestamp: NOW, createdAt: NOW };
+      const path = `/WorkspaceState/${e(row.id)}`;
+      expect((await send(caller, "PUT", path, row)).status).toBeLessThan(300);
+      const csv = await fetch(`${harper.httpURL}${path}`, { headers: { Accept: "text/csv", Authorization: ed25519Header(caller, "GET", path) } });
+      const csvText = await csv.text();
+      expect([csv.status, csv.headers.get("content-type")?.split(";")[0]], csvText.slice(0, 200)).toEqual([200, "text/csv"]);
+      expect(csvText).toContain(row.id);
+      const one = await send(caller, "GET", `${path}?select(summary)`);
+      expect([one.status, await one.text()]).toEqual([200, JSON.stringify("a,b")]);
+    }, 30_000);
+
+    test("PATCH of an id without a row: an agent gets 404, an administrator creates that row; the row before the dot stays", async () => {
+      const ref = `config-${randomUUID().slice(0, 8)}`;
+      const base = { id: `${caller.id}:${ref}`, agentId: caller.id, ref, provider: "cli", summary: "base", timestamp: NOW, createdAt: NOW };
+      expect((await send(caller, "PUT", `/WorkspaceState/${e(base.id)}`, base)).status).toBeLessThan(300);
+      const { id: _id, ...fields } = { ...base, ref: `${ref}.json`, summary: "dotted" };
+      const dottedId = `${base.id}.json`;
+      expect((await send(caller, "PATCH", `/WorkspaceState/${e(dottedId)}`, fields)).status).toBe(404);
+      expect(await storedRow("WorkspaceState", "id", dottedId)).toBeNull();
+      const res = await send(adminAgent, "PATCH", `/WorkspaceState/${e(dottedId)}`, fields);
+      expect(res.status, await res.text()).toBeLessThan(300);
+      expect(await storedRow("WorkspaceState", "id", dottedId)).toEqual({ id: dottedId, ...fields });
+      expect(await storedRow("WorkspaceState", "id", base.id)).toEqual(base);
+    }, 30_000);
+  });
+
+  describe("WorkspaceState: an agent's row id with a colon starts with its own agent id", () => {
+    const WS = "WorkspaceState";
+    const row = (id: unknown, agentId: string) => ({ id, agentId, ref: "r", provider: "cli", summary: "s", timestamp: NOW, createdAt: NOW });
+    const name = () => `r-${randomUUID().slice(0, 8)}`;
+    const REFUSAL = { error: "forbidden: a workspace row id with a colon must start with the caller's own agent id, as in <agent>:<ref>" };
+    const rowsWithRef = async (ref: string): Promise<any[]> => {
+      const res = await adminOp({ operation: "search_by_value", database: "flair", table: WS, search_attribute: "ref", search_value: ref, get_attributes: ["*"] });
+      return (await res.json()) as any[];
+    };
+
+    const refused: Array<[string, (id: string, ref: string) => { method: string; path: string; body: unknown }]> = [
+      ["POST with the id in the body", (id, ref) => ({ method: "POST", path: `/${WS}/`, body: { ...row(id, caller.id), ref } })],
+      ["POST with the id as a list of strings", (id, ref) => ({ method: "POST", path: `/${WS}/`, body: { ...row([id], caller.id), ref } })],
+      ["POST with the id in the body, to the collection under the caller's own id", (id, ref) => ({ method: "POST", path: `/${WS}/${e(`${caller.id}:own`)}/`, body: { ...row(id, caller.id), ref } })],
+      ["POST to the collection under the id", (id, ref) => ({ method: "POST", path: `/${WS}/${e(id)}/`, body: { ...row(undefined, caller.id), ref } })],
+      ["PUT with the id in the path and the body", (id, ref) => ({ method: "PUT", path: `/${WS}/${e(id)}`, body: { ...row(id, caller.id), ref } })],
+      ["PUT with the id in the path only", (id, ref) => ({ method: "PUT", path: `/${WS}/${e(id)}`, body: { ...row(undefined, caller.id), ref } })],
+    ];
+    // Stored agents, then text that is no stored agent's id; "feature/x" could not be one.
+    for (const prefix of [owner.id, `${caller.id}-2`, `${caller.id}-2:x`, "no-such-agent", `${caller.id}x`, "feature/x"]) {
+      for (const [label, build] of refused) {
+        test(`${label} under ${prefix} is refused with 403 and stores no row`, async () => {
+          const ref = name();
+          const r = build(`${prefix}:${ref}`, ref);
+          const res = await send(caller, r.method, r.path, r.body);
+          const text = await res.text();
+          expect(res.status, text.slice(0, 200)).toBe(403);
+          expect(JSON.parse(text)).toEqual(REFUSAL);
+          expect(await rowsWithRef(ref)).toEqual([]);
+        }, 30_000);
+      }
+    }
+
+    const at = "2026-12-23T21:08:05.123Z";
+    const allowed: Array<[string, (ref: string) => string]> = [
+      ["its own agent id", (ref) => `${caller.id}:${ref}`],
+      ["its own agent id and a ref with a colon", (ref) => `${caller.id}:${owner.id}:${ref}`],
+      ["an id without a colon", (ref) => `${owner.id}-${ref}`],
+      ["its own agent id, a dash and a timestamp", (ref) => `${caller.id}-pre-${owner.id}-${at}-${ref}`],
+    ];
+    for (const [label, idFor] of allowed) {
+      for (const method of ["POST", "PUT"]) {
+        test(`${method} with ${label} is stored`, async () => {
+          const want = row(idFor(name()), caller.id);
+          const res = await send(caller, method, method === "POST" ? `/${WS}/` : `/${WS}/${e(String(want.id))}`, want);
+          expect(res.status, await res.text()).toBeLessThan(300);
+          const { createdAt, ...stored } = (await storedRow(WS, "id", String(want.id)))!;
+          const { createdAt: _sent, ...sent } = want;
+          expect(stored).toEqual(sent);
+          expect(typeof createdAt).toBe("string");
+        }, 30_000);
+      }
+    }
+
+    test("POST without an id is stored under a generated one", async () => {
+      const ref = name();
+      const res = await send(caller, "POST", `/${WS}/`, { ref, provider: "cli" });
+      expect(res.status, await res.text()).toBeLessThan(300);
+      expect((await rowsWithRef(ref)).map((r) => r.agentId)).toEqual([caller.id]);
+    }, 30_000);
+
+    for (const method of ["POST", "PUT"]) {
+      test(`an administrator's ${method} under another agent's id is stored`, async () => {
+        const want = row(`${owner.id}:${name()}`, owner.id);
+        const res = await send(adminAgent, method, method === "POST" ? `/${WS}/` : `/${WS}/${e(String(want.id))}`, want);
+        expect(res.status, await res.text()).toBeLessThan(300);
+        expect(await storedRow(WS, "id", String(want.id))).toMatchObject({ id: want.id, agentId: owner.id, summary: "s" });
+      }, 30_000);
+    }
   });
 
   // ── Coverage self-check ─────────────────────────────────────────────────────
