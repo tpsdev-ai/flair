@@ -298,6 +298,7 @@ async function signIn(scope: string | undefined, principal: string = R.id): Prom
   const opsPort = Number(new URL(harper.opsURL).port);
   await provisionIdpIdentityMapping({
     opsPortOrUrl: opsPort,
+    servedOrigin: harper.httpURL,
     adminUser: harper.admin.username,
     adminPass: harper.admin.password,
     principal,
