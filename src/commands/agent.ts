@@ -1147,7 +1147,7 @@ export function register(program: Command): void {
           : "If the id was added again since, do not run this command again: the next run would remove that new agent.");
       // What a missing row means depends on the step that failed. This is for a
       // run that removed no Agent row; an unconfirmed `remove` has its own words.
-      const lookThenRun = `${lookForNewAgent} If no row is stored, there is no Agent row left to remove: the next run looks for rows and key files left for the id.`;
+      const lookThenRun = `${lookForNewAgent} If no row is stored, there is no Agent row left to remove: the next run looks for rows left for the id.`;
 
       // Prepare BEFORE the prompt: the server's own read decides whether the row
       // exists and answers the version a removal must carry. An older server

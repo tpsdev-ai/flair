@@ -48,7 +48,7 @@ const LOOK_BEFORE = "Look at the row before you run this command again: " +
   "(set FLAIR_ADMIN_USER to 'admin' and FLAIR_ADMIN_PASS to its password, and unset FLAIR_TOKEN). ";
 const LOOK_FOR_NEW = `${LOOK_BEFORE}This run read the agent created at 2026-12-01T10:00:00.000Z. ` +
   "If the row shows another time, do not run this command again: it can be a new agent, and the next run would remove it.";
-const NONE_LEFT = " If no row is stored, there is no Agent row left to remove: the next run looks for rows and key files left for the id.";
+const NONE_LEFT = " If no row is stored, there is no Agent row left to remove: the next run looks for rows left for the id.";
 const LOOK_THEN_RUN = LOOK_FOR_NEW + NONE_LEFT;
 const LOOK_FOR_NONE = `${LOOK_BEFORE}An earlier read in this run found no Agent row. If one is stored now, do not run this command again: it was added since, and the next run would remove it.`;
 const LOOK_AT_ADDED = `${LOOK_BEFORE}The row was added after this run found none. If that agent must stay, do not run this command again: the next run would remove it.`;
