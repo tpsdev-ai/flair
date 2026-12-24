@@ -184,8 +184,6 @@ function pauseResult(point: string): string | null {
 
 /**
  * Wait, bounded, until the pause point has created `released.<point>` empty.
- * It creates `paused` before `released`, so `paused` alone does not mean the
- * release marker exists yet.
  */
 async function waitForEmptyRelease(point: string): Promise<void> {
   const deadline = Date.now() + RELEASE_ACK_BOUND_MS;

@@ -83,8 +83,8 @@ async function putRow(harper: HarperInstance, row: Record<string, unknown>): Pro
   const res = await adminOp(harper, { operation: "put", database: "flair", table: "Memory", records: [row] });
   return res.status;
 }
-/** The start time a paused attempt was given, as the pause recorded it. The
- *  marker file exists before its content is written, so poll until it parses. */
+/** The start time a paused attempt was given, as the pause recorded it: poll
+ *  until the marker exists and carries one. */
 async function pausedStart(point: string, timeoutMs = 20_000): Promise<number> {
   const path = join(pauseDir, `paused.${point}`);
   const deadline = Date.now() + timeoutMs;
@@ -716,8 +716,8 @@ describe("flair#3491 — a write-back held 11 s (real Harper)", () => {
     expect(competingVersion, "the competing write is stored at a version").not.toBeNull();
     // Reset before the hold: the first attempt times out at its 20 s pause limit,
     // and its retry must find the point armed. That attempt keeps only its
-    // `paused` and `released` descriptors open, so removing the three markers and
-    // arming the point again gives the point to the retry.
+    // `released` descriptor open, so removing the three markers and arming the
+    // point again gives the point to the retry.
     for (const name of ["claimed", "paused", "released"]) rmSync(marker(name), { force: true });
     writeFileSync(marker("arm"), "");
     await new Promise((resolve) => setTimeout(resolve, HOLD_MS));

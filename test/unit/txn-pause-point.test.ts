@@ -6,8 +6,12 @@
  * pause behaviour, while malformed names throw before the gate.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
 import { tmpdir } from "node:os";
+import * as path from "node:path";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -208,6 +212,94 @@ describe("pause filesystem refusals", () => {
     });
   }
 
+});
+
+describe("the paused marker is complete when it appears", () => {
+  const POINT = "supersede-close";
+  const snapshot = { id: "seeded" };
+  type Step = (call: string, args: unknown[], run: () => unknown) => unknown;
+  /** The module's own source with each of its `node:fs` calls going through `step`. */
+  function load(step: Step): { txnPausePoint: typeof txnPausePoint; txnPausePointSync: typeof txnPausePointSync; open: Set<unknown> } {
+    const source = readFileSync(fileURLToPath(new URL("../../resources/txn-pause-point.ts", import.meta.url)), "utf8");
+    const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+    const open = new Set<unknown>(); // the descriptors the module has not closed
+    const watched = Object.fromEntries(Object.entries(fs).map(([call, original]) => [call, typeof original !== "function" ? original
+      : (...args: unknown[]) => step(call, args, () => {
+        const result = (original as (...a: unknown[]) => unknown)(...args);
+        if (call === "openSync") open.add(result);
+        if (call === "closeSync") open.delete(args[0]);
+        return result;
+      })]));
+    const modules: Record<string, unknown> = { "node:fs": watched, "node:crypto": crypto, "node:os": os, "node:path": path };
+    const exported = { open } as ReturnType<typeof load>;
+    new Function("exports", "require", code)(exported, (name: string) => modules[name]);
+    return exported;
+  }
+
+  for (const form of ["txnPausePoint", "txnPausePointSync"] as const) {
+    it(`${form}: after no file call is it there without its content, or before the released marker`, async () => {
+      arm();
+      const seen = new Set<string>();
+      const hook = load((_call, _args, run) => {
+        const result = run();
+        if (existsSync(join(dir, `paused.${POINT}`))) {
+          seen.add(`${readFileSync(join(dir, `paused.${POINT}`), "utf8")} released: ${existsSync(join(dir, `released.${POINT}`))}`);
+        }
+        return result;
+      });
+      await hook[form](POINT, env(), 0, snapshot);
+      expect([...seen]).toEqual([`${JSON.stringify(snapshot)} released: true`]);
+      expect(readdirSync(dir).sort()).toEqual([`claimed.${POINT}`, `paused.${POINT}`, `released.${POINT}`]);
+      expect(fs.statSync(join(dir, `paused.${POINT}`)).mode & 0o777).toBe(0o600);
+      expect(hook.open.size).toBe(0);
+    });
+
+    it(`${form}: a file call that fails before it appears leaves only the claim behind, and no open file`, async () => {
+      const warning = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const failed: string[] = [];
+        for (let failAt = 0; ; failAt++) {
+          arm();
+          let index = -1; // counts the calls after the arm is consumed
+          let hit = "";
+          const hook = load((call, args, run) => {
+            if (index < 0) {
+              const result = run();
+              if (call === "unlinkSync" && args[0] === join(fs.realpathSync(dir), `arm.${POINT}`)) index = 0;
+              return result;
+            }
+            if (index++ === failAt) {
+              if (existsSync(join(dir, `paused.${POINT}`))) return run();
+              if (call === "closeSync") run(); // a failed close still gives the descriptor back
+              hit = call;
+              throw new Error(`${call} failed`);
+            }
+            return run();
+          });
+          const paused = hook[form](POINT, env(), 0, snapshot);
+          if (!hit) { await paused; break; }
+          failed.push(hit);
+          expect(paused).toBeUndefined();
+          expect(readdirSync(dir), hit).toEqual([`claimed.${POINT}`]);
+          expect(hook.open.size, hit).toBe(0);
+          rmSync(join(dir, `claimed.${POINT}`));
+        }
+        expect(failed).toEqual(["openSync", "openSync", "writeFileSync", "closeSync", "linkSync"]);
+      } finally {
+        warning.mockRestore();
+      }
+    });
+
+    it(`${form}: a process killed before it removed the temporary name does not stop the next pause`, async () => {
+      arm();
+      await load((call, _args, run) => (call === "rmSync" ? undefined : run()))[form](POINT, env(), 0, snapshot);
+      expect(readdirSync(dir)).toHaveLength(4);
+      for (const marker of ["claimed", "paused", "released"]) rmSync(join(dir, `${marker}.${POINT}`));
+      arm();
+      await load((_call, _args, run) => run())[form](POINT, env(), 0, snapshot);
+      expect(readFileSync(join(dir, `released.${POINT}`), "utf8")).toBe("timeout");
+    });
+  }
 });
 
 describe("pause-point names (flair#2382)", () => {
