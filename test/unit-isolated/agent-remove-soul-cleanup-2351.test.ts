@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { bindCli as bindAgent, register as registerAgent, type AgentCli } from "../../src/commands/agent";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair";
+import { ApiHttpError } from "../../src/lib/auth-resolve";
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard";
 
 /**
@@ -80,6 +81,9 @@ let write: ReturnType<typeof spyOn>;
 let errorLog: ReturnType<typeof spyOn>;
 /** Per-case MemoryPurge answer; null confirms every requested id. */
 let purgeAnswer: ((ids: string[]) => unknown) | null = null;
+/** The answer to GET /FederationPeers, and the options each read of it carried. */
+let peersAnswer: () => unknown = () => ({ peers: [] });
+let peerReads: any[] = [];
 
 let restoreGuards: () => void;
 
@@ -112,6 +116,8 @@ beforeEach(() => {
   write = spyOn(process.stdout, "write").mockImplementation(() => true);
   errorLog = spyOn(console, "error").mockImplementation(() => {});
   purgeAnswer = null;
+  peersAnswer = () => ({ peers: [] });
+  peerReads = [];
   process.exitCode = 0;
 
   globalThis.fetch = (async (url: any, init: any) => {
@@ -179,7 +185,11 @@ beforeEach(() => {
     Number(opts.opsPort ?? process.env.FLAIR_OPS_PORT ?? 19925);
   const resolveHttpPort = () => 19926;
   bindAgent({
-    api: async (method, path, body) => {
+    api: async (method, path, body, options) => {
+      if (method === "GET" && path === "/FederationPeers") {
+        peerReads.push(options);
+        return peersAnswer();
+      }
       expect(method).toBe("POST");
       expect(path).toBe("/MemoryPurge");
       const ids = (body as { ids: string[] }).ids;
@@ -901,8 +911,8 @@ test("agent remove refuses the absent-row path without a TTY and without --force
 });
 
 /** The command without --force on a terminal where the operator types `reply`. */
-async function invokeAgentRemoveTyping(reply: string, flags: string[]): Promise<void> {
-  const terminal = Object.assign(new PassThrough(), { isTTY: true });
+async function invokeAgentRemoveTyping(reply: string, flags: string[], isTTY = true): Promise<void> {
+  const terminal = Object.assign(new PassThrough(), { isTTY });
   terminal.write(reply);
   const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
   Object.defineProperty(process, "stdin", { configurable: true, value: terminal });
@@ -967,3 +977,138 @@ for (const [reply, kept] of [["yes", false], ["y", true]] as const) {
     expect(existsSync(keys.privateKey)).toBe(kept);
   });
 }
+
+// ─── flair#3489 — what a removal means on a paired instance ───────────────────
+
+const PAIRED = "Note: this instance is paired with flair_a, flair_b. The removal applies to this instance only.\n" +
+  "   A paired instance that still has the agent and syncs to this one can create it here again:\n" +
+  "   when the agent's record changes there, or when that sync starts again from an older point.\n";
+const DISABLE = "   If the agent must not sign in here again, use `flair principal disable owner` instead.\n";
+const EVERYWHERE = "   To remove it for good, remove it on every paired instance too, first on those that sync to this one.";
+const twoPeers = () => ({ peers: [{ id: "flair_a", role: "spoke", status: "paired" }, { id: "flair_b", role: "hub", status: "connected" }] });
+/** Everything printed, prompt included, in order. */
+function recordPrinted(): string[] {
+  const said: string[] = [];
+  log.mockImplementation((...line: unknown[]) => void said.push(line.join(" ")));
+  write.mockImplementation((text: unknown) => said.push(String(text)) > 0);
+  return said;
+}
+
+test("agent remove on a paired instance prints the notice before the prompt, and a typed yes removes the agent", async () => {
+  peersAnswer = twoPeers;
+  const said = recordPrinted();
+  await invokeAgentRemoveTyping("yes\n", ["--keep-keys"]);
+  expect(said[0]).toBe(PAIRED + DISABLE + EVERYWHERE);
+  expect(said[1]).toContain("About to permanently remove agent 'Owner' (owner)");
+  expect(said.join("\n")).toContain("Type 'yes' to confirm: ");
+  expect(process.exitCode).toBe(0);
+  expect(mutations.map((body) => body.op)).toEqual(["prepare", "prepare", "remove"]);
+  // Read once, with the instance and the credential this command already uses.
+  expect(peerReads).toEqual([{
+    baseUrl: "http://127.0.0.1:19926", opsUrl: "http://127.0.0.1:19925/", explicitAdminPass: "secret", adminUser: "admin", agentId: null, deadlineMs: 10_000,
+  }]);
+});
+
+test("agent remove on a paired instance deletes nothing when the reply is not yes", async () => {
+  peersAnswer = twoPeers;
+  const said = recordPrinted();
+  await expect(invokeAgentRemoveTyping("no\n", ["--keep-keys"])).rejects.toThrow("process.exit 0");
+  expect(said[0]).toStartWith(PAIRED);
+  expect(said.at(-1)).toBe("Aborted.");
+  expect(mutations.map((body) => body.op)).toEqual(["prepare"]);
+  expect(soulStore.size).toBe(2);
+});
+
+test("agent remove --force on a paired instance prints the notice first and goes on", async () => {
+  peersAnswer = twoPeers;
+  await invokeAgentRemove();
+  expect(log.mock.calls[0]).toEqual([PAIRED + DISABLE + EVERYWHERE]);
+  expect(log.mock.calls[1]).toEqual(["Removing agent 'Owner' (owner) with 0 memories..."]);
+  expect(process.exitCode).toBe(0);
+  expect(output()).toContain("removed successfully");
+});
+
+for (const [label, peers] of [
+  ["no peer", []],
+  ["a revoked peer only", [{ id: "flair_a", role: "spoke", status: "revoked" }]],
+] as const) {
+  test(`agent remove prints nothing about paired instances with ${label}`, async () => {
+    peersAnswer = () => ({ peers });
+    await invokeAgentRemove();
+    expect(peerReads).toHaveLength(1);
+    expect(log.mock.calls[0]).toEqual(["Removing agent 'Owner' (owner) with 0 memories..."]);
+    expect(output()).not.toContain("paired");
+    expect(process.exitCode).toBe(0);
+  });
+}
+
+test("agent remove names a peer in every state but revoked, with control characters escaped", async () => {
+  peersAnswer = () => ({ peers: [
+    { id: "flair_gone", status: "revoked" }, { id: "flair_off", status: "disconnected" }, { id: "flair_none" }, { id: "odd\u001b[2J", status: "paired" },
+  ] });
+  await invokeAgentRemove();
+  expect(output()).toStartWith("Note: this instance is paired with flair_off, flair_none, odd\\u{1b}[2J. ");
+});
+
+for (const [label, answer, reason] of [
+  ["the server cannot read them", () => { throw new ApiHttpError(503, "peers_unreadable"); }, "HTTP 503"],
+  ["no answer comes in time", () => { throw new DOMException("late", "TimeoutError"); }, "TimeoutError"],
+  ["the answer holds no list", () => ({ ok: true }), "Error"],
+] as const) {
+  test(`agent remove says so in one line and goes on when ${label}`, async () => {
+    peersAnswer = answer;
+    await invokeAgentRemove();
+    expect(log.mock.calls[0]).toEqual([
+      `Note: the paired instances could not be read (${reason}). A paired instance that still has the agent can create it here again; ` +
+        "if the agent must not sign in here again, use `flair principal disable owner` instead.",
+    ]);
+    expect(process.exitCode).toBe(0);
+    expect(output()).toContain("removed successfully");
+  });
+}
+
+test("agent remove names no command for an id with no Agent row, which cannot be disabled", async () => {
+  agentIds.delete("owner");
+  peersAnswer = twoPeers;
+  await invokeAgentRemove();
+  expect(output()).toContain(PAIRED + EVERYWHERE);
+  expect(output()).not.toContain("principal disable");
+  peersAnswer = () => { throw new ApiHttpError(503, "peers_unreadable"); };
+  soulStore.set("soul-a", { id: "soul-a", agentId: "owner", key: "soul-a", value: "plain", createdAt: stamp() });
+  soulScans = 0;
+  await invokeAgentRemove();
+  expect(output()).toContain("(HTTP 503). A paired instance that still has the agent can create it here again.");
+  expect(output()).not.toContain("principal disable");
+});
+
+for (const [label, id, flags, command] of [
+  ["the operations port, when a port was given", "owner", ["--port", "19926"], "flair principal disable --ops-port 19925 owner"],
+  ["the operations port, when that port was given", "owner", ["--ops-port", "19925"], "flair principal disable --ops-port 19925 owner"],
+  ["an id that starts with a dash", "-owner", [], "flair principal disable -- -owner"],
+] as const) {
+  test(`agent remove names the command that disables the agent with ${label}`, async () => {
+    agentIds.add(id);
+    peersAnswer = twoPeers;
+    const cmd = new Command();
+    registerAgent(cmd);
+    await cmd.parseAsync(["agent", "remove", "--force", "--keep-keys", ...flags, "--", id], { from: "user" });
+    expect(output()).toContain(`use \`${command}\` instead.`);
+  });
+}
+
+test("agent remove reads no peers for an id outside the rule: no sync creates it, and it cannot be disabled", async () => {
+  agentIds.add("old.owner");
+  peersAnswer = twoPeers;
+  await invokeAgentRemove("old.owner");
+  expect(peerReads).toEqual([]);
+  expect(output()).not.toContain("paired");
+  expect(output()).toContain("removed successfully");
+});
+
+test("agent remove without a terminal and without --force reads no peers", async () => {
+  peersAnswer = twoPeers;
+  await expect(invokeAgentRemoveTyping("no\n", ["--keep-keys"], false)).rejects.toThrow("process.exit 1");
+  expect(errors()).toBe("Error: stdin is not a TTY. Use --force to skip confirmation.");
+  expect(peerReads).toEqual([]);
+  expect(output()).toBe("");
+});

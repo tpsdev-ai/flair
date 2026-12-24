@@ -314,6 +314,29 @@ so B's copy would then hold a different key from A's. A B row that is absent
 can receive A's registered-key row: the pending-key guard applies only to a row B
 already holds with `publicKey: "pending"`.
 
+### Removing or disabling an agent on a paired instance
+
+`flair agent remove <id>` applies to the instance it runs on. A sync sends
+changed rows, not deletions. A paired instance that still has the agent and syncs to this
+one can create the agent here again, with the key it has there, in two cases:
+
+- the agent's record changes there, and the next sync sends it;
+- that sync starts again from an older point, for example because its record of
+  this instance was deleted and the two were paired again.
+
+Choose the command by the result you need:
+
+- **The id must never sign in here again:** run `flair principal disable <id>`
+  and do not remove the agent. A sync does not change the stored status: a
+  record that would is skipped whole as `agent_status_not_federated`. A paired
+  instance that already has the agent keeps its own status in the same way, so
+  disable the agent on each instance where it must not sign in.
+- **The agent must be gone:** run `flair agent remove <id>` on every paired
+  instance that has it, first on those that sync to this one, then here.
+
+`flair agent remove` names the paired instances before its prompt: every peer
+that `flair federation status` lists, except revoked ones.
+
 ### An agent's key, home and admin fields in a sync
 
 An existing Agent row's `publicKey` and home (`originatorInstanceId`) change

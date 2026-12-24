@@ -793,7 +793,10 @@ replacement private key on that host). An unreadable row, including one whose
 name that remedy. For a well-formed row the other remedy is
 `flair agent remove <id>` and then `flair agent add` again.
 `flair agent remove` tries to delete that agent's Memory and Soul rows as
-well as the Agent row, on an instance whose server has the `remove` command. An adapter on another machine still loads the previous
+well as the Agent row, on an instance whose server has the `remove` command. On
+a paired instance, read [what a removal does
+there](federation.md#removing-or-disabling-an-agent-on-a-paired-instance) first.
+An adapter on another machine still loads the previous
 key until the new private key file is on that signing host. `FLAIR_KEY_PATH`
 only names a path on the host where the adapter runs. Point it at that
 local file when the key is not in the default location, then restart the
@@ -866,6 +869,19 @@ refusal stops the command before anything is deleted. It scans the agent's
 
 Rows the agent owns in other tables, such as its workspace state, are left in
 place.
+
+The removal applies to the instance the command runs on. When that instance is
+paired, the command names the paired instances before the prompt, also with
+`--force`. A paired instance that still has the agent and syncs to this one can
+create it here again: when the agent's record changes there, or when that sync
+starts again from an older point. If the id must never sign in here again, use
+`flair principal disable` instead. To remove the agent for good, remove it on
+every paired instance too. See [removing or disabling an agent on a paired
+instance](federation.md#removing-or-disabling-an-agent-on-a-paired-instance).
+
+`flair restore` does not create a removed agent again: it reports the archived
+Agent row as failed and exits non-zero, and still writes the archive's Memory
+and Soul rows (see [restore](standalone-local.md#backup--restore)).
 
 The command also cleans up an id whose `Agent` record is already gone. That
 state is normal: on the server, `flair mcp revoke` deletes the record only, and

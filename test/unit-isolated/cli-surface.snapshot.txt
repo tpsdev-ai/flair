@@ -206,7 +206,7 @@ flair agent rotate-key
       attr: keysDir
 
 flair agent remove
-  description: Remove an agent and all its data from Flair
+  description: Remove an agent, its memories and its soul entries from this Flair instance
   usage: [options] <id>
   arguments:
     id (required)
@@ -3232,7 +3232,8 @@ Commands:
   list [options]             List all agents
   show [options] <id>        Show agent details
   rotate-key [options] <id>  Rotate an agent's Ed25519 keypair
-  remove [options] <id>      Remove an agent and all its data from Flair
+  remove [options] <id>      Remove an agent, its memories and its soul entries
+                             from this Flair instance
   stamp-home [options]       Back-fill the home instance (originatorInstanceId)
                              on home-less Agent rows with no federation-sync
                              provenance
@@ -3332,7 +3333,7 @@ Global Options:
 ----- flair agent remove -----
 Usage: flair agent remove [options] <id>
 
-Remove an agent and all its data from Flair
+Remove an agent, its memories and its soul entries from this Flair instance
 
 Options:
   --keep-keys               Do not delete key files from disk

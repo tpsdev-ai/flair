@@ -17,6 +17,7 @@ const HUB = `afs-hub-${sfx}`;
 const TARGET = `afs-target-${sfx}`;
 // A principal whose local row has no `status` — the feature reads that as active.
 const NO_STATUS = `afs-nostatus-${sfx}`;
+const DISABLED = `afs-disabled-${sfx}`;
 const now = () => new Date().toISOString();
 
 let harper: HarperInstance;
@@ -108,5 +109,21 @@ describe("flair#2108 — an inbound federated record cannot change an existing l
     expect(out.merged, JSON.stringify(out)).toBe(1);
     const rec = await rawAgent(NO_STATUS);
     expect(rec?.runtime, "a record restating the local row's effective status did not sync").toBe("remote");
+  }, 30_000);
+
+  // `flair agent remove` tells an administrator so on a paired instance (flair#3489).
+  test("a principal disabled here stays disabled when a peer's newer record says `active` or names no status", async () => {
+    const t = new Date(Date.now() - 60_000).toISOString();
+    await ops({
+      operation: "insert", database: "flair", table: "Agent",
+      records: [{ id: DISABLED, name: DISABLED, role: "agent", admin: false, status: "deactivated", runtime: "local", publicKey: "pending", createdAt: t, updatedAt: t }],
+    });
+    for (const data of [{ id: DISABLED, status: "active", runtime: "remote" }, { id: DISABLED, runtime: "remote" }]) {
+      const out = await sync({ id: DISABLED, data });
+      expect(out.skippedReasons?.agent_status_not_federated, JSON.stringify(out)).toBe(1);
+      const rec = await rawAgent(DISABLED);
+      expect(rec?.status, "a sync enabled a disabled principal").toBe("deactivated");
+      expect(rec?.runtime).toBe("local");
+    }
   }, 30_000);
 });
