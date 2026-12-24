@@ -95,7 +95,7 @@ const FUNCTIONS: Record<string, (...args: unknown[]) => unknown> = {
   tojson: (v) => JSON.stringify(v, null, 2),
 };
 
-/** The status functions, which read the needed jobs' results from the context. */
+/** The results of the needed jobs, for `success()` and `failure()`. `cancelled()` reads the run instead (`runCancelled`). */
 function needResults(ctx: Context): unknown[] {
   const needs = ctx.needs;
   if (needs === null || typeof needs !== "object") return [];

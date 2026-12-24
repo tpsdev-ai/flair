@@ -3,9 +3,9 @@
 // gh-readonly-queue/main/* commit, and the queue waits for the required checks
 // to report there. These tests evaluate the committed workflows for that event
 // (test/helpers/gha-expression.ts). They fail when a trigger is removed; when
-// a required job or a job it needs is skipped (except First-publish preflight
-// and the Darwin-gated job, which are skipped on merge_group by design and
-// tested as those exceptions) or has an actions/checkout step that overrides ref or repository; when a Node matrix loses a leg; when an
+// a required job or a job it needs is skipped (except First-publish preflight,
+// the Darwin-gated job, queue-verdict and launchd-lane-changes, which are
+// skipped on merge_group by design and named in the tests below) or has an actions/checkout step that overrides ref or repository; when a Node matrix loses a leg; when an
 // aggregate gate stops failing on a failed need; when two queue runs share a
 // concurrency group; or when a base binding loses its merge-group value.
 

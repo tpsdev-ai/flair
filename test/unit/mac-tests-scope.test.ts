@@ -115,7 +115,7 @@ function fixture() {
     git,
     write,
     commit,
-    run: (extra: Record<string, string> = {}) => {
+    run: (extra: Record<string, string | undefined> = {}) => {
       const output = join(root, "out.txt");
       writeFileSync(output, "");
       const result = spawnSync("node", [SCRIPT], {
@@ -202,13 +202,14 @@ describe("mac-tests-scope.mjs in a real repository", () => {
     f.write("src/plain.ts", "line one changed\n");
     f.git("add", "-A");
     // A submodule entry: git lists it as changed, and `git show` has no text for it.
-    f.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},vendor`);
+    f.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},##[error]vendor`);
     f.git("commit", "-qm", "submodule entry");
     const { log, ...rest } = f.run();
     expect(rest).toEqual({ status: 0, output: "mac_tests=here\n", stderr: "" });
     // One line with the reason: git's own message has more than one.
     expect(log).toStartWith("mac-tests-scope: here, the diff was not read: ");
     expect(log).toContain("vendor");
+    expect(log).not.toContain("##[");
     expect(log.split("\n")).toEqual([log.slice(0, -1), ""]);
   });
 
@@ -259,5 +260,17 @@ describe("mac-tests-scope.mjs in a real repository", () => {
     release.write("src/plain.ts", "line one changed\n");
     release.commit("plain");
     expect(release.run({ GITHUB_HEAD_REF: "release/v0.64.0" }).output).toBe("mac_tests=here\n");
+  });
+
+  test("fails and writes nothing when the answer has nowhere to go", () => {
+    const f = fixture();
+    f.write("src/plain.ts", "line one changed\n");
+    f.commit("plain");
+    // Not set, empty, and a directory: the job fails, and its empty output runs the Mac tests.
+    for (const GITHUB_OUTPUT of [undefined, "", f.repo]) {
+      expect(f.run({ GITHUB_OUTPUT })).toEqual({ status: 1, output: "", stderr: "", log: "mac-tests-scope: main\n" });
+    }
+    // The script runs in the repository: no file of its own is left there.
+    expect(f.git("status", "--porcelain")).toBe("");
   });
 });
