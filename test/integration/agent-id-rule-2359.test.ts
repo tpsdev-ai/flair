@@ -180,6 +180,14 @@ describe("flair#2359 — a valid URL id with a conflicting out-of-rule body id: 
     });
   }
 
+  test("PATCH /Agent/<valid> with a body id that is an array holding that id answers id_target_mismatch and stores no row", async () => {
+    const urlId = `url-patch-array-${sfx}`;
+    const r = await send("PATCH", `/Agent/${urlId}`, { id: [urlId], name: "Conflict", publicKey: "body-public-key" });
+    expect(r.status, r.raw).toBe(400);
+    expect(JSON.parse(r.raw).error, r.raw).toBe("id_target_mismatch");
+    expect(await rowIn("Agent", urlId), "the refused write stored a row under the URL id").toBeNull();
+  });
+
   // POST to a record URL: the rule passes the valid URL id, then Harper answers
   // 405; neither id gets a row.
   test("POST /Agent/<valid> with an out-of-rule body id is not answered invalid_agent_id and stores no row", async () => {

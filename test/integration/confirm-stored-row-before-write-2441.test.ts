@@ -6,8 +6,7 @@
  *
  *   - the usage-recording count bump (resources/usage-recording.ts),
  *   - the federation Memory merge (resources/Federation.ts),
- *   - Memory.put's ordinary row write (resources/Memory.ts; not the admin-only
- *     `_reindex` re-PUT, which does not run this confirmation).
+ *   - Memory.put's ordinary row write (resources/Memory.ts).
  *
  * Real Harper. Each writer's test-only pause point (resources/txn-pause-point.ts,
  * armed through FLAIR_ENABLE_TEST_FAULT_INJECTION / FLAIR_TEST_PAUSE_DIR) holds the
@@ -20,8 +19,8 @@
  *     sees the row gone and settles as a skip, not a count write;
  *   - a same-id REPLACE with a new token — the writer does not overwrite it.
  * Memory.put is also held AFTER its write is staged and before its commit
- * (`memory-put-staged`), and the same three competitors commit there: the
- * competitor's row stands, and the committed-row re-check aborts the put and
+ * (`memory-put-staged`), where a raw DELETE or REPLACE stands
+ * and the committed-row re-check aborts the put and
  * answers 409 stored_row_changed. Without the re-check the competitor's row
  * still stands (Harper orders the staged put by its transaction's earlier
  * timestamp), but the put answers 200 `written: true` for a write that did not
@@ -39,6 +38,7 @@ import nacl from "tweetnacl";
 import { signBodyFresh } from "../../resources/federation-crypto.js";
 import { getModelId } from "../../resources/embeddings-provider.ts";
 import { stripEnginePrefix } from "../../resources/embedding-space-guard.ts";
+import { warmInstanceEmbeddings } from "../../scripts/ci/embedding-readiness.mjs";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { waitForBusySkipInterval } from "../helpers/busy-skip-log";
 
@@ -230,6 +230,9 @@ async function withPaused<T>(
   }
   writeFileSync(join(pauseDir, `go.${point}`), "");
   const response = await pending;
+  if (!paused) {
+    console.error(`pause ${point} not reached: ${response.status} ${await response.clone().text()}\n${serverLog()}`);
+  }
   const released = paused ? readFileSync(join(pauseDir, `released.${point}`), "utf8") : "never paused";
   return { response, competed, released, paused, observed };
 }
@@ -270,6 +273,8 @@ beforeAll(async () => {
     },
   });
   assertOwnInstance(harper);
+  // Until the embedding engine has loaded, a Memory write can answer 503 and never reach its pause point.
+  await warmInstanceEmbeddings({ baseUrl: harper.httpURL, opsUrl: harper.opsURL, authHeader: basicAuth(), deadlineMs: 120_000 });
   await ops({
     operation: "insert", database: "flair", table: "Agent",
     records: [{ id: owner.id, name: owner.id, role: "agent", publicKey: owner.publicKey, createdAt: new Date().toISOString() }],
@@ -502,7 +507,7 @@ describe("flair#2441 — Memory.put confirms the stored row (real Harper)", () =
     insertRow({ id, agentId: owner.id, content: `put ${id}`, contentHash: id, instanceToken: token, durability: "persistent" });
   const put = (id: string, content: string) => authSend(owner, "PUT", `/Memory/${id}`, { agentId: owner.id, content });
 
-  it("a DELETE between the read and the write is refused and the row stays deleted", async () => {
+  it("the PUT is refused after a DELETE between read and write", async () => {
     const id = `csr-put-del-${Date.now()}`;
     await seed(id, randomUUID());
     const { response, released, paused, observed } = await withPaused(
@@ -536,7 +541,7 @@ describe("flair#2441 — Memory.put confirms the stored row (real Harper)", () =
     expect(await readRow(id), "the purge did not remove the row the put committed").toBeNull();
   }, 60_000);
 
-  it("a same-id REPLACE with a new token is refused and not overwritten", async () => {
+  it("the PUT is refused after a same-id REPLACE with a new token", async () => {
     const id = `csr-put-rep-${Date.now()}`;
     const T2 = randomUUID();
     await seed(id, randomUUID());
@@ -558,7 +563,7 @@ describe("flair#2441 — Memory.put confirms the stored row (real Harper)", () =
   // commits while the put's write is staged; the committed-row re-check aborts
   // the put's transaction and refuses it by name (see the file header for what
   // each assertion discriminates).
-  it("a DELETE between the staged write and its commit is refused and the row stays deleted", async () => {
+  it("the staged PUT is refused after a DELETE", async () => {
     const id = `csr-put-staged-del-${Date.now()}`;
     await seed(id, randomUUID());
     const { response, released, paused, observed } = await withPaused(
@@ -590,7 +595,7 @@ describe("flair#2441 — Memory.put confirms the stored row (real Harper)", () =
     expect(await readRow(id), "the purge did not remove the row the put committed").toBeNull();
   }, 60_000);
 
-  it("a same-id REPLACE between the staged write and its commit is refused and not overwritten", async () => {
+  it("the staged PUT is refused after a same-id REPLACE", async () => {
     const id = `csr-put-staged-rep-${Date.now()}`;
     const T2 = randomUUID();
     await seed(id, randomUUID());
@@ -706,7 +711,7 @@ describe("flair#2632 — an ordinary, non-skill owner DELETE confirms row remova
     expect(await historyRows(id), "the unconfirmed removal kept a deletion-history record").toEqual([]);
   }, 60_000);
 
-  it("a same-owner replacement before the first DELETE attempt is refused and unchanged", async () => {
+  it("the DELETE is refused after a same-owner replacement before its first attempt", async () => {
     const id = `csr-del-pre-replaced-${Date.now()}`;
     const token = randomUUID();
     const replacementToken = randomUUID();

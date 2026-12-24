@@ -13,13 +13,13 @@
  * non-strict entry into the strict check.
  */
 import { Command } from "commander";
-import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomBytes } from "node:crypto";
 
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import nacl from "tweetnacl";
 import * as render from "../render.js";
-import { defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
+import { boundServerText, defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
 import {
   resolveAgentKeyPath,
   loadEd25519PrivateKeyFromFile,
@@ -59,10 +59,18 @@ import { resolveHome } from "../lib/home.js";
 import { invalidAgentIdMessage, isValidAgentId } from "../lib/agent-id-rule.js";
 import { isAgentKindInput } from "../lib/principal-kind.js";
 import { AgentKeyPathRefusal } from "../lib/key-dir.js";
-import { agentHomeEndpoint, resolveTargetInstanceId } from "../lib/agent-home.js";
 import { createAgentKeyFile, ensureAgentKeysDir, type KeyFileIdentity } from "../lib/agent-key-file.js";
-import { writeConfirmed } from "../lib/instance-identity-row.js";
 import { proveLocalInstancePair, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
+import { resolveLocalDeleteInstance } from "../lib/local-delete-instance.js";
+import {
+  insertAgentViaAdminMutation,
+  prepareAgentCreation,
+  prepareAgentRemoval,
+  recheckCommandFor,
+  removeAgentViaAdminMutation,
+  serverUpgradeRequiredText,
+  type RecoveryHint,
+} from "../lib/agent-creation.js";
 
 export type McpCli = {
   resolveOpsPort: (opts: { opsPort?: string | number; port?: string | number }) => number;
@@ -128,10 +136,10 @@ function b64url(bytes: Uint8Array): string {
 // server-side registration row exists to list — see MCPClientMetadata.ts's
 // own header), so `flair mcp list` reads local state by construction, not
 // by convenience. `flair mcp revoke`'s actual credential-kill IS server-side
-// (DELETE the backing Agent record via the admin-authenticated ops API,
-// requiring the server's ack), matching Sherlock's binding condition: local
-// key-file cleanup happens ONLY after that ack succeeds, never before, and
-// never at all if the server call fails.
+// (the server's administrator command removes the backing Agent record),
+// matching Sherlock's binding condition: local key files and the manifest
+// entry go ONLY after the server confirmed the deletion, or answered 404 on
+// the instance that publishes the entry's issuer. Any other answer keeps them.
 
 export interface McpClientManifestEntry {
   name: string;
@@ -144,6 +152,10 @@ export interface McpClientManifestEntry {
   clientId: string;
   keyFile: string;
   pubKeyFile: string;
+  /** The stored Agent row's public key, so a revoke can compare it when the
+   *  public-key file is gone (2c-i R2). Entries written before this field was
+   *  added do not carry it. */
+  publicKey?: string;
   issuer: string;
   createdAt: string;
   status: "active";
@@ -169,6 +181,121 @@ export function readMcpClientManifest(manifestPath: string): McpClientManifestEn
   }
 }
 
+let manifestComponentOwnerHook: ((path: string, st: Stats) => number | undefined) | undefined;
+
+/** @internal Test hook to override a path component's numeric owner UID in `checkManifestDir`. */
+export function setManifestComponentOwnerForTests(hook: ((path: string, st: Stats) => number | undefined) | undefined): void {
+  manifestComponentOwnerHook = hook;
+}
+
+function manifestComponentOwner(path: string, st: Stats): number {
+  return manifestComponentOwnerHook?.(path, st) ?? st.uid;
+}
+
+/** Links followed on one path before it is refused as a circle. */
+const MAX_MANIFEST_DIR_LINKS = 32;
+
+/**
+ * Refuse a manifest directory that another local user could redirect, judged by
+ * owner and mode bits (access control lists are not read). On POSIX this checks
+ * every directory and symlink the system passes on the way, one component at a
+ * time, the targets of links included: each must belong to the current user or
+ * root, and a directory on the way may be writable by its group or others only
+ * with the sticky bit. The manifest directory itself must belong to the current
+ * user and not be writable by its group or others. A missing directory passes:
+ * the writer creates it and checks again. A link to a missing directory is
+ * refused.
+ */
+function checkManifestDir(manifestDir: string): void {
+  if (process.platform === "win32") {
+    try {
+      const st = lstatSync(manifestDir);
+      if (!st.isDirectory()) {
+        throw new Error(`manifest directory ${manifestDir} is not a directory`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+    return;
+  }
+
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const isForeign = (ownerUid: number): boolean => uid !== undefined && ownerUid !== 0 && ownerUid !== uid;
+  const checkOnTheWay = (dir: string): void => {
+    const st = lstatSync(dir);
+    if (!st.isDirectory()) {
+      throw new Error(`manifest directory ${manifestDir} is not a directory (${dir})`);
+    }
+    const ownerUid = manifestComponentOwner(dir, st);
+    if (isForeign(ownerUid)) {
+      throw new Error(`manifest directory ${manifestDir} has ancestor ${dir} owned by uid ${ownerUid}`);
+    }
+    if (uid !== undefined && (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+      throw new Error(
+        `manifest directory ${manifestDir} has group- or world-writable ancestor ${dir} without sticky bit; ` +
+          "remove group and world write from it (chmod go-w), then retry",
+      );
+    }
+  };
+
+  const partsOf = (path: string): string[] => path.split(sep).filter((part) => part !== "" && part !== ".");
+  const pending = partsOf(manifestDir.startsWith(sep) ? manifestDir : process.cwd() + sep + manifestDir);
+  let writtenLeft = pending.length;
+  let links = 0;
+  // The last symlink on the path as written, for the message about its target.
+  let link = "";
+  // A path without links; every directory above it was checked.
+  let current: string = sep;
+  while (pending.length > 0) {
+    checkOnTheWay(current);
+    // `current` holds no link, so join resolves a `..` as the system does.
+    const next = join(current, pending.shift() as string);
+    const inLinkTarget = pending.length >= writtenLeft;
+    if (!inLinkTarget) writtenLeft = pending.length;
+    let st: Stats;
+    try {
+      st = lstatSync(next);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      if (!inLinkTarget) return;
+      throw new Error(
+        `manifest directory ${manifestDir}: symlink ${link} leads to ${next}, which does not exist; ` +
+          "create that directory or correct the link, then retry",
+      );
+    }
+    if (!st.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    const ownerUid = manifestComponentOwner(next, st);
+    if (isForeign(ownerUid)) {
+      throw new Error(`manifest directory ${manifestDir} has symbolic-link component ${next} owned by uid ${ownerUid}`);
+    }
+    links += 1;
+    if (links > MAX_MANIFEST_DIR_LINKS) {
+      throw new Error(`manifest directory ${manifestDir} passes more than ${MAX_MANIFEST_DIR_LINKS} symlinks; correct the link ${next}, then retry`);
+    }
+    if (!inLinkTarget) link = next;
+    const target = readlinkSync(next);
+    if (target.startsWith(sep)) current = sep;
+    pending.unshift(...partsOf(target));
+  }
+
+  const st = lstatSync(current);
+  if (!st.isDirectory()) {
+    throw new Error(`manifest directory ${manifestDir} is not a directory`);
+  }
+  if (uid !== undefined && manifestComponentOwner(current, st) !== uid) {
+    throw new Error(`manifest directory ${manifestDir} is not owned by the current user`);
+  }
+  if (uid !== undefined && (st.mode & 0o022) !== 0) {
+    throw new Error(
+      `manifest directory ${manifestDir} is group- or world-writable; ` +
+        "remove group and world write from it (chmod go-w), then retry",
+    );
+  }
+}
+
 /** Write the manifest, 0600 — it names every granted machine client's
  *  key-file path, which is operationally sensitive even though it carries
  *  no key material itself. */
@@ -182,7 +309,9 @@ function writeMcpClientManifest(
   const close = deps.manifestFileOps?.closeSync ?? closeSync;
   const rename = deps.manifestFileOps?.renameSync ?? renameSync;
   const directory = dirname(manifestPath);
-  mkdirSync(directory, { recursive: true });
+  checkManifestDir(directory);
+  if (directory !== ".") mkdirSync(directory, { recursive: true, mode: 0o700 });
+  checkManifestDir(directory);
   const temp = `${manifestPath}.tmp-${deps.manifestTempSuffix?.() ?? randomBytes(16).toString("hex")}`;
   let fd: number | undefined;
   let created = false;
@@ -283,10 +412,10 @@ export class McpClientNotFoundError extends Error {
 
 /** The instance selection the grant ran with. Recovery advice echoes it so a
  *  later command reaches the SAME instance, not whichever one the operator's
- *  default config resolves. The CLI proves an explicit `--port`/operations pair
- *  names one local instance before it passes the `--port` on. */
+ *  default config resolves. The CLI proves that the HTTP/operations pair names
+ *  one local instance, with or without `--port`, before it passes the ports on. */
 export interface McpGrantTarget {
-  /** The proven canonical HTTP port, when the operator named --port (the pair check's value, not the raw input). */
+  /** The proven canonical HTTP port (the pair check's value, not the raw `--port` input). */
   port?: string;
   /** The operations port the grant used. */
   opsPort?: string;
@@ -300,6 +429,9 @@ export interface McpGrantParams {
   manifestPath: string;
   issuer: string;
   opsPortOrUrl: number | string;
+  /** The served origin the administrator command is POSTed to. The library
+   *  form (`opsPortOrUrl` as a URL) must pass it or the grant is refused. */
+  httpUrl?: string;
   adminUser: string;
   adminPass: string;
   /** The instance the grant targets, for the recovery advice it may print. */
@@ -330,6 +462,14 @@ export interface McpGrantDeps extends McpManifestFileDeps {
 export interface McpGrantResult {
   entry: McpClientManifestEntry;
   config: Record<string, unknown>;
+}
+
+/** The recheck hint an unconfirmed grant prints: the same instance it targeted. */
+function recoveryHint(httpUrl: string, opsUrl: string): RecoveryHint {
+  const url = new URL(httpUrl);
+  return url.protocol === "http:"
+    ? { remote: false, target: new URL(opsUrl).port || "80" }
+    : { remote: true, target: url.origin };
 }
 
 /** The instance a grant used, for the recovery advice: an operations URL in
@@ -417,37 +557,13 @@ function preflightMcpGrantKeyPaths(name: string, keysDir: string): { privPath: s
 }
 
 /**
- * The rollback delete after an acknowledged insert. The statement names this
- * grant's agent id AND public key, and its predicate selects a row carrying
- * both when Harper evaluates it. Harper checks that condition when it selects
- * the row and then removes the row by primary key; a change to the row between
- * that selection and its removal is not covered.
- */
-export function grantRollbackDeleteSql(name: string, publicKey: string): string {
-  // Refuse, never escape: both values are interpolated, so each is checked
-  // immediately before use. An accepted agent id contains no character that
-  // can end the quoted SQL literals; the public key must be nonempty and hold
-  // only unpadded base64url characters, so that check is sufficient.
-  if (!isValidAgentId(name)) {
-    throw new Error(`Refusing to build the rollback delete: invalid agent id '${String(name)}'.`);
-  }
-  if (publicKey === "") {
-    throw new Error(`Refusing to build the rollback delete for Agent '${name}': the public key is empty.`);
-  }
-  if (!/^[A-Za-z0-9_-]+$/.test(publicKey)) {
-    throw new Error(`Refusing to build the rollback delete for Agent '${name}': the public key has a character outside the unpadded base64url alphabet.`);
-  }
-  return `DELETE FROM flair.Agent WHERE id = '${name}' AND publicKey = '${publicKey}'`;
-}
-
-/**
  * Core, testable `flair mcp grant` orchestration — no process.exit, no
  * console output, so it's directly unit-testable with a mocked fetch and a
  * temp dir (same split as classifyKeysDir/applyKeyPrune above). Throws
  * typed errors; the CLI action below catches and formats them.
  */
 export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps = {}): Promise<McpGrantResult> {
-  const { name, keysDir, manifestPath, issuer, opsPortOrUrl, adminUser, adminPass } = params;
+  const { name, keysDir, manifestPath, issuer, opsPortOrUrl, httpUrl, adminUser, adminPass } = params;
   const fetchImpl = deps.fetchImpl ?? fetch;
   const now = deps.now ?? (() => new Date().toISOString());
   const generateKeyPair = deps.generateKeyPair ?? (() => nacl.sign.keyPair());
@@ -462,6 +578,8 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     );
   }
 
+  checkManifestDir(dirname(manifestPath));
+
   const manifest = readMcpClientManifest(manifestPath);
   if (manifest.some((e) => e.name === name)) {
     throw new McpClientNameExistsError(name);
@@ -469,13 +587,20 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
 
   const { privPath, pubPath } = preflightMcpGrantKeyPaths(name, keysDir);
 
-  // Defense-in-depth: refuse to silently reuse/clobber an unrelated
-  // pre-existing Agent id (e.g. a human-run principal sharing this name).
+  // R5: the served origin is the administrator command's target. The library
+  // form (a URL in `opsPortOrUrl`) must name it; otherwise refuse before any
+  // key file or Agent write.
+  if (httpUrl === undefined || httpUrl.length === 0) {
+    throw new Error(
+      `Refusing the grant of '${name}': the served HTTP origin is required to create its Agent row; ` +
+        "nothing was written.",
+    );
+  }
+
+  // R11: this read is kept for its message only. The insert decides whether the
+  // id is free; a row created since this read is refused by the server.
   const opsUrl = typeof opsPortOrUrl === "number" ? `http://127.0.0.1:${opsPortOrUrl}/` : `${opsPortOrUrl.replace(/\/$/, "")}/`;
   const authHeader = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
-  // The lookup must answer with a 2xx and a list: an error, a transport
-  // failure or an unreadable body cannot prove the id is free, so the grant
-  // refuses here, before any key or Agent record write.
   let existingRes: Response;
   try {
     existingRes = await fetchImpl(opsUrl, {
@@ -523,6 +648,20 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
     throw new McpClientAgentIdCollisionError(name);
   }
 
+  // The server's preparation fixes the machine-client mode before any key is
+  // generated. An older server gets the upgrade sentence, with no fallback.
+  const target = { httpUrl, opsUrl, adminUser, adminPass };
+  const prepared = await prepareAgentCreation(target, name, "mcpGrant");
+  if (prepared.kind === "upgrade_required") {
+    throw new Error(serverUpgradeRequiredText(httpUrl, "prepare", `create the machine client for ${showIssuerOrigin(issuer)} there`));
+  }
+  if (prepared.kind !== "prepared") {
+    const observed = prepared.kind === "refused"
+      ? `HTTP ${prepared.status} ${prepared.code}`
+      : prepared.kind === "not_sent" ? (prepared.remedy ?? "the request was not sent") : prepared.observed;
+    throw new Error(`The grant of '${name}' was not started (${observed}). Nothing was written.`);
+  }
+
   ensureAgentKeysDir(keysDir);
   const kp = generateKeyPair();
   const seed = kp.secretKey.slice(0, 32);
@@ -532,182 +671,162 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
   const trackKeyFile = (path: string, identity: KeyFileIdentity) => {
     createdKeyFiles.push({ path, dev: identity.dev, ino: identity.ino });
   };
-  // The row belongs to this grant only when the insert's result body confirms
-  // THIS id through the shared rule this grant's insert and delete use: a readable
-  // body names it in `inserted_hashes`, does not name it in `skipped_hashes`
-  // and carries no `error`. A 2xx alone does not: Harper answers 2xx with the
-  // id skipped when the row already exists, so a status read as a create could
-  // later delete an Agent this grant did not create. Until the body confirms
-  // it, no delete is safe: an error, a timeout, a transport failure or an
-  // unconfirmed result leaves existence unknown.
-  let insertState: "not-sent" | "sent" | "acknowledged" = "not-sent";
+  /** Paths the clean-up unlinked. A path that was already gone is not one of them. */
+  const unlinkedKeyFiles = new Set<string>();
+  // File identity decides eligibility at the check: a path is removed (by path)
+  // only if, when checked, it still names the file this grant created.
+  const cleanupCreatedKeyFiles = (): string[] => {
+    const leftBehind: string[] = [];
+    for (const created of createdKeyFiles) {
+      let current: Stats;
+      try {
+        current = (deps.lstatKeyFile ?? (lstatSync as (path: string) => Stats))(created.path);
+      } catch (statError) {
+        const code = (statError as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT") {
+          leftBehind.push(`${created.path} (not removed: could not check it (${code ?? "lstat failed"}))`);
+        }
+        continue;
+      }
+      if (!current.isFile() || current.dev !== created.dev || current.ino !== created.ino) {
+        leftBehind.push(`${created.path} (not removed: the path no longer names the file this grant created)`);
+        continue;
+      }
+      try {
+        (deps.unlinkKeyFile ?? unlinkSync)(created.path);
+        unlinkedKeyFiles.add(created.path);
+      } catch (cleanupError) {
+        const code = (cleanupError as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT") leftBehind.push(`${created.path} (not removed: ${code ?? "unlink failed"})`);
+      }
+    }
+    return leftBehind;
+  };
+  const advice = agentRowRemovalAdvice({
+    name,
+    publicKey: pubKeyB64url,
+    privPath,
+    pubPath,
+    target: grantAdviceTarget(params),
+  });
+  const removed = (): string => {
+    const leftBehind = cleanupCreatedKeyFiles();
+    return leftBehind.length === 0
+      ? "its key files were removed"
+      : `key file(s) were kept: ${leftBehind.join("; ")}`;
+  };
+
+  /** The private key's path as tracked, once that file was written. */
+  let writtenPrivateKey: string | undefined;
   try {
     createAgentKeyFile(privPath, Buffer.from(seed), trackKeyFile);
+    writtenPrivateKey = createdKeyFiles.at(-1)?.path;
     createAgentKeyFile(pubPath, Buffer.from(kp.publicKey), trackKeyFile);
-
-    const nowIso = now();
-    // flair#2433 — the new Agent row's home is THIS instance's federation id,
-    // resolved through the one shared rule; a create stamps it.
-    const home = await resolveTargetInstanceId(agentHomeEndpoint(opsUrl, adminUser, adminPass, fetchImpl));
-    insertState = "sent";
-    const insertRes = await fetchImpl(opsUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: authHeader },
-      body: JSON.stringify({
-        operation: "insert",
-        database: "flair",
-        table: "Agent",
-        records: [{
-          id: name,
-          name,
-          type: "agent",
-          kind: "agent",
-          status: "active",
-          displayName: name,
-          admin: false,
-          defaultTrustTier: "unverified",
-          runtime: "headless",
-          publicKey: pubKeyB64url,
-          originatorInstanceId: home,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        }],
-      }),
-    });
-    if (!insertRes.ok) {
-      const text = await insertRes.text().catch(() => "");
-      throw new Error(`Failed to create Agent '${name}' via operations API (${insertRes.status}): ${text}`);
-    }
-    const insertBody = (await insertRes.json().catch(() => null)) as unknown;
-    if (!writeConfirmed(insertBody, "inserted_hashes", name)) {
-      throw new Error(
-        `Failed to create Agent '${name}' via operations API (${insertRes.status}): the result body did not confirm that this insert created the row`,
-      );
-    }
-    insertState = "acknowledged";
-
-    const clientId = `${issuer.replace(/\/+$/, "")}/MCPClientMetadata/${name}`;
-    const entry: McpClientManifestEntry = {
-      name,
-      agentId: name,
-      clientId,
-      keyFile: privPath,
-      pubKeyFile: pubPath,
-      issuer,
-      createdAt: nowIso,
-      status: "active",
-    };
-    writeMcpClientManifest(manifestPath, [...manifest, entry], deps);
-
-    const resource = `${issuer.replace(/\/+$/, "")}/mcp`;
-    const config = buildMcpGrantConfig({ name, resource, keyFile: privPath });
-    return { entry, config };
   } catch (error) {
-    // File identity decides eligibility at the check: a path is removed (by path)
-    // only if, when checked, it still names the file this grant created. A path
-    // replaced between that check and the unlink can still be removed; a POSIX
-    // unlink by name cannot close that window. A path that no longer names the
-    // created file, or whose check or unlink fails with an error other than
-    // ENOENT, is named in the error; an absent path (ENOENT) is treated as
-    // already gone and not reported; a created file moved to another name is
-    // not tracked.
-    const cleanupCreatedKeyFiles = (): string[] => {
-      const leftBehind: string[] = [];
-      for (const created of createdKeyFiles) {
-        let current: Stats;
-        try {
-          current = (deps.lstatKeyFile ?? (lstatSync as (path: string) => Stats))(created.path);
-        } catch (statError) {
-          const code = (statError as NodeJS.ErrnoException).code;
-          if (code !== "ENOENT") {
-            leftBehind.push(`${created.path} (not removed: could not check it (${code ?? "lstat failed"}))`);
-          }
-          continue;
-        }
-        if (!current.isFile() || current.dev !== created.dev || current.ino !== created.ino) {
-          leftBehind.push(`${created.path} (not removed: the path no longer names the file this grant created)`);
-          continue;
-        }
-        try {
-          (deps.unlinkKeyFile ?? unlinkSync)(created.path);
-        } catch (cleanupError) {
-          const code = (cleanupError as NodeJS.ErrnoException).code;
-          if (code !== "ENOENT") leftBehind.push(`${created.path} (not removed: ${code ?? "unlink failed"})`);
-        }
-      }
-      return leftBehind;
-    };
     const message = error instanceof Error ? error.message : String(error);
-    const advice = agentRowRemovalAdvice({
-      name,
-      publicKey: pubKeyB64url,
-      privPath,
-      pubPath,
-      target: grantAdviceTarget(params),
-    });
-    if (insertState === "acknowledged") {
-      // Built and checked before the request: a refusal is reported through the
-      // kept-keys branch instead of being sent as a delete.
-      let rollbackSql: string;
-      try {
-        rollbackSql = grantRollbackDeleteSql(name, pubKeyB64url);
-      } catch (buildError) {
-        const reason = buildError instanceof Error ? buildError.message : String(buildError);
-        throw new Error(
-          `${message}; the rollback delete was refused (${reason}), so no delete was sent and the key files were kept: ` +
-            `${privPath}, ${pubPath}. ${advice}.`,
-          { cause: error },
-        );
-      }
-      let deleted = false;
-      try {
-        const delRes = await fetchImpl(opsUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: authHeader },
-          body: JSON.stringify({ operation: "sql", sql: rollbackSql }),
-        });
-        if (delRes.ok) {
-          const delBody = await delRes.json().catch(() => null);
-          deleted = writeConfirmed(delBody, "deleted_hashes", name);
-        }
-      } catch {
-        /* deletion not acknowledged */
-      }
-      if (!deleted) {
-        throw new Error(
-          `${message}; Agent '${name}' may exist on the server and its deletion was not acknowledged, ` +
-          `so the key files were kept and reconciliation is needed. ${advice}.`,
-          { cause: error },
-        );
-      }
-      const leftBehind = cleanupCreatedKeyFiles();
-      const outcome = leftBehind.length === 0
-        ? `the Agent '${name}' was deleted and its key files were removed`
-        : `the Agent '${name}' was deleted but key file(s) were kept: ${leftBehind.join("; ")}`;
-      throw new Error(`${message}; ${outcome}`, { cause: error });
-    }
-    if (insertState === "sent") {
+    // The error says what failed; only some errors also say whether that file was
+    // removed. Added here: every key file that was kept, or what became of the
+    // private key written before the file that failed.
+    const leftBehind = cleanupCreatedKeyFiles();
+    const rest = leftBehind.length > 0
+      ? `; key file(s) were kept: ${leftBehind.join("; ")}`
+      : writtenPrivateKey === undefined
+        ? ""
+        : unlinkedKeyFiles.has(writtenPrivateKey)
+          ? `; no key file is left at ${privPath}`
+          : `; the private key written to ${privPath} is no longer there, and this grant did not remove it: ` +
+            "if the keys directory was moved, look for the key there. No Agent was created with it";
+    throw new Error(`${message}${rest}`, { cause: error });
+  }
+
+  const insert = await insertAgentViaAdminMutation(target, name, "mcpClient", pubKeyB64url);
+  if (insert.kind === "refused") {
+    // A listed refusal proves this command created no row.
+    throw new Error(
+      `The server at ${new URL(httpUrl).origin} refused to create Agent '${name}' (HTTP ${insert.status} ${insert.code}); ` +
+        `this grant created no row and ${removed()}.`,
+    );
+  }
+  if (insert.kind === "not_sent") {
+    throw new Error(
+      `The insert of Agent '${name}' was not sent (${insert.remedy ?? insert.refusal ?? "the request was not sent"}); ${removed()}.`,
+    );
+  }
+  if (insert.kind === "unconfirmed") {
+    throw new Error(
+      `${insert.observed}; the insert of Agent '${name}' on ${new URL(httpUrl).origin} was sent but not acknowledged, so the outcome is unknown: ` +
+        `the Agent row may or may not exist, and it may belong to another principal. No delete was sent and the key files were kept. ${advice}.` +
+        (insert.observed === "HTTP 503 write_outcome_unknown"
+          ? `\nInspect the principal's state, then recheck on the same worker: ${recheckCommandFor(name, recoveryHint(httpUrl, opsUrl), adminUser)}` +
+            "\nIf the row is absent and fenced, inspect the outcome before restarting the worker."
+          : ""),
+    );
+  }
+
+  if (insert.kind !== "inserted") {
+    throw new Error(
+      `The create of Agent '${name}' answered an unexpected shape; no manifest entry was written and the key files were kept. ${advice}.`,
+    );
+  }
+
+  const stored = insert.stored as Record<string, unknown>;
+  const createdAt = typeof stored.createdAt === "string" && stored.createdAt.length > 0 ? stored.createdAt : now();
+  const clientId = `${issuer.replace(/\/+$/, "")}/MCPClientMetadata/${name}`;
+  const entry: McpClientManifestEntry = {
+    name,
+    agentId: name,
+    clientId,
+    keyFile: privPath,
+    pubKeyFile: pubPath,
+    publicKey: pubKeyB64url,
+    issuer,
+    createdAt,
+    status: "active",
+  };
+  const resource = `${issuer.replace(/\/+$/, "")}/mcp`;
+  const config = buildMcpGrantConfig({ name, resource, keyFile: privPath });
+
+  try {
+    writeMcpClientManifest(manifestPath, [...manifest, entry], deps);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // The rollback binds to the version the insert returned; it never prepares,
+    // because a prepare now could name a row someone else re-created.
+    if (insert.version === null || insert.version === undefined) {
       throw new Error(
-        `${message}; the insert of Agent '${name}' was sent but not acknowledged, so the outcome is unknown: ` +
-        `the Agent row may or may not exist, and it may belong to another principal. No delete was sent and the key files were kept. ${advice}.`,
+        `${message}; Agent '${name}' was created but no stored version could be read, so it was not deleted and ` +
+          `its key files were kept. ${advice}.`,
         { cause: error },
       );
     }
-    if (createdKeyFiles.length > 0) {
-      const leftBehind = cleanupCreatedKeyFiles();
-      const cleanup = leftBehind.length === 0
-        ? "removed the key paths that still named this call's files when checked"
-        : `could not remove key file(s): ${leftBehind.join("; ")}`;
-      throw new Error(`${message}; ${cleanup}`, { cause: error });
+    const removal = await removeAgentViaAdminMutation(target, name, insert.version);
+    if (removal.kind === "deleted") {
+      throw new Error(`${message}; the Agent '${name}' was deleted and ${removed()}.`, { cause: error });
     }
-    throw error;
+    if (removal.kind === "refused" && removal.status === 404) {
+      throw new Error(`${message}; Agent '${name}' no longer exists; ${removed()}.`, { cause: error });
+    }
+    const observed = removal.kind === "refused"
+      ? `HTTP ${removal.status} ${removal.code}`
+      : removal.kind === "unconfirmed" ? removal.observed : "the request was not sent";
+    const changed = removal.kind === "refused" && removal.code === "stored_row_changed"
+      ? " the row changed after this grant created it, so it was not deleted."
+      : "";
+    throw new Error(
+      `${message}; Agent '${name}' may exist on the server and its deletion was not acknowledged (${observed}), ` +
+        `so the key files were kept and reconciliation is needed.${changed} ${advice}.`,
+      { cause: error },
+    );
   }
+  return { entry, config };
 }
 
 export interface McpRevokeParams {
   name: string;
   manifestPath: string;
   opsPortOrUrl: number | string;
+  /** The proven served origin of the target instance. */
+  httpUrl: string;
   adminUser: string;
   adminPass: string;
   keepKeys?: boolean;
@@ -719,19 +838,65 @@ export interface McpRevokeDeps extends McpManifestFileDeps {
   writeManifestData?: (fd: number, data: string) => void;
 }
 
+export interface McpRevokeResult {
+  entry: McpClientManifestEntry;
+  /** `deleted`: the server confirmed the row's removal. `absent`: 404 on an
+   *  instance that publishes this entry's issuer, so local cleanup finished. */
+  outcome: "deleted" | "absent";
+  /** False when neither the public key file nor the entry carried a key to compare. */
+  keyCompared: boolean;
+  /** Key files the cleanup could not delete; empty with `keepKeys`. */
+  keyFilesLeft: string[];
+}
+
+/** An issuer's comparison form: a trailing slash does not tell two apart, a path does. */
+function canonicalIssuer(value: string): string {
+  try {
+    return new URL(value).href.replace(/\/+$/, "");
+  } catch {
+    return value.replace(/\/+$/, "");
+  }
+}
+
+/** The public key to compare, from the entry's key file, else its recorded key. */
+function expectedPublicKeyFor(entry: McpClientManifestEntry): string | undefined {
+  try {
+    const bytes = readFileSync(entry.pubKeyFile);
+    if (bytes.length === 32) return b64url(new Uint8Array(bytes));
+  } catch {
+    // Use the manifest's recorded key.
+  }
+  return entry.publicKey || undefined;
+}
+
+/** The issuer the proven local instance publishes in its own AS metadata, or null. A redirect is no answer. */
+async function servedIssuerOf(fetchImpl: typeof fetch, httpUrl: string): Promise<string | null> {
+  try {
+    const res = await fetchImpl(`${httpUrl}/.well-known/oauth-authorization-server`, {
+      headers: { Accept: "application/json" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { issuer?: unknown };
+    return typeof body?.issuer === "string" && body.issuer.length > 0 ? body.issuer : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Core, testable `flair mcp revoke` orchestration. SERVER-SIDE ack is
- * mandatory before any local mutation: the Agent record backing this
- * client's CIMD identity is DELETEd via the admin-authenticated ops API
- * first; only a 2xx response ("ack") triggers local key-file deletion and
- * manifest cleanup. A network error or non-2xx leaves everything local
- * untouched and throws — the caller (CLI action) reports a clear failure
- * and exits non-zero. This mirrors `agent remove`'s existing
- * delete-then-cleanup ordering.
+ * Core, testable `flair mcp revoke` orchestration. One `prepare` for `remove`,
+ * then one version-bound `remove`; the key files go only after the server
+ * confirms the deletion. A 404 finishes local cleanup only when the proven
+ * target publishes this entry's issuer; every other failure keeps the
+ * keys and the manifest entry.
  */
-export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDeps = {}): Promise<McpClientManifestEntry> {
-  const { name, manifestPath, opsPortOrUrl, adminUser, adminPass, keepKeys } = params;
+export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDeps = {}): Promise<McpRevokeResult> {
+  const { name, manifestPath, opsPortOrUrl, httpUrl, adminUser, adminPass, keepKeys } = params;
   const fetchImpl = deps.fetchImpl ?? fetch;
+
+  checkManifestDir(dirname(manifestPath));
 
   const manifest = readMcpClientManifest(manifestPath);
   const entry = manifest.find((e) => e.name === name);
@@ -740,41 +905,136 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   }
 
   const opsUrl = typeof opsPortOrUrl === "number" ? `http://127.0.0.1:${opsPortOrUrl}/` : `${opsPortOrUrl.replace(/\/$/, "")}/`;
-  const authHeader = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+  const target = { httpUrl: httpUrl.replace(/\/+$/, ""), opsUrl, adminUser, adminPass };
+  const origin = new URL(target.httpUrl).origin;
+  const entryIssuer = canonicalIssuer(entry.issuer);
+  const id = entry.agentId;
+  const expectedPublicKey = expectedPublicKeyFor(entry);
+  const again = `Run \`flair mcp revoke ${name}\` again with the same options.`;
 
-  let delRes: Response;
-  try {
-    delRes = await fetchImpl(opsUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: authHeader },
-      body: JSON.stringify({ operation: "delete", database: "flair", table: "Agent", ids: [entry.agentId] }),
-    });
-  } catch (err: any) {
-    throw new Error(
-      `Server-side revoke failed: could not reach the operations API to delete Agent '${entry.agentId}' ` +
-        `(${err?.message ?? err}). Nothing was deleted locally — retry once the instance is reachable.`,
-    );
-  }
-  if (!delRes.ok) {
-    const text = await delRes.text().catch(() => "");
-    throw new Error(
-      `Server-side revoke failed (HTTP ${delRes.status}) deleting Agent '${entry.agentId}': ${text}. ` +
-        `Nothing was deleted locally.`,
-    );
-  }
-
-  // Server ack received — now safe to clean up locally.
-  if (!keepKeys) {
-    const { unlinkSync } = await import("node:fs");
-    for (const p of [entry.keyFile, entry.pubKeyFile]) {
-      if (p && existsSync(p)) {
-        try { unlinkSync(p); } catch { /* best effort */ }
+  const finishLocalCleanup = (outcome: McpRevokeResult["outcome"]): McpRevokeResult => {
+    const removedKeyPaths: string[] = [];
+    const keyFilesLeft: string[] = [];
+    if (!keepKeys) {
+      for (const p of [entry.keyFile, entry.pubKeyFile]) {
+        if (!p || !existsSync(p)) continue;
+        try {
+          unlinkSync(p);
+          removedKeyPaths.push(p);
+        } catch {
+          keyFilesLeft.push(p);
+        }
       }
     }
-  }
-  writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
+    try {
+      writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
+    } catch (error) {
+      const keyStatus = keepKeys
+        ? "Local key files were kept (--keep-keys)."
+        : (removedKeyPaths.length > 0
+            ? `Removed local key files: ${removedKeyPaths.join(", ")}.`
+            : "No local key files were removed.") +
+          (keyFilesLeft.length > 0 ? ` Could not remove: ${keyFilesLeft.join(", ")}.` : "");
+      const detail = error instanceof Error ? error.message : String(error);
+      // The next run finds no row, so it finishes only where the issuer matches.
+      const otherIssuer = outcome === "deleted"
+        ? ` If that run cannot confirm ${entryIssuer} as this instance's issuer, remove the entry '${name}' from the manifest yourself.`
+        : "";
+      throw new Error(
+        `Agent '${id}' ${outcome === "deleted" ? "was deleted" : "does not exist"} on ${origin}. ` +
+          `Updating manifest ${manifestPath} failed (${detail}). ${keyStatus} ` +
+          `The manifest still needs updating: correct that, then run \`flair mcp revoke ${name}\` again with the same options.${otherIssuer}`,
+        { cause: error },
+      );
+    }
+    return { entry, outcome, keyCompared: expectedPublicKey !== undefined, keyFilesLeft };
+  };
 
-  return entry;
+  // A 404 finishes local cleanup only for the instance that publishes this
+  // entry's issuer, read from the proven target's own metadata.
+  const finishAsAbsent = async (): Promise<McpRevokeResult> => {
+    const servedIssuer = await servedIssuerOf(fetchImpl, target.httpUrl);
+    if (servedIssuer === null) {
+      throw new Error(
+        `Agent '${id}' was not found on ${origin}, but that instance did not answer with OAuth metadata that names an issuer, ` +
+          `so this CLI cannot tell whether ${entryIssuer} is its own. The manifest entry and key files were kept. ` +
+          `Revoke against the instance that granted it (${entryIssuer}).`,
+      );
+    }
+    if (canonicalIssuer(servedIssuer) !== entryIssuer) {
+      throw new Error(
+        `Agent '${id}' was not found on ${origin}, but that instance publishes ${boundServerText(servedIssuer)} as its issuer, not ${entryIssuer}. ` +
+          `The manifest entry and key files were kept. Revoke against the instance that granted it (${entryIssuer}).`,
+      );
+    }
+    return finishLocalCleanup("absent");
+  };
+
+  /** A proven refusal of either request: it changed nothing. */
+  const refusal = ({ status, code }: { status: number; code: string }): Error =>
+    new Error(
+      `Server-side revoke refused (HTTP ${status} ${code}). Nothing was deleted on the server or locally. ` +
+        (status === 403 ? "This code refers to the calling administrator, not to this Agent. " : "") +
+        `This request did not delete the row. ${again}`,
+    );
+
+  const prepared = await prepareAgentRemoval(target, id);
+  if (prepared.kind === "upgrade_required") {
+    throw new Error(
+      `${serverUpgradeRequiredText(target.httpUrl, "prepare", "revoke the machine client there")} ` +
+        "The client stays active there until the instance is upgraded and this revoke has run again; deleting its key files here only removes this copy. " +
+        `Before the upgrade, \`flair principal disable --ops-port ${new URL(opsUrl).port} ${id}\` deactivates its Agent: the instance's /mcp surface then refuses ` +
+        "the tool calls of a token whose subject is linked to that Agent. It does not withdraw the client's metadata document.",
+    );
+  }
+  if (prepared.kind === "not_sent") {
+    throw new Error(
+      `The revoke of Agent '${id}' was not sent (${prepared.remedy ?? prepared.refusal ?? "the request was not sent"}); ` +
+        "nothing was deleted on the server or locally.",
+    );
+  }
+  if (prepared.kind === "refused") {
+    if (prepared.code === "agent_not_found") return finishAsAbsent();
+    throw refusal(prepared);
+  }
+  if (prepared.kind !== "prepared") {
+    // An unconfirmed preparation changes nothing and sets no fence.
+    throw new Error(
+      `Could not confirm the revoke's preparation of Agent '${id}' (${prepared.observed}); nothing was deleted. ${again}`,
+    );
+  }
+
+  const removal = await removeAgentViaAdminMutation(target, id, prepared.version, expectedPublicKey);
+  if (removal.kind === "refused") {
+    if (removal.code === "agent_not_found") return finishAsAbsent();
+    if (removal.code !== "stored_row_changed") throw refusal(removal);
+    // One code answers both a moved version and another public key.
+    throw new Error(
+      expectedPublicKey === undefined
+        ? `The row changed while this command ran; nothing was deleted. ${again}`
+        : `The row changed while this command ran, or it holds another public key than this client's (${expectedPublicKey}); nothing was deleted. ` +
+          `${again} If it is refused again, compare the stored key with \`FLAIR_URL=${target.httpUrl}/ flair agent show ${id} --json\`: ` +
+          "a row with another key is not the one this client was granted, or its key was replaced since.",
+    );
+  }
+  if (removal.kind === "not_sent") {
+    throw new Error(
+      `The revoke request was not sent (${removal.remedy ?? removal.refusal ?? "the request was not sent"}); ` +
+        "nothing was deleted on the server or locally.",
+    );
+  }
+  if (removal.kind !== "deleted") {
+    const recheck = removal.observed === "HTTP 503 write_outcome_unknown"
+      ? `\nInspect the principal's state, then recheck on the same worker: ${recheckCommandFor(id, recoveryHint(target.httpUrl, opsUrl), adminUser)}\n` +
+        "If the row is absent and fenced, inspect the outcome before restarting the worker."
+      : "";
+    throw new Error(
+      `The revoke of Agent '${id}' could not be confirmed (${removal.observed}); the row may or may not exist. ` +
+        `Key files and manifest entry were kept. Deleting this client's two key files at ${entry.keyFile} and ${entry.pubKeyFile} disables this copy; the Agent row is not removed by that. ${again}${recheck}`,
+    );
+  }
+
+  return finishLocalCleanup("deleted");
 }
 
 // ─── flair mcp enable / disable / status ────────────────────────────────────
@@ -1031,7 +1291,8 @@ export function register(program: Command): void {
       .command("grant <name>")
       .description(
         "Provision a named, individually-revocable machine client for the /mcp OAuth surface " +
-          "(flair Agent + Ed25519 keypair; the existing CIMD path — see `flair mcp token` — makes it usable).",
+          "(flair Agent + Ed25519 keypair; the existing CIMD path — see `flair mcp token` — makes it usable). " +
+          "The Agent row is created through the server's administrator command, so the server must have it.",
       )
       .option("--issuer <url>", "Public origin for the CIMD client_id (defaults to FLAIR_MCP_ISSUER/FLAIR_PUBLIC_URL)")
       .option("--keys-dir <dir>", "Directory to write the new key pair into (else FLAIR_KEY_DIR, ~/.flair/keys)")
@@ -1088,37 +1349,39 @@ export function register(program: Command): void {
       const manifestPath: string = opts.manifest ?? defaultMcpClientManifestPath();
       const adminUser = resolveAdminUser(opts.adminUser);
       const opsPort = resolveOpsPort(opts);
-      // The recovery advice can name a --port only for the instance the grant
-      // writes through, so prove the pair names one local instance before any
-      // key or Agent record write (the check local-delete-instance uses for
-      // --port), and echo the proven port: an accepted noncanonical spelling
-      // such as `8123.0` compares equal but is not a valid URL. Without --port
-      // the advice names only the operations endpoint, so there is no pair to
-      // prove.
-      let provenHttpPort: string | undefined;
-      if (opts.port !== undefined) {
-        const authorization = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
-        let pair: LocalInstancePairProof;
-        try {
-          pair = await proveLocalInstancePair(opsPort, authorization);
-        } catch (err) {
-          console.error(
-            `Error: could not prove that --port ${opts.port} and the operations endpoint on ${opsPort} name one instance ` +
-              `(${err instanceof Error ? err.message : String(err)}); refusing the grant before any key or Agent record write.`,
-          );
-          process.exit(1);
-        }
-        if (pair.kind !== "proven" || pair.httpPort !== Number(opts.port)) {
-          const detail = pair.kind === "proven" ? `the operations endpoint records HTTP port ${pair.httpPort}` : pair.detail;
-          console.error(
-            `Error: --port ${opts.port} and the operations endpoint on ${opsPort} do not name one instance ` +
-              `(${detail}); refusing the grant before any key or Agent record write.` +
-              (pair.kind !== "proven" && pair.remedy ? ` ${pair.remedy}` : ""),
-          );
-          process.exit(1);
-        }
-        provenHttpPort = String(pair.httpPort);
+      // The administrator command needs the instance's served HTTP origin, so
+      // prove the HTTP/operations pair names one local instance before any key
+      // or Agent record write. With --port the proven port must equal it; the
+      // proven port is echoed either way: an accepted noncanonical spelling
+      // such as `8123.0` compares equal but is not a valid URL.
+      const authorization = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+      let pair: LocalInstancePairProof;
+      try {
+        pair = await proveLocalInstancePair(opsPort, authorization);
+      } catch (err) {
+        console.error(
+          `Error: could not prove the instance's HTTP and operations pair on ${opsPort} ` +
+            `(${err instanceof Error ? err.message : String(err)}); refusing the grant before any key or Agent record write.`,
+        );
+        process.exit(1);
       }
+      if (pair.kind !== "proven") {
+        console.error(
+          `Error: could not prove the instance's HTTP and operations pair on ${opsPort} (${pair.detail}); ` +
+            `refusing the grant before any key or Agent record write.` +
+            (pair.remedy ? ` ${pair.remedy}` : ""),
+        );
+        process.exit(1);
+      }
+      if (opts.port !== undefined && pair.httpPort !== Number(opts.port)) {
+        console.error(
+          `Error: --port ${opts.port} and the operations endpoint on ${opsPort} do not name one instance ` +
+            `(the operations endpoint records HTTP port ${pair.httpPort}); refusing the grant before any key or Agent record write.`,
+        );
+        process.exit(1);
+      }
+      const provenHttpPort = String(pair.httpPort);
+      const httpUrl = `http://127.0.0.1:${pair.httpPort}/`;
 
       try {
         const { entry, config } = await grantMcpClient({
@@ -1127,6 +1390,7 @@ export function register(program: Command): void {
           manifestPath,
           issuer,
           opsPortOrUrl: opsPort,
+          httpUrl,
           adminUser,
           adminPass,
           target: {
@@ -1156,7 +1420,7 @@ export function register(program: Command): void {
   addAdminPassOptions(
     mcp
       .command("revoke <name>")
-      .description("Server-side revoke a granted machine client (deletes its backing Agent record), then clean up locally.")
+      .description("Server-side revoke a granted machine client through the server's administrator command (removes its Agent record), then clean up locally.")
       .option("--manifest <path>", "Path to the local machine-client manifest (else ~/.flair/mcp-clients.json)"),
     "Admin password (or set FLAIR_ADMIN_PASS)",
   )
@@ -1192,18 +1456,41 @@ export function register(program: Command): void {
       }
 
       const manifestPath: string = opts.manifest ?? defaultMcpClientManifestPath();
-      const opsPort = resolveOpsPort(opts);
+      const adminUser = resolveAdminUser(opts.adminUser);
+      // The administrator command needs the instance's served HTTP origin, so
+      // prove the HTTP/operations pair names one local instance before the
+      // first write.
+      const authorization = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+      let instance: { opsUrl: string; baseUrl: string };
+      try {
+        instance = await resolveLocalDeleteInstance(opts, resolveOpsPort, authorization);
+      } catch (err: any) {
+        console.error(`Error: ${err.message}`);
+        process.exit(1);
+      }
 
       try {
-        await revokeMcpClient({
+        const result = await revokeMcpClient({
           name,
           manifestPath,
-          opsPortOrUrl: opsPort,
-          adminUser: resolveAdminUser(opts.adminUser),
+          opsPortOrUrl: Number(new URL(instance.opsUrl).port),
+          httpUrl: instance.baseUrl,
+          adminUser,
           adminPass,
           keepKeys: !!opts.keepKeys,
         });
-        console.log(`${render.icons.ok} Machine client '${name}' revoked (server-side Agent record deleted${opts.keepKeys ? "; local keys kept" : " and local keys removed"}).`);
+        const { entry, keyFilesLeft } = result;
+        const left = keyFilesLeft.length > 0 ? `could not remove ${keyFilesLeft.join(", ")}: delete them yourself` : "";
+        if (result.outcome === "absent") {
+          console.log(`Agent '${entry.agentId}' does not exist on ${instance.baseUrl}; nothing was deleted there. ${left ? `The manifest entry was removed; ${left}` : "Local cleanup finished"}.`);
+        } else {
+          const keys = opts.keepKeys ? "; local keys kept" : left ? `; ${left}` : " and local keys removed";
+          console.log(`${render.icons.ok} Machine client '${name}' revoked (server-side Agent record deleted${keys}).`);
+          console.log(`Memory and Soul rows stored under '${entry.agentId}' were not removed.`);
+          if (!result.keyCompared) {
+            console.log("The stored key could not be compared: neither the client's public key file nor its manifest entry held one.");
+          }
+        }
       } catch (err: any) {
         console.error(`${render.icons.error} ${err.message}`);
         process.exit(1);

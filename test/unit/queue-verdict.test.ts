@@ -130,6 +130,18 @@ describe("queue-verdict decide()", () => {
     expect(result.runId).toBe(RUN.id);
   });
 
+  test("accepts a queue run whose Mac job was skipped, and refuses one whose listed job was", () => {
+    const withSkipped = (name: string) => {
+      const input = baseInput();
+      const job = input.jobs[String(RUN.id)].jobs!.find((entry) => entry.name === name);
+      if (!job) throw new Error(`fixture drift: no job named ${name}`);
+      job.conclusion = "skipped";
+      return decide(input);
+    };
+    expect(withSkipped("Darwin-gated unit tests")).toMatchObject({ passed: true, runId: RUN.id });
+    expect(withSkipped("Custody denial (root)")).toMatchObject({ passed: false, reason: "queue job Custody denial (root) concluded skipped" });
+  });
+
   test("refuses a candidate run whose event is push", () => {
     const input = baseInput();
     input.runs.runs![0] = { ...RUN, event: "push" };
@@ -527,7 +539,6 @@ const GATED = [
   "redaction-fixtures",
   "test-unit",
   "custody-denial-root",
-  "test-darwin-gated",
   "test-integration",
   "test-mutations",
   "agent-write-serialization",
@@ -553,6 +564,7 @@ const KEPT = [
   "doclint",
   "docs-freshness",
   "launchd-adopt-upgrade-darwin",
+  "test-darwin-gated",
 ];
 const CANNOT_RUN_ON_PUSH = ["first-publish-preflight", "launchd-lane-changes"];
 const NEW = ["queue-verdict", "push-caches"];
@@ -565,8 +577,8 @@ const GATE = "${{ always() && needs.queue-verdict.outputs.passed != 'true' }}";
 const EXTRA_NEEDS: Record<string, string[]> = {
   "pack-smoke": ["build"],
   "dist-esm-guard": ["build"],
-  "test-unit-gate": ["test-unit", "test-darwin-gated", "custody-denial-root"],
-  "test-integration-gate": ["test-integration", "test-mutations"],
+  "test-unit-gate": ["test-unit", "test-darwin-gated", "custody-denial-root", "launchd-lane-changes"],
+  "test-integration-gate": ["test-integration", "test-mutations", "agent-write-serialization"],
   "pack-smoke-gate": ["pack-smoke"],
   "typecheck-gate": ["typecheck"],
 };
@@ -596,8 +608,10 @@ describe("queue-gated jobs in test.yml", () => {
     expect([...seen.keys()].sort()).toEqual(Object.keys(jobs).sort());
   });
 
-  test("the manifest is the gated group", () => {
+  test("the manifest is the gated group, without the Mac job", () => {
     expect(Object.keys(manifest).sort()).toEqual([...GATED].sort());
+    expect(Object.keys(manifest)).toHaveLength(21);
+    expect(Object.keys(manifest)).not.toContain("test-darwin-gated");
   });
 
   test("every gated job carries its condition and queue-verdict in needs", () => {
@@ -791,6 +805,10 @@ const NOT_GATED: Record<string, { if?: string; needs?: unknown }> = {
   "docs-freshness": {},
   "launchd-adopt-upgrade-darwin": {
     if: "${{ always() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.launchd-lane-changes.outputs.run == 'true') }}",
+    needs: ["launchd-lane-changes"],
+  },
+  "test-darwin-gated": {
+    if: "${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.launchd-lane-changes.outputs.mac_tests != 'main') }}",
     needs: ["launchd-lane-changes"],
   },
   "first-publish-preflight": { if: "startsWith(github.head_ref, 'release/v')" },

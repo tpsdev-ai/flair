@@ -72,12 +72,26 @@ flair mcp enable \
   username.
 - `--principal` is the principal the connector identity maps to. It defaults
   to `self`. If no principal with that id
-  exists, the step creates a non-admin one, of kind `human` unless you pass
-  `--principal-kind agent`.
+  exists, the step creates a non-admin one through the target's administrator
+  command (`POST /AgentAdminMutation`), of kind `human` unless you pass
+  `--principal-kind agent`. The command records the IdP mapping on the
+  administrator's word; it does not prove the subject.
 - `--admin-pass` is the target instance's admin password. Outside `--dry-run`,
   this command does not fall back to `FLAIR_ADMIN_PASS` or
-  `~/.flair/admin-pass`. It writes the mapping through the target's operations
-  API on port 9925 of the `--instance` host. <!-- docs-freshness-allow: hosted operations API port, not the data port -->
+  `~/.flair/admin-pass`. The Credential mapping is written through the target's
+  operations API on port 9925 of the `--instance` host. <!-- docs-freshness-allow: hosted operations API port, not the data port -->
+- A create sends the admin credential to the served origin. The CLI's
+  credential-destination check refuses a non-loopback target that does not use
+  https, and for a loopback target it requires one Harper process to own both
+  ports. A create over plain http to a remote host is not sent.
+- A create refuses a provider name that is longer than 64 characters, is
+  `mcp-oauth`, or contains a colon, whitespace or a control character, and a
+  subject that is longer than 255 characters, starts or ends with whitespace, or
+  contains a control character. An issuer URL is therefore not a provider name.
+- If the target answers the command's `prepare` with an untyped 404 or 405, or a
+  400 `invalid_agent_command`, the step stops and says to upgrade the server;
+  no Agent or Credential row is written then. An existing principal needs no
+  command, so an older server still maps it.
 - In a terminal, and outside `--dry-run`, it prompts for the GitHub OAuth app's
   client id and secret when `--idp-client-id` and `--idp-client-secret` are not
   passed.
@@ -124,8 +138,10 @@ request, and a REMOTE target gets no `--admin-pass` fallback (the rule
 `flair principal unlink <principal> --idp-subject <login>` defaults to provider
 `github`; pass `--idp-provider <name>` for a different provider. Unlink reports
 success only after confirmed updates and no resolvable subject mapping on
-readback. With `FLAIR_MCP_JIT_PROVISION` on, a known tool call after an
-unmapped login may provision a new principal.
+readback. Unlink keeps the row, revoked, so a later call with that login is
+refused, also with `FLAIR_MCP_JIT_PROVISION` on; only when no Credential row of
+kind `idp` is left for that login does the next known tool call create a new
+principal.
 `flair principal links <principal>` lists a principal's current mappings, and
 both take the same `--instance` and `--admin-pass`.
 
@@ -195,11 +211,13 @@ A principal with no stored record at either read is not refused by this check.
 `FLAIR_MCP_JIT_PROVISION` is off by default; `1`, `true`, `yes` or `on` turns
 it on. It changes the "no mapping" case: instead of refusing, Flair creates a
 principal for the login on its first call to a known tool and maps the login to
-it (if that write fails, the call is refused as in the "no mapping" case). The
-new principal is a non-admin agent with trust tier `unverified`, and its id has
-the form `agt_mcp_<login>_<8 hex digits>`, where characters other than letters
-and digits become `_` and the login part is cut to 24 characters. Its
-credential records the provider as `mcp-oauth`.
+it. The principal and its credential are written together or not at all, and a
+creation that cannot be confirmed is an `unavailable` answer the caller can
+retry. The new principal is a non-admin agent with trust tier `unverified`, and
+its id has the form `agt_mcp_<login>_<8 hex digits>`, where characters other
+than letters and digits become `_` and the login part is cut to 24 characters.
+Its credential records the provider as `mcp-oauth`, and its id is derived from
+the login.
 
 Flair adds no check of its own in this mode: a login the authorization server
 issued a token for gets a principal on its first call to a known tool. Flair's
@@ -471,10 +489,47 @@ fallback is described under the outcomes below.
     made", because each has a server site after a write was staged or
     committed. A server-confirmed unknown write outcome (`503
     write_outcome_unknown`) is reported the same way. The fence
-    behind it is worker-local: it permits status writes, blocks promotion, can
+    behind it is worker-local: it permits status writes and removal, blocks promotion, can
     disappear when that worker terminates, and is cleared when a recheck on
     that worker reads the matching row, whether or not its answer then reaches
     the CLI. Failing to confirm an answer does not by itself create one.
+- An ordinary `PATCH /Agent/<id>` decides under the same per-id lock the
+  administrator commands take: the caller's verdict is resolved once before
+  the lock, the row is read again inside a transaction the handler owns, and
+  the staged write applies only to that row, and only when it is newer than
+  what is stored. A caller admitted as an administrator from its own stored row
+  must still be an active administrator on that fresh row to change its own
+  admin status or write its own `status`, so its PATCH neither restores an
+  admin role that was removed nor undoes a deactivation that committed while it
+  waited. A grant that commits while a non-administrator waits adds no rights.
+  The authority over another principal's row is not decided again: an
+  administrator who is deactivated or demoted while its PATCH of another
+  principal's row waits for the lock still writes that row. Of two changes of
+  the same field made under this lock, the one that takes the lock last stands,
+  whichever request arrived first.
+  `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`,
+  `409 stored_row_changed` and `500 agent_write_not_applied` are the answers
+  these checks add; the lock is held until the write has settled.
+- `PUT /Agent/<id>`, the home stamp (`flair agent stamp-home --apply`) and the
+  principal write-back decide under the same lock, on a row read there, and can
+  give the same answers. On a fenced id an administrator's PUT is admitted; the
+  home stamp and the write-back are refused. A caller admitted as an
+  administrator from its own stored row that writes that same row must still be
+  an active administrator on the row read under the lock, or the request is
+  refused 403; the authority over another principal's row is not decided again.
+  A `PUT /Agent/` with a list writes its elements one at a time, and each
+  element is stored or refused on its own: a refused element answers the request
+  with its refusal and the others are stored. An element whose id has no record,
+  or is outside the agent-id rule, is not stored either, and the request can
+  still answer 200.
+- DELETE, POST, the operations API and a federation merge write without this
+  lock; key registration takes it, but not the fence or the administrator
+  priority. When a change made without the lock commits between the read and the
+  commit of a PATCH, a PUT, a home stamp or a write-back, that request answers
+  `409 stored_row_changed`, or `503 agent_busy` when it has held the lock for
+  too long, and the change stands. A change made without the lock can still be
+  lost under one of these four when it started before that request and commits
+  after it, and both write the same field; a PUT writes every field.
 - In the `AgentAdminMutation` handler, a request needs credential evidence in
   `Authorization`: a `Basic` value or a `TPS-Ed25519` signed request. A request
   carrying neither answers `401 authentication required` before any row is
@@ -688,9 +743,8 @@ carol.
 When registering an agent locally or on a running remote instance, `flair init`
 requests bootstrap. A populated roster refuses bootstrap. A re-run skips
 registration and continues when the stored kind may act and the stored public key
-is exactly the unpadded base64url form of the key derived from the local raw
-32-byte seed. Use `flair agent add` to add an agent to an instance that already
-has one.
+(hex, base64 or base64url) is the one derived from the local raw 32-byte seed.
+Use `flair agent add` to add an agent to an instance that already has one.
 
 #### 4. A bot on another host signs with its own key
 
@@ -736,7 +790,7 @@ replacement private key on that host). An unreadable row, including one whose
 name that remedy. For a well-formed row the other remedy is
 `flair agent remove <id>` and then `flair agent add` again.
 `flair agent remove` tries to delete that agent's Memory and Soul rows as
-well as the Agent row. An adapter on another machine still loads the previous
+well as the Agent row, on an instance whose server has the `remove` command. An adapter on another machine still loads the previous
 key until the new private key file is on that signing host. `FLAIR_KEY_PATH`
 only names a path on the host where the adapter runs. Point it at that
 local file when the key is not in the default location, then restart the
@@ -786,15 +840,19 @@ TPS-Ed25519 Memory and Soul feeds over SSE and WebSocket when principal status,
 kind or agent account checks fail. A signed administrator's Memory and Soul
 feeds end when it is no longer an administrator.
 
-`flair agent remove bob-the-bot`, also run on the Flair host, scans the agent's
+`flair agent remove bob-the-bot`, also run on the Flair host, prepares the
+removal on `POST /AgentAdminMutation` before the prompt and again after it, so
+the instance must run a server that has the `remove` command: an older server's
+refusal stops the command before anything is deleted. It scans the agent's
 `Memory` and `Soul` rows, asks you to type `yes` (or takes `--force`), then:
 
 - purges scanned `Memory` rows when present and confirms the purge receipt,
   deletes scanned `Soul` rows when present and checks each delete response,
   then re-scans `Soul` to confirm no rows for the agent remain before deleting
-  the Agent record;
-- sends a delete for the `Agent` record, and stops with an error if the
-  operations API rejects it;
+  the Agent record, and stops if a `MemoryHostSource` pointer row stamped
+  with the agent's id points to a `Memory` row that is no longer stored;
+- sends a version-bound `remove` for the `Agent` record, and stops with an
+  error naming the phase if the server refuses it or does not confirm it;
 - unless you pass `--keep-keys`, attempts to delete the agent's key files
   (private, public, `.bak`, `<key>.bak.<UTC timestamp>` backups and
   `.<agentId>.key.tmp-<hex>` staging keys) from the keys directory on the machine
@@ -805,6 +863,22 @@ feeds end when it is no longer an administrator.
 
 Rows the agent owns in other tables, such as its workspace state, are left in
 place.
+
+The command also cleans up an id whose `Agent` record is already gone. That
+state is normal: on the server, `flair mcp revoke` deletes the record only, and
+another administrator can delete the record while a removal runs. The command
+says that no `Agent` row exists, how many `Memory` and `Soul` rows carry the id
+and which key files it will delete, and asks for the same confirmation. It then
+runs the purge, the `Soul` deletes and the pointer check above with no `remove`,
+deletes the key files (unless `--keep-keys`), and prints `The rows left for
+'<id>' were deleted; it had no Agent row.` It reads again that there is no
+record before the purge, before the `Soul` deletes and before the key files, and
+stops if one exists by then. It does not see a record created between one of
+these reads and the delete that follows it.
+
+If no `Memory`, `Soul` or pointer row is left either, it deletes nothing, prints
+`no agent '<id>' exists; nothing was deleted.` and exits 1. Without
+`--keep-keys` it also names the key files that are still there.
 
 #### 5. A bot reaches another OAuth-protected MCP server as itself
 
@@ -829,6 +903,13 @@ bytes). With `FLAIR_MCP_ISSUER=https://flair.example.com`, the document for
   "scope": "memory:read memory:write principal:read"
 }
 ```
+
+`flair mcp grant <name>` creates such an agent record, with a new key pair,
+through the server's administrator command. On a server that does not have that
+command the grant refuses with the upgrade sentence and writes no key file.
+Create the first agent before the first grant: a machine client counts as an
+agent record, and once one exists the server refuses the first-agent setup of
+`flair init --agent-id <id>` (`flair agent add` still works).
 
 With neither variable set, the path answers HTTP 501 (`mcp_issuer_not_configured`).
 For an unknown agent, or one with no public key, it answers HTTP 404
@@ -866,9 +947,26 @@ sending it, and fetch the metadata URL to see the published key.
 **Revoke:** the other server's operator can remove `flair.example.com` from its
 list. On Flair, the document remains served for a deactivated agent whose record
 holds a valid Ed25519 public key, so `flair principal disable` does not withdraw
-it. When `flair agent remove bob-the-bot` deletes the `Agent` record, the path
-answers 404. An authorization server that fetched the document earlier can keep
+it. When `flair agent remove bob-the-bot` deletes the `Agent` record (on an
+instance whose server has the `remove` command), the path answers 404. An authorization server that fetched the document earlier can keep
 using its cached copy until that copy expires.
+
+When a machine client calls Flair's own `/mcp` surface with tokens whose subject
+is linked to its agent (`flair principal link`), `flair principal disable
+bob-the-bot` stops its tool calls, with a token it already holds and with a newly
+minted one. An authorization server can still mint such tokens; the `/mcp`
+surface refuses them. A token whose subject is linked to another agent, or to one
+the server provisioned for that subject, is not stopped by it.
+
+`flair mcp revoke bob-the-bot` removes the agent record of a client that
+`flair mcp grant` created, then its local key files (unless `--keep-keys`) and
+its manifest entry. It leaves the agent's `Memory` and `Soul` rows in place: to
+delete those too, run `flair agent remove bob-the-bot` first. Revoke then finds
+no record, and finishes the local cleanup only if the instance publishes the
+issuer the client was granted with. If the server is too old for the `remove`
+command, revoke refuses with the upgrade sentence and the client stays active;
+until the upgrade, `flair principal disable bob-the-bot` stops the tool calls
+described above.
 
 #### 6. A bot and a person using the same app
 

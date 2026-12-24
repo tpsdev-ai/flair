@@ -206,13 +206,21 @@ beforeAll(async () => {
     createdAt: new Date().toISOString(),
   });
 
-  // A memory carrying both internal fields (memory_get leak differential).
+  // A memory carrying both internal fields (memory_get leak differential). Its
+  // stamp is the server's own, asked of the server because Harper does not inherit
+  // this process's embedding-model settings. The former `seed-fixture` stamp made
+  // a scan that read this row report a mixed embedding space, disabling
+  // similarity reporting.
+  const model = await fleet("embeddingModelId");
+  expect(typeof model.value, `embeddingModelId → ${JSON.stringify(model)}`).toBe("string");
   await seedInsert("Memory", {
     id: GET_ID, agentId: AGENT, content: GET_CONTENT,
     durability: "standard", visibility: "private",
-    embedding: EMBEDDING, embeddingModel: "seed-fixture",
+    embedding: EMBEDDING, embeddingModel: model.value,
     createdAt: new Date().toISOString(), validFrom: new Date().toISOString(),
   });
+  const [seeded] = await opsSearchEquals("Memory", "id", GET_ID);
+  expect(seeded?.embeddingModel, "the seeded row carries the server's stamp").toBe(model.value);
 
   // Own memories so bootstrap.memories is non-empty (count==delivered, container
   // rules bite) and search has hits.
@@ -522,13 +530,55 @@ describe("/mcp connector conformance — each tool honors its declared contract"
     expect(hit, "the seeded token memory must be among the results").toBeDefined();
   }, 120_000);
 
-  test("memory_store: write echo { id, written, deduplicated }, no internal fields; round-trips via memory_get", async () => {
+  test("memory_store: write echo { id, written, similarTo? }, no internal fields; round-trips via memory_get", async () => {
     const content = `mcp conformance store ${sfx} ${randomUUID()}`;
     const res = await tool("memory_store", { content, type: "decision", durability: "standard" });
     conform("memory_store", res, C("memory_store"));
+    expect(has(res, "similarTo"), "a first store has no similarTo").toBe(false);
+    expect(has(res, "deduplicated"), "a first store carries no deduplicated").toBe(false);
+    expect(has(res, "matchedId"), "a first store carries no matchedId").toBe(false);
     // round-trip (Kern #3): the write actually landed and reads back.
     const back = await tool("memory_get", { id: res.id });
     expect(back?.content, "memory_store → memory_get round-trip").toBe(content);
+  }, 120_000);
+
+  test("memory_store: a similar write is kept — written:true, similarTo is an earlier copy's id, a new id, both rows readable", async () => {
+    const content = `mcp conformance near-duplicate ${sfx} ${randomUUID()}`;
+    const store = () => tool("memory_store", { content, type: "decision", durability: "standard" });
+    // The write-time gate fails closed while the embedding-space verdict is
+    // still unknown, so a just-booted instance can answer a repeat with no
+    // signal. Every attempt is a new row, so the server may name any of the
+    // earlier identical copies. Check each answer BEFORE recording its id, and
+    // retry only after a successful write that carried no similarTo.
+    const earlier: string[] = [];
+    let answer = await store();
+    for (let retries = 0; ; retries++) {
+      conform("memory_store", answer, C("memory_store"));
+      expect(answer.written, "every answer reports a stored write").toBe(true);
+      expect(typeof answer.id, "every answer has a string id").toBe("string");
+      expect(answer.id.length > 0, "every answer has a non-empty id").toBe(true);
+      expect(earlier, "every answer has a new id").not.toContain(answer.id);
+      expect(has(answer, "error"), "no answer is an error").toBe(false);
+      expect(has(answer, "deduplicated"), "no answer carries deduplicated").toBe(false);
+      expect(has(answer, "matchedId"), "no answer carries matchedId").toBe(false);
+      // Retry only when the field is absent: an empty one stops here and fails below.
+      if (has(answer, "similarTo") || retries === 6) break;
+      earlier.push(answer.id);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      answer = await store();
+    }
+    expect(typeof answer.similarTo, "the similar write names a record").toBe("string");
+    expect(answer.similarTo.length > 0, "the named record is a non-empty id").toBe(true);
+    expect(earlier, "the answer names an earlier copy").toContain(answer.similarTo);
+    const backNamed = await tool("memory_get", { id: answer.similarTo });
+    expect(backNamed?.id, "the named row reads back by its id").toBe(answer.similarTo);
+    expect(backNamed?.content, "the named row is readable").toBe(content);
+    const backFirst = await tool("memory_get", { id: earlier[0] });
+    const backLast = await tool("memory_get", { id: answer.id });
+    expect(backFirst?.id, "the first row reads back by its id").toBe(earlier[0]);
+    expect(backFirst?.content, "the first row is still readable").toBe(content);
+    expect(backLast?.id, "the last row reads back by its own id").toBe(answer.id);
+    expect(backLast?.content, "the last row is readable with its own id").toBe(content);
   }, 120_000);
 
   test("memory_get: full record with embedding AND embeddingModel stripped by default; the vector returns under includeEmbedding", async () => {

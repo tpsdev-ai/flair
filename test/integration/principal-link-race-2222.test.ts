@@ -68,14 +68,20 @@ function rowFor(rows: any[], id: string): any {
   return row;
 }
 
-/** Inject through this instance's ops API after the first subject read or Agent insert. */
-function racingFetch(inject: () => Promise<void>, afterAgentInsert = false): typeof fetch {
+/** Inject after the first subject read, or (afterAgentInsert) after the IdP principal command's answer. */
+function racingFetch(
+  inject: () => Promise<void>,
+  afterAgentInsert = false,
+  base: typeof fetch = fetch,
+  commands?: any[],
+): typeof fetch {
   let injected = false;
   return (async (url: any, init?: any) => {
-    const res = await fetch(url, init);
+    const res = await base(url, init);
     const body = JSON.parse(String(init?.body ?? "{}"));
+    if (commands && String(url).endsWith("/AgentAdminMutation")) commands.push(body);
     if (!injected && (afterAgentInsert
-      ? body.operation === "insert" && body.table === "Agent"
+      ? body.op === "insertIdpPrincipal"
       : body.operation === "search_by_conditions" && body.table === "Credential")) {
       injected = true;
       await inject();
@@ -199,24 +205,34 @@ describe("flair#2222 — principal link/unlink refuse a concurrent change (real 
       const credentialId = await seedMapping(OTHER);
       const principal = `race-new-${change}-${sfx}`;
       const writes: string[] = [];
+      const commands: any[] = [];
       const inner = racingFetch(async () => {
         await adminOp(change === "repoint"
           ? { operation: "update", database: "flair", table: "Credential", records: [{ id: credentialId, principalId: THIRD }] }
           : { operation: "insert", database: "flair", table: "Credential", records: [{ id: `cred_after_insert_${sfx}`, kind: "idp", principalId: THIRD, idpProvider: "okta", idpSubject: SUBJECT, status: "active", createdAt: new Date().toISOString() }] });
-      }, true);
+      }, true, globalThis.fetch, commands);
       const fetchImpl = (async (url: any, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body));
         if (["insert", "upsert", "update", "delete"].includes(body.operation)) writes.push(`${body.operation}:${body.table}`);
         return inner(url, init);
       }) as typeof fetch;
-      const err = await provisionIdpIdentityMapping(
-        { ...mappingParams, opsPortOrUrl: opsPort, principal, principalKind: "human" }, { fetchImpl },
-      ).then(() => null, (e: Error) => e);
+      const original = globalThis.fetch;
+      globalThis.fetch = inner;
+      let err: Error | null;
+      try {
+        err = await provisionIdpIdentityMapping(
+          { ...mappingParams, opsPortOrUrl: opsPort, servedOrigin: harper.httpURL, principal, principalKind: "human" }, { fetchImpl },
+        ).then(() => null, (e: Error) => e);
+      } finally {
+        globalThis.fetch = original;
+      }
       expect(err).toBeInstanceOf(Error);
       expect(err!.message).toContain("mapping-changed-underneath");
-      expect(err!.message).toContain(`An insert was attempted for Agent '${principal}'. No rollback was attempted`);
+      expect(err!.message).toContain(`Agent '${principal}' was created; no rollback was attempted`);
       expect(err!.message).not.toContain("Nothing was written");
-      expect(writes).toEqual(["insert:Agent"]);
+      expect(writes).toEqual([]);
+      expect(commands.map((command) => command.op)).toEqual(["prepare", "insertIdpPrincipal"]);
+      expect(commands[1]).toEqual({ op: "insertIdpPrincipal", id: principal, kind: "human", idpProvider: PROVIDER, idpSubject: SUBJECT });
       const agents = await adminOp({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: principal, get_attributes: ["id", "admin"] });
       expect(agents).toEqual([{ id: principal, admin: false }]);
       const rows = await subjectCreds();
@@ -228,7 +244,7 @@ describe("flair#2222 — principal link/unlink refuse a concurrent change (real 
   test("missing-Agent provisioner accepts its own insert when the mapping is unchanged", async () => {
     const credentialId = await seedMapping(OTHER);
     const principal = `race-new-unchanged-${sfx}`;
-    const result = await provisionIdpIdentityMapping({ ...mappingParams, opsPortOrUrl: opsPort, principal, principalKind: "human" });
+    const result = await provisionIdpIdentityMapping({ ...mappingParams, opsPortOrUrl: opsPort, servedOrigin: harper.httpURL, principal, principalKind: "human" });
     expect(result.principalCreated).toBe(true);
     expect(result.credentialId).toBe(credentialId);
     expect(rowFor(await subjectCreds(), credentialId)).toMatchObject({ principalId: principal, status: "active" });
@@ -244,7 +260,7 @@ describe("flair#2084 — the IdP provisioner refuses a principal kind that may n
     principal: string, principalKind: string | undefined, onFirstCall?: (params: { principal: string; principalKind?: string }) => void,
   ): Promise<{ calls: number; result?: any; error?: Error }> {
     let calls = 0;
-    const params = { ...mappingParams, opsPortOrUrl: opsPort, principal, principalKind: principalKind as "human" | undefined };
+    const params = { ...mappingParams, opsPortOrUrl: opsPort, servedOrigin: harper.httpURL, principal, principalKind: principalKind as "human" | undefined };
     // When `onFirstCall` is given, the first request is sent after it changes the caller's object: a change while the call is pending.
     const fetchImpl = (async (url: any, init?: any) => { if (calls++ === 0) onFirstCall?.(params); return fetch(url, init); }) as unknown as typeof fetch;
     try {
@@ -293,7 +309,7 @@ describe("flair#2084 — the IdP provisioner refuses a principal kind that may n
     const principal = `kind-provision-once-${sfx}`;
     let reads = 0;
     const params = {
-      ...mappingParams, opsPortOrUrl: opsPort, principal,
+      ...mappingParams, opsPortOrUrl: opsPort, servedOrigin: harper.httpURL, principal,
       get principalKind() { reads++; return (reads === 1 ? "agent" : "human") as "human"; },
     };
     const result = await provisionIdpIdentityMapping(params, { fetchImpl: fetch });
@@ -310,7 +326,7 @@ describe("flair#2084 — the IdP provisioner refuses a principal kind that may n
     expect(outcome.result?.principalCreated).toBe(true);
     const row = await agentRow(principal);
     expect(row?.id).toBe(principal);
-    expect(row?.kind).toBeUndefined();
+    expect(row?.kind).toBe("human");
     expect(rowFor(await subjectCreds(), credentialId)).toMatchObject({ principalId: principal, status: "active" });
   }, 120_000);
 });
@@ -364,11 +380,21 @@ describe("flair#2084 — a link checks the stored kind of its destination (real 
     }
   }, 120_000);
 
-  test("P-insert: a principal that becomes surface after its insert is refused and left in place", async () => {
+  test("P-insert: a principal that becomes surface after its creation is refused and left in place", async () => {
     const id = `dest-inserted-${sfx}`;
-    const r = await run((deps) => provisionIdpIdentityMapping(params(id), deps), racingFetch(async () => { await setSurface(id); }, true));
+    // The Agent is created by the server's admin command, which goes through the global fetch.
+    const original = globalThis.fetch;
+    const racing = racingFetch(async () => { await setSurface(id); }, true, original);
+    const r = await run(async (deps) => {
+      globalThis.fetch = racing;
+      try {
+        return await provisionIdpIdentityMapping({ ...params(id), servedOrigin: harper.httpURL }, deps);
+      } finally {
+        globalThis.fetch = original;
+      }
+    }, original);
     expectRefused(r, "surface_principal_dormant");
-    expect(r.error).toContain(`An insert was attempted for Agent '${id}'. No rollback was attempted.`);
+    expect(r.error).toContain(`Agent '${id}' was created; no rollback was attempted.`);
     expect((await readAgent(id, ["*"])).kind).toBe("surface");
   }, 120_000);
 

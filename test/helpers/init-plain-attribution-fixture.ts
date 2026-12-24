@@ -318,18 +318,20 @@ function preparePlain(scenario: Scenario, probePort: number, authenticates: bool
       return new Response(JSON.stringify(stored.get(String(url)) ?? {}), { status: stored.has(String(url)) || /\\/health$/i.test(String(url)) ? 200 : 404 });
     };
     const { program, setOccupiedListenerLookupForTests } = await import(${JSON.stringify(CLI)});
-    if (${guardedPair}) {
+    {
       const { provableLoopbackIo } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "test/helpers/simulated-instance-guard.ts")).href)});
       const { resetCommandInstanceGuards } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "dist/lib/guarded-instance-fetch.js")).href)});
       const io = provableLoopbackIo();
-      const run = io.run;
-      io.run = (file, args) => {
-        if (!file.endsWith("/lsof")) return run(file, args);
-        const httpPid = ownChild?.pid ?? ownPid;
-        const opsPid = decoy ? process.pid : ${requested === "reuse-split"} ? httpPid + 1 : httpPid;
-        return ["p" + httpPid, "f10", "tIPv4", "n127.0.0.1:${HTTP_PORT}",
-          "p" + opsPid, "f11", "tIPv4", "n127.0.0.1:${OPS_PORT}", ""].join("\\n");
-      };
+      if (${guardedPair}) {
+        const run = io.run;
+        io.run = (file, args) => {
+          if (!file.endsWith("/lsof")) return run(file, args);
+          const httpPid = ownChild?.pid ?? ownPid;
+          const opsPid = decoy ? process.pid : ${requested === "reuse-split"} ? httpPid + 1 : httpPid;
+          return ["p" + httpPid, "f10", "tIPv4", "n127.0.0.1:${HTTP_PORT}",
+            "p" + opsPid, "f11", "tIPv4", "n127.0.0.1:${OPS_PORT}", ""].join("\\n");
+        };
+      }
       resetCommandInstanceGuards({ io, env: {} });
     }
     if (${scenario === "explicit-bind"}) {

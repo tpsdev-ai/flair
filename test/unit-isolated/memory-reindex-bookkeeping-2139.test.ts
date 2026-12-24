@@ -277,6 +277,7 @@ describe("_reindex declared fields", () => {
   }
 
   test("bookkeeping changes return 200", async () => {
+    memoryStore.set("pm", { ...plain(), createdAt: PAST, embedding: [0, 1, 0, 0], embeddingModel: "model-a" });
     const bookkeeping = { embedding: [1, 0, 0, 0], embeddingModel: "mock-embedding-model", contentHash: "hash", retrievalCount: 2, lastRetrieved: FUTURE, usageCount: 3 };
     expect(status(await reindex({ ...plain(), ...bookkeeping }))).toBe(200);
     expect(memoryStore.get("pm")).toMatchObject(bookkeeping);
@@ -333,15 +334,107 @@ describe("_reindex object meta", () => {
   }
 });
 
-test("partial reindex retains omitted declared fields", async () => {
-  const stored = { ...plain(), summary: "summary", subject: "subject", entities: ["entity"], derivedFrom: ["source"], _safetyFlags: ["flag"], createdAt: PAST, updatedAt: PAST };
-  memoryStore.set("pm", stored);
-  expect(status(await reindex({ id: "pm" }))).toBe(200);
-  expect(memoryStore.get("pm")).toMatchObject(stored);
-  expect(status(await reindex(JSON.parse(JSON.stringify(stored))))).toBe(200);
-  expect(memoryStore.get("pm")).toMatchObject(stored);
-});
+describe("_reindex bookkeeping", () => {
+  const stored = {
+    ...plain(), summary: "summary", subject: "subject", entities: ["entity"], derivedFrom: ["source"], _safetyFlags: ["flag"], createdAt: PAST, updatedAt: PAST,
+    contentHash: "hash", retrievalCount: 2, lastRetrieved: FROM, usageCount: 3,
+    embedding: [1, 0, 0, 0], embeddingModel: "model-a",
+  };
+  const replacement = { embedding: [0, 1, 0, 0], embeddingModel: "model-b" };
 
+  beforeEach(() => {
+    memoryStore.set("pm", structuredClone(stored));
+  });
+
+  test("id-only reindex keeps bookkeeping and the embedding pair", async () => {
+    expect(status(await reindex({ id: "pm" }))).toBe(200);
+    expect(memoryStore.get("pm")).toMatchObject(stored);
+    expect(status(await reindex(structuredClone(stored)))).toBe(200);
+    expect(memoryStore.get("pm")).toMatchObject(stored);
+  });
+
+  test("a supplied pair replaces the stored pair", async () => {
+    expect(status(await reindex({ id: "pm", ...replacement }))).toBe(200);
+    expect(memoryStore.get("pm")).toMatchObject({ ...stored, ...replacement });
+  });
+
+  test("supplied counters, hash and retrieval time replace stored values", async () => {
+    const bookkeeping = { contentHash: "new-hash", retrievalCount: 5, lastRetrieved: FUTURE, usageCount: 7 };
+    expect(status(await reindex({ id: "pm", ...bookkeeping }))).toBe(200);
+    expect(memoryStore.get("pm")).toMatchObject({ ...stored, ...bookkeeping });
+  });
+
+  for (const [field, partner] of [["embedding", "embeddingModel"], ["embeddingModel", "embedding"]] as const) {
+    test(`changing ${field} without ${partner} is refused`, async () => {
+      for (const value of [replacement[field], null]) {
+        const result = await reindex({ id: "pm", [field]: value });
+        expect(status(result)).toBe(409);
+        expect(await result.json()).toEqual({
+          error: "reindex_would_change_row",
+          message: `the _reindex re-PUT may not change '${field}' without '${partner}'`,
+        });
+        expect(memoryStore.get("pm")).toEqual(stored);
+      }
+    });
+
+    test(`echoing ${field} keeps the pair`, async () => {
+      expect(status(await reindex({ id: "pm", [field]: structuredClone(stored[field]) }))).toBe(200);
+      expect(memoryStore.get("pm")).toMatchObject(stored);
+    });
+
+    for (const initial of ["absent", "null"] as const) {
+      test(`both stored values must be null or absent to add ${field} alone (initially ${initial})`, async () => {
+        const row = { ...plain(), createdAt: PAST };
+        memoryStore.set("pm", initial === "absent" ? row : { ...row, embedding: null, embeddingModel: null });
+        expect(status(await reindex({ id: "pm", [field]: replacement[field] }))).toBe(200);
+        const afterFirst = structuredClone(memoryStore.get("pm"));
+        expect(afterFirst[field]).toEqual(replacement[field]);
+        if (initial === "absent") expect(Object.hasOwn(afterFirst, partner)).toBe(false);
+        else expect(afterFirst[partner]).toBeNull();
+
+        const result = await reindex({ id: "pm", [partner]: replacement[partner] });
+        expect(status(result)).toBe(409);
+        expect(await result.json()).toEqual({
+          error: "reindex_would_change_row",
+          message: `the _reindex re-PUT may not change '${partner}' without '${field}'`,
+        });
+        expect(memoryStore.get("pm")).toStrictEqual(afterFirst);
+      });
+    }
+  }
+
+  test("an empty vector echoes a stored null embedding and keeps the model", async () => {
+    const row = { ...stored, embedding: null };
+    memoryStore.set("pm", structuredClone(row));
+    expect(status(await reindex({ id: "pm", embedding: [] }))).toBe(200);
+    expect(memoryStore.get("pm")).toMatchObject(row);
+  });
+
+  test("a stored empty vector with a null model accepts either field alone", async () => {
+    for (const field of ["embedding", "embeddingModel"] as const) {
+      memoryStore.set("pm", { ...structuredClone(stored), embedding: [], embeddingModel: null });
+      expect(status(await reindex({ id: "pm", [field]: replacement[field] }))).toBe(200);
+      expect(memoryStore.get("pm")).toMatchObject({ ...stored, embedding: null, embeddingModel: null, [field]: replacement[field] });
+    }
+  });
+
+  test("two nulls clear the pair", async () => {
+    const cleared = { embedding: null, embeddingModel: null };
+    expect(status(await reindex({ id: "pm", ...cleared }))).toBe(200);
+    expect(memoryStore.get("pm")).toMatchObject({ ...stored, ...cleared });
+  });
+
+  test("a null or empty stored token is replaced with a nonempty token and an empty vector becomes null", async () => {
+    for (const instanceToken of [null, ""]) {
+      memoryStore.set("pm", { ...stored, instanceToken });
+      expect(status(await reindex({ id: "pm", embedding: [], embeddingModel: null }))).toBe(200);
+      const row = memoryStore.get("pm");
+      expect(row.instanceToken).toBeString();
+      expect(row.instanceToken.length).toBeGreaterThan(0);
+      expect(row.embedding).toBeNull();
+    }
+  });
+});
 
 describe("_reindex field presence", () => {
   for (const field of ["meta", "metadata"] as const) {

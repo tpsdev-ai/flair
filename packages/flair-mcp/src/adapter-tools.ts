@@ -174,6 +174,11 @@ const memory_store: StdioHandler = async (
     });
     const deduplicated = (result as any).deduplicated === true;
     const matchedId = (result as any).matchedId as string | undefined;
+    // flair#3475 — a successful answer says what happened: the write is stored.
+    // A similar record is named only when the server reported a match AND a
+    // non-empty id.
+    const similarTo =
+      deduplicated && typeof matchedId === "string" && matchedId.length > 0 ? matchedId : undefined;
     const effectiveVisibility = (result as any).visibility as string | undefined;
     const redactedValues = redactedValuesOf(result);
     // flair#2467 — with a redaction count, the preview comes only from the
@@ -189,22 +194,21 @@ const memory_store: StdioHandler = async (
     if (redactedValues > 0) {
       lines.push(`Redacted ${redactedValues} credential-shaped value(s) before storing.`);
     }
-    if (deduplicated && matchedId) {
+    if (similarTo) {
       lines.push(
         "",
-        `Note: similar to existing memory id=${matchedId} — both are kept. ` +
+        `Note: similar to existing memory id=${similarTo} — both are kept. ` +
           `If this was meant to UPDATE that memory rather than add a new one, use memory_update instead.`,
       );
     }
     return {
       content: [{ type: "text", text: lines.join("\n") }],
       structuredContent: {
-        deduplicated,
         id: result.id,
         written: true,
         ...(redactedValues > 0 ? { redactedValues } : {}),
         ...(stored === null ? { contentWithheld: true } : {}),
-        ...(deduplicated ? { matchedId } : {}),
+        ...(similarTo ? { similarTo } : {}),
       },
     };
   } catch (err) {

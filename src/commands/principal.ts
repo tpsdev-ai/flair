@@ -35,6 +35,7 @@ import { defaultKeysDir, adminPassSource,
 import { createAgentKeyFile, ensureAgentKeysDir, readOrCreateAgentKey } from "../lib/agent-key-file.js";
 import { keyFingerprint } from "../lib/agent-key-register.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
+import { instanceTargetFault, isMalformedMappingTarget, MAPPING_TARGET_FORM_MESSAGE, SCHEME_HOST_TARGET_MESSAGE } from "../lib/instance-target-form.js";
 import { planAgentHomeWrite, readStoredAgentRow, resolveTargetInstanceId, type StoredAgentHomeRead } from "../lib/agent-home.js";
 import { type RecoveryHint, recheckCommandFor, addPrincipalViaAdminMutation, prepareAgentCreation, printCreationNotSent, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
 import { escapeTerminalText } from "../lib/terminal-text.js";
@@ -208,23 +209,18 @@ function resolveAdminDestination(
     let httpUrl: string;
     let opsUrl: string;
     try {
-      const input = instance.trim();
-      // A broken scheme delimiter must not turn the scheme into the host.
-      if (/[\t\r\n]/.test(input) || (/^https?[:/\\]/i.test(input) && !/^https?:\/\/[^/\\\s]/i.test(input))) {
-        throw new Error("invalid target");
+      const fault = instanceTargetFault(instance);
+      if (fault === "delimiter") throw new Error("invalid target");
+      if (fault === "scheme-host") {
+        console.error(SCHEME_HOST_TARGET_MESSAGE);
+        process.exitCode = 1;
+        return { kind: "refused" };
       }
+      const input = instance.trim();
       targetText = input.includes("://") ? input : `https://${input}`;
       const target = new URL(targetText);
       if (!(["http:", "https:"].includes(target.protocol) && target.hostname)) {
         throw new Error("invalid target");
-      }
-      // Stacked scheme prefixes can turn the second scheme into the host. Refuse before sending an admin request.
-      const afterScheme = targetText.slice(target.protocol.length + 2);
-      const hostname = target.hostname.toLowerCase().replace(/\.$/, "");
-      if (["http", "https"].includes(hostname) || afterScheme.includes("://")) {
-        console.error("Error: invalid --instance target. Pass http://host:port or https://host:port. Remote hosts require HTTPS. The hostname cannot be http or https. Remove any second ://.");
-        process.exitCode = 1;
-        return { kind: "refused" };
       }
       if (target.username || target.password) throw new Error("invalid target");
       // mcp enable resolves the served instance to the ops API on its host.
@@ -922,6 +918,23 @@ export function register(program: Command): void {
   // link maps one IdP login to an existing principal; unlink revokes a mapping;
   // links lists the principal's current mappings.
 
+  function mappingInstance(opts: { instance?: string }): string | undefined {
+    return opts.instance ?? process.env.FLAIR_URL;
+  }
+
+  /**
+   * Refuse a badly written target. Each mapping command registers this hook before
+   * addAdminPassOptions registers its own, so --admin-pass-file is not read for a
+   * target refused here.
+   */
+  function refuseMalformedMappingTarget(_hooked: Command, actionCommand: Command): void {
+    const instance = mappingInstance(actionCommand.opts());
+    if (instance && isMalformedMappingTarget(instance)) {
+      console.error(MAPPING_TARGET_FORM_MESSAGE);
+      process.exit(1);
+    }
+  }
+
   /**
    * The instance and admin credential these commands need: `--instance` (else
    * FLAIR_URL) names the target, and a REMOTE target gets no local-credential
@@ -930,7 +943,7 @@ export function register(program: Command): void {
    * here happens before any ops call too.
    */
   function mappingTarget(opts: any, command: string): { instance: string; adminUser: string; adminPass: string } {
-    const instance: string | undefined = opts.instance ?? process.env.FLAIR_URL;
+    const instance = mappingInstance(opts);
     if (!instance) {
       console.error(`Error: --instance is required (or set FLAIR_URL) — \`${command}\` operates on one specific instance.`);
       process.exit(1);
@@ -969,7 +982,8 @@ export function register(program: Command): void {
       .option("--idp-subject <login>", "The login the identity provider reports for this person (GitHub: the username)")
       .option("--idp-provider <name>", "Upstream IdP provider", "github")
       .option(MAPPING_INSTANCE_OPTION, MAPPING_INSTANCE_HELP)
-      .option("--replace", "Move a subject that is already mapped to a different principal"),
+      .option("--replace", "Move a subject that is already mapped to a different principal")
+      .hook("preAction", refuseMalformedMappingTarget),
     MAPPING_ADMIN_PASS_HELP,
   )
     .option("--admin-user <name>", MAPPING_ADMIN_USER_HELP)
@@ -1004,7 +1018,8 @@ export function register(program: Command): void {
       )
       .option("--idp-subject <login>", "The login the identity provider reports for this person (GitHub: the username)")
       .option("--idp-provider <name>", "Upstream IdP provider the mapping carries", "github")
-      .option(MAPPING_INSTANCE_OPTION, MAPPING_INSTANCE_HELP),
+      .option(MAPPING_INSTANCE_OPTION, MAPPING_INSTANCE_HELP)
+      .hook("preAction", refuseMalformedMappingTarget),
     MAPPING_ADMIN_PASS_HELP,
   )
     .option("--admin-user <name>", MAPPING_ADMIN_USER_HELP)
@@ -1036,7 +1051,8 @@ export function register(program: Command): void {
       .description(
         "List a principal's current IdP mappings on an already-enabled instance. " + MAPPING_TARGET_HELP,
       )
-      .option(MAPPING_INSTANCE_OPTION, MAPPING_INSTANCE_HELP),
+      .option(MAPPING_INSTANCE_OPTION, MAPPING_INSTANCE_HELP)
+      .hook("preAction", refuseMalformedMappingTarget),
     MAPPING_ADMIN_PASS_HELP,
   )
     .option("--admin-user <name>", MAPPING_ADMIN_USER_HELP)

@@ -2,18 +2,18 @@
 //
 // An agent that is not an administrator updates its own record with PATCH,
 // which merges the body into the stored row (an Agent PUT is an administrator
-// operation). The PATCH decides in authorizePrincipalWrite from the row it
-// reads, then reads and writes in the request's transaction. A change an
-// administrator commits after that read stands after the PATCH:
+// operation). The PATCH decides in authorizePrincipalWriteOn on the row it reads
+// before the id's write lock, and again on the row read under it
+// (resources/agent-verb-write.ts). A change an administrator commits between the
+// two reads stands after the PATCH:
 //   (a) the PATCH names `role: "agent"` and an administrator commits
 //       `role: "admin"`: the committed role stays "admin" (with `admin: true`),
 //       and the PATCH's other field is stored;
 //   (b) the PATCH names neither `status` nor an authority field and an
 //       administrator commits `status: "deactivated"`: the agent stays
 //       deactivated, and the PATCH's other field is stored.
-// A competing transaction whose time is taken before the PATCH's first read
-// and that commits after it is not exercised here; per-id serialization is
-// tracked in flair#2478.
+// Competing writes that commit while the PATCH holds the lock, started earlier
+// or later than it, are in agent-verb-lock-3489.test.ts.
 //
 // Each interleaving holds the PATCH at its test-only pause point after the
 // guard (`agent-patch-pre` in resources/Agent.ts; resources/txn-pause-point.ts,

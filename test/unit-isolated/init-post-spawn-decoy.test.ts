@@ -16,14 +16,15 @@ for (const port of [HTTP_PORT, OPS_PORT]) {
       expect(result.stderr).toContain(`port ${port}`);
       expect(result.stderr).toContain("attribution to this data directory was not confirmed");
     } else {
-      expect(result.stderr).toContain("the preparation request was not sent");
+      expect(result.stderr).toContain("the using-flair skill seed was refused");
       expect(result.stderr).toContain("unproven_local_instance");
       expect(result.stderr).toContain("are held by different processes");
     }
     expect(events.some(e => e.url?.endsWith("/AgentAdminMutation"))).toBe(false);
     expect(existsSync(join(home, ".flair", "keys", "canary.key"))).toBe(false);
     expect(events.some(e => e.kind === "child-alive")).toBe(true);
-    expect(events.some(e => e.kind === "auth" && e.url?.includes(`:${port}/`))).toBe(false);
+    // Neither the decoy nor the other port receives an authenticated request.
+    expect(events.filter(e => e.kind === "auth")).toEqual([]);
   }, 30_000);
 }
 

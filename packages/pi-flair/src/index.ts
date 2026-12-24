@@ -222,7 +222,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "memory_store",
     label: "Store Memory in Flair",
-    description: "Save information to persistent memory. Use for lessons, decisions, preferences, facts.",
+    description: "Save information to persistent memory. Use for lessons, decisions, preferences, facts. Similarity never suppresses a write; when the server reports a match with a non-empty string id, the answer returns that id in similarTo.",
     promptSnippet: "Store memories for future recall.",
     promptGuidelines: [
       "Use memory_store to record important decisions, lessons learned, or preferences.",
@@ -267,6 +267,11 @@ export default function (pi: ExtensionAPI) {
         // suppression and the misleading text are gone.)
         const wasDeduplicated = (result as any).deduplicated === true;
         const matchedId = (result as any).matchedId as string | undefined;
+        // flair#3475 — `details` says what happened for a successful answer:
+        // the write is stored, and `similarTo` names the similar record only
+        // when the server reported a match with a non-empty id.
+        const similarTo =
+          wasDeduplicated && typeof matchedId === "string" && matchedId.length > 0 ? matchedId : undefined;
 
         // flair#2537 — with a redaction count, the preview is only the result's
         // `content`, which the SDK takes from the write response's `stored`
@@ -291,19 +296,18 @@ export default function (pi: ExtensionAPI) {
         if (redactedValues > 0) {
           lines.push(`Redacted ${redactedValues} credential-shaped value(s) before storing.`);
         }
-        if (wasDeduplicated && matchedId) {
-          lines.push(`Note: similar to existing memory (id: ${matchedId}) — both are kept.`);
+        if (similarTo) {
+          lines.push(`Note: similar to existing memory (id: ${similarTo}) — both are kept.`);
         }
 
         return {
           content: [{ type: "text", text: lines.join("\n") }],
           details: {
-            deduplicated: wasDeduplicated,
             id: result.id,
             written: true,
             ...(redactedValues > 0 ? { redactedValues } : {}),
             ...(stored === null ? { contentWithheld: true } : {}),
-            ...(wasDeduplicated ? { matchedId } : {}),
+            ...(similarTo ? { similarTo } : {}),
           },
         };
       } catch (err) {

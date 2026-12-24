@@ -1126,6 +1126,26 @@ describe("proxy variables", () => {
     }
   });
 
+  test("a proxy variable refuses a loopback send that NO_PROXY names", async () => {
+    for (const exclusion of ["NO_PROXY", "no_proxy"]) {
+      const { calls, fetchImpl } = recorder();
+      const env = { HTTP_PROXY: "http://proxy-a.example:3128", [exclusion]: "127.0.0.1,localhost" };
+      const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: FakeHost.harper().darwin(), env });
+      const refusal = await refusalOf(send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH));
+      expect(refusal.state).toBe("sets HTTP_PROXY, so fetch may send the request through a proxy");
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("an empty proxy variable does not refuse a loopback send", async () => {
+    for (const name of PROXY_NAMES) {
+      const { calls, fetchImpl } = recorder();
+      const send = createGuardedInstanceFetch("FLAIR_ADMIN_PASS", local(), { fetchImpl, io: FakeHost.harper().darwin(), env: { [name]: "" } });
+      await send(`http://127.0.0.1:${HTTP_PORT}/Agent`, AUTH);
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   test("a remote https send with an operator-supplied credential is not refused for a proxy variable", async () => {
     const env = Object.fromEntries(PROXY_NAMES.map((name) => [name, "http://proxy-a.example:3128"]));
     const { calls, fetchImpl } = recorder();

@@ -303,7 +303,7 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
     const result = await runCli(["restore", archive, "--url", harper.httpURL, "--admin-pass-file", passFile], home, fetchLog);
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
-    expect(result.stderr).toBe(`Error: Agent ${refused} (agent ${refused}): PUT failed (HTTP 400)\n`);
+    expect(result.stderr).toBe(`Error: Agent ${refused} (agent ${refused}): PUT failed (HTTP 400): invalid_agent_id\n`);
     expect(result.stdout).not.toContain("Restore complete");
 
     const requests = readRequests(fetchLog);
@@ -435,7 +435,7 @@ describe("merge-mode restore skips a principal whose Agent PUT returns HTTP 400 
     const result = await runCli(["restore", archive, "--replace", "--url", harper.httpURL, "--admin-pass-file", passFile], home, fetchLog);
 
     expect(result.code, `${result.stdout}${result.stderr}`).toBe(1);
-    expect(result.stderr).toBe(`Error: Agent ${refused} (agent ${refused}): PUT failed (HTTP 400)\n`);
+    expect(result.stderr).toBe(`Error: Agent ${refused} (agent ${refused}): PUT failed (HTTP 400): invalid_agent_id\n`);
 
     const requests = readRequests(fetchLog);
     const replaceRequests: Array<[string, string]> = [

@@ -35,8 +35,8 @@ import { InstanceGuardRefusal } from "./guarded-instance-fetch.js";
 /** The default request budget. */
 export const AGENT_ADMIN_MUTATION_TIMEOUT_MS = 10_000;
 
-/** The `prepare` purposes this CLI implements (2b-i): provisioning only. */
-export type AgentPreparePurpose = "bootstrap" | "agentAdd" | "addPrincipal";
+/** The `prepare` purposes this CLI implements: provisioning, rotation, removal, the MCP client grant and the IdP principal. */
+export type AgentPreparePurpose = "bootstrap" | "agentAdd" | "addPrincipal" | "idpPrincipal" | "rotateKey" | "remove" | "mcpGrant";
 
 /** The closed creation command shapes (2b-i). */
 export type AgentAdminMutationCommand =
@@ -44,7 +44,9 @@ export type AgentAdminMutationCommand =
   | { readonly op: "promote"; readonly id: string; readonly defaultTrustTier: "endorsed" | "corroborated" | "unverified" }
   | { readonly op: "recheck"; readonly id: string }
   | { readonly op: "prepare"; readonly id: string; readonly for: AgentPreparePurpose }
-  | { readonly op: "insertAgent"; readonly id: string; readonly mode: "bootstrap" | "ordinary"; readonly publicKey: string }
+  | { readonly op: "insertAgent"; readonly id: string; readonly mode: "bootstrap" | "ordinary" | "mcpClient"; readonly publicKey: string }
+  | { readonly op: "rotateKey"; readonly id: string; readonly expectedVersion: string; readonly publicKey: string }
+  | { readonly op: "remove"; readonly id: string; readonly expectedVersion: string; readonly expectedPublicKey?: string }
   | {
       readonly op: "addPrincipal";
       readonly id: string;
@@ -54,6 +56,13 @@ export type AgentAdminMutationCommand =
       readonly defaultTrustTier: "endorsed" | "corroborated" | "unverified";
       readonly runtime: string | null;
       readonly publicKey: string;
+    }
+  | {
+      readonly op: "insertIdpPrincipal";
+      readonly id: string;
+      readonly kind: "agent" | "human";
+      readonly idpProvider: string;
+      readonly idpSubject: string;
     };
 
 /** One POST's classified outcome. */
@@ -179,7 +188,7 @@ export function strictUpdateAcknowledgement(result: unknown, id: string): boolea
 }
 
 /** The strict one-id, no-skip acknowledgement of `key` for exactly `id`. */
-function strictAcknowledgement(result: unknown, key: "inserted_hashes" | "update_hashes", id: string): boolean {
+function strictAcknowledgement(result: unknown, key: "inserted_hashes" | "update_hashes" | "deleted_hashes", id: string): boolean {
   if (result == null || typeof result !== "object" || Array.isArray(result)) return false;
   const body = result as Record<string, unknown>;
   if (hasOwnError(body)) return false;
@@ -196,13 +205,14 @@ function validTimestamp(value: unknown): boolean {
 
 /** The `prepare` answer's verdict, carrying the mode the CLI freezes. */
 export type AgentPrepareVerdict =
-  | { readonly verdict: "prepared"; readonly mode: "bootstrap" | "ordinary" | null }
+  | { readonly verdict: "prepared"; readonly mode: "bootstrap" | "ordinary" | null; readonly version: string | null }
   | { readonly verdict: "invalid"; readonly reason: string };
 
 /**
  * Validate one `prepare` answer for the request this CLI built and checked
  * locally: exact op, purpose, id, protocol 1, the mode the purpose allows and
- * `version:null` (no rotation or removal is implemented here).
+ * `version:null` for a creation purpose (rotation carries a stored version
+ * instead).
  */
 export function verifyAgentPrepareBody(body: unknown, command: Extract<AgentAdminMutationCommand, { op: "prepare" }>): AgentPrepareVerdict {
   if (body == null || typeof body !== "object" || Array.isArray(body)) {
@@ -214,10 +224,22 @@ export function verifyAgentPrepareBody(body: unknown, command: Extract<AgentAdmi
   if (result.for !== command.for) return { verdict: "invalid" as const, reason: "the response names a different purpose" };
   if (result.id !== command.id) return { verdict: "invalid" as const, reason: "the response names a different id" };
   if (result.protocol !== 1) return { verdict: "invalid" as const, reason: "the response names a different protocol" };
+  if (command.for === "rotateKey" || command.for === "remove") {
+    if (result.mode !== null) return { verdict: "invalid" as const, reason: "the response names a creation mode for this purpose" };
+    if (!isNonEmptyString(result.version)) {
+      return { verdict: "invalid" as const, reason: "the response carries no stored version" };
+    }
+    return { verdict: "prepared" as const, mode: null, version: result.version };
+  }
   if (result.version !== null) return { verdict: "invalid" as const, reason: "the response carries a version this purpose has none" };
   const mode = result.mode;
-  if (command.for === "addPrincipal") {
-    return mode === null ? { verdict: "prepared" as const, mode: null } : { verdict: "invalid" as const, reason: "the response names a creation mode for a write-back purpose" };
+  if (command.for === "mcpGrant") {
+    return mode === "mcpClient"
+      ? { verdict: "prepared" as const, mode: null, version: null }
+      : { verdict: "invalid" as const, reason: "the response does not name the machine-client mode for a grant" };
+  }
+  if (command.for === "addPrincipal" || command.for === "idpPrincipal") {
+    return mode === null ? { verdict: "prepared" as const, mode: null, version: null } : { verdict: "invalid" as const, reason: "the response names a creation mode for a write-back purpose" };
   }
   if (mode !== "bootstrap" && mode !== "ordinary") {
     return { verdict: "invalid" as const, reason: "the response names no creation mode" };
@@ -225,7 +247,7 @@ export function verifyAgentPrepareBody(body: unknown, command: Extract<AgentAdmi
   if (command.for === "bootstrap" && mode !== "bootstrap") {
     return { verdict: "invalid" as const, reason: "the response does not name bootstrap for a bootstrap request" };
   }
-  return { verdict: "prepared" as const, mode };
+  return { verdict: "prepared" as const, mode, version: null };
 }
 
 /**
@@ -248,7 +270,7 @@ export function verifyAgentAdminMutationBody(
 
   if (command.op === "recheck") return verifyRecheckBody(result, command);
   if (command.op === "prepare") return verifyPrepareAsMutationVerdict(result, command);
-  if (command.op === "insertAgent" || command.op === "addPrincipal") {
+  if (command.op === "insertAgent" || command.op === "addPrincipal" || command.op === "insertIdpPrincipal") {
     const ack = result.effect === "inserted" ? "inserted_hashes" : "update_hashes";
     if (Object.keys(result).some((key) => key.endsWith("_hashes") && key !== ack && key !== "skipped_hashes")) {
       return { ok: false, reason: "the response carries competing acknowledgements" };
@@ -256,6 +278,9 @@ export function verifyAgentAdminMutationBody(
   }
   if (command.op === "insertAgent") return verifyInsertAgentBody(result, command);
   if (command.op === "addPrincipal") return verifyAddPrincipalBody(result, command);
+  if (command.op === "insertIdpPrincipal") return verifyIdpPrincipalBody(result, command);
+  if (command.op === "rotateKey") return verifyRotateKeyBody(result, command);
+  if (command.op === "remove") return verifyRemoveBody(result, command);
 
   // The strict acknowledgements come FIRST: the shared helper coerces, and a
   // malformed element whose string conversion throws must be a refusal, never
@@ -298,13 +323,13 @@ function verifyPrepareAsMutationVerdict(
   return { ok: false, reason: verdict.reason };
 }
 
-function validCreationFields(row: Record<string, unknown>, principal: boolean): boolean {
+function validCreationFields(row: Record<string, unknown>, extras: ReadonlyArray<"role" | "runtime">): boolean {
   const home = row.originatorInstanceId;
   if (!Object.hasOwn(row, "originatorInstanceId") || !(home === null || isNonEmptyString(home))) return false;
   if (!validTimestamp(row.createdAt) || row.updatedAt !== row.createdAt) return false;
   const allowed = ["id", "name", "displayName", "type", "kind", "status", "admin", "defaultTrustTier",
     "publicKey", "createdAt", "updatedAt", "originatorInstanceId", "__createdtime__", "__updatedtime__"];
-  if (principal) allowed.push("role", "runtime");
+  for (const field of extras) allowed.push(field);
   return Object.keys(row).every((key) => allowed.includes(key));
 }
 
@@ -335,7 +360,13 @@ function verifyInsertAgentBody(
   if (row.admin !== false || row.defaultTrustTier !== "unverified") {
     return { ok: false, reason: "the stored row does not carry the seed defaults" };
   }
-  if (!validCreationFields(row, false)) {
+  // The machine-client mode alone carries a server-set runtime, and it must be
+  // "headless"; every other mode refuses one (2c-i R-K1).
+  const mcpClient = command.mode === "mcpClient";
+  if (mcpClient ? row.runtime !== "headless" : Object.hasOwn(row, "runtime")) {
+    return { ok: false, reason: "the stored row does not carry the mode's runtime" };
+  }
+  if (!validCreationFields(row, mcpClient ? ["runtime"] : [])) {
     return { ok: false, reason: "invalid creation fields" };
   }
   return { ok: true, stored: row };
@@ -380,7 +411,7 @@ function verifyAddPrincipalBody(
       return { ok: false, reason: "the stored row does not carry the requested trust tier" };
     }
     if (row.runtime !== command.runtime) return { ok: false, reason: "the stored row does not carry the requested runtime" };
-    if (!validCreationFields(row, true)) {
+    if (!validCreationFields(row, ["role", "runtime"])) {
       return { ok: false, reason: "invalid creation fields" };
     }
     return { ok: true, stored: row };
@@ -416,6 +447,95 @@ function verifyAddPrincipalBody(
   }
   return { ok: false, reason: "the response reports a different effect" };
 }
+/**
+ * The `insertIdpPrincipal` success shape: one inserted id and the whole row the
+ * server builds from the command, `validCreationFields(row, [])` covering
+ * home, times and unexpected fields.
+ */
+function verifyIdpPrincipalBody(
+  result: Record<string, unknown>,
+  command: Extract<AgentAdminMutationCommand, { op: "insertIdpPrincipal" }>,
+): AgentAdminMutationVerdict {
+  if (result.effect !== "inserted") return { ok: false, reason: "the response reports a different effect" };
+  if (!strictAcknowledgement(result, "inserted_hashes", command.id)) {
+    return { ok: false, reason: "the response does not acknowledge exactly this id" };
+  }
+  if (!writeConfirmed(result, "inserted_hashes", command.id)) {
+    return { ok: false, reason: "the response does not confirm this id's insert" };
+  }
+  const stored = result.stored;
+  if (stored == null || typeof stored !== "object" || Array.isArray(stored)) {
+    return { ok: false, reason: "the response has no stored row" };
+  }
+  const row = stored as Record<string, unknown>;
+  if (row.id !== command.id) return { ok: false, reason: "the stored row names a different id" };
+  if (row.name !== command.id || row.displayName !== command.id) {
+    return { ok: false, reason: "the stored row does not carry the agent id as its name" };
+  }
+  if (row.kind !== command.kind || row.type !== command.kind) {
+    return { ok: false, reason: "the stored row names a different kind" };
+  }
+  if (row.status !== "active") return { ok: false, reason: "the stored row is not active" };
+  if (row.publicKey !== `idp:${command.idpProvider}:${command.idpSubject}`) {
+    return { ok: false, reason: "the stored row names a different public key" };
+  }
+  if (row.admin !== false || row.defaultTrustTier !== "endorsed") {
+    return { ok: false, reason: "the stored row does not carry the IdP principal defaults" };
+  }
+  if (!validCreationFields(row, [])) {
+    return { ok: false, reason: "invalid creation fields" };
+  }
+  return { ok: true, stored: row };
+}
+
+/** The `rotateKey` success shape: one updated id, the stored key and timestamp. */
+function verifyRotateKeyBody(
+  result: Record<string, unknown>,
+  command: Extract<AgentAdminMutationCommand, { op: "rotateKey" }>,
+): AgentAdminMutationVerdict {
+  if (result.effect !== "updated") return { ok: false, reason: "the response reports a different effect" };
+  if (Object.keys(result).some((key) => key.endsWith("_hashes") && key !== "update_hashes" && key !== "skipped_hashes")) {
+    return { ok: false, reason: "the response carries competing acknowledgements" };
+  }
+  if (!strictUpdateAcknowledgement(result, command.id)) {
+    return { ok: false, reason: "the response does not acknowledge exactly this id" };
+  }
+  if (!writeConfirmed(result, "update_hashes", command.id)) {
+    return { ok: false, reason: "the response does not confirm this id's update" };
+  }
+  const stored = result.stored;
+  if (stored == null || typeof stored !== "object" || Array.isArray(stored)) {
+    return { ok: false, reason: "the response has no stored row" };
+  }
+  const row = stored as Record<string, unknown>;
+  if (row.id !== command.id) return { ok: false, reason: "the stored row names a different id" };
+  if (row.publicKey !== command.publicKey) return { ok: false, reason: "the stored row names a different public key" };
+  if (!isNonEmptyString(row.updatedAt) || Number.isNaN(Date.parse(row.updatedAt))) {
+    return { ok: false, reason: "the stored row has no valid timestamp" };
+  }
+  return { ok: true, stored: row };
+}
+
+/** The `remove` success shape: one deleted id, no skips, no competing
+ *  acknowledgement and no stored row. */
+function verifyRemoveBody(
+  result: Record<string, unknown>,
+  command: Extract<AgentAdminMutationCommand, { op: "remove" }>,
+): AgentAdminMutationVerdict {
+  if (result.effect !== "deleted") return { ok: false, reason: "the response reports a different effect" };
+  if (Object.keys(result).some((key) => key.endsWith("_hashes") && key !== "deleted_hashes" && key !== "skipped_hashes")) {
+    return { ok: false, reason: "the response carries competing acknowledgements" };
+  }
+  if (!strictAcknowledgement(result, "deleted_hashes", command.id)) {
+    return { ok: false, reason: "the response does not acknowledge exactly this id" };
+  }
+  if (!writeConfirmed(result, "deleted_hashes", command.id)) {
+    return { ok: false, reason: "the response does not confirm this id's deletion" };
+  }
+  if (result.stored !== null) return { ok: false, reason: "the response carries a stored row for a deleted agent" };
+  return { ok: true, stored: {} };
+}
+
 /** The stored-row half of the check: exact id, exact requested field, valid timestamp. */
 function verifyStored(stored: unknown, command: AgentAdminMutationCommand): AgentAdminMutationVerdict {
   if (stored == null || typeof stored !== "object" || Array.isArray(stored)) {
@@ -445,7 +565,10 @@ function verifyStored(stored: unknown, command: AgentAdminMutationCommand): Agen
  * command parsing; those are not listed here. `agent_busy`,
  * `agent_lookup_failed` and `agent_write_unavailable` are deliberately absent:
  * each has an emit site after a write was staged or committed, so they mean the
- * outcome is not confirmed. They remain in the diagnostic vocabulary below.
+ * outcome is not confirmed. `agent_lock_unavailable` is listed for
+ * `insertAgent` and `insertIdpPrincipal`: a store that cannot take the creation
+ * gate's lock answers it before the basis read, so no row is written. The other
+ * three remain in the diagnostic vocabulary below.
  *
  * `409 stored_row_changed` is included: the late confirmation raises it only
  * inside the owned transaction, which aborts, and a change error raised after
@@ -459,16 +582,20 @@ export const KNOWN_NO_WRITE: ReadonlyArray<{
   readonly verbs: ReadonlyArray<AgentAdminMutationCommand["op"]>;
 }> = [
   { status: 400, code: "invalid_agent_command", verbs: ["status", "promote", "recheck"] },
-  { status: 400, code: "invalid_agent_id", verbs: ["status", "promote", "recheck"] },
-  { status: 401, code: "authentication required", verbs: ["status", "promote", "recheck", "prepare", "insertAgent", "addPrincipal"] },
-  { status: 403, code: "forbidden", verbs: ["status", "promote", "recheck", "prepare", "insertAgent", "addPrincipal"] },
-  { status: 404, code: "agent_not_found", verbs: ["status", "promote", "recheck"] },
-  { status: 403, code: "surface_principal_dormant", verbs: ["promote", "prepare", "addPrincipal"] },
-  { status: 403, code: "principal_policy_invalid", verbs: ["promote", "prepare", "addPrincipal"] },
-  { status: 409, code: "stored_row_changed", verbs: ["status", "promote", "insertAgent", "addPrincipal"] },
+  { status: 400, code: "invalid_agent_id", verbs: ["status", "promote", "recheck", "rotateKey", "remove"] },
+  { status: 400, code: "invalid_idp_identity", verbs: ["insertIdpPrincipal"] },
+  { status: 401, code: "authentication required", verbs: ["status", "promote", "recheck", "prepare", "insertAgent", "addPrincipal", "insertIdpPrincipal", "rotateKey", "remove"] },
+  { status: 403, code: "forbidden", verbs: ["status", "promote", "recheck", "prepare", "insertAgent", "addPrincipal", "insertIdpPrincipal", "rotateKey", "remove"] },
+  { status: 404, code: "agent_not_found", verbs: ["status", "promote", "recheck", "prepare", "rotateKey", "remove"] },
+  { status: 403, code: "surface_principal_dormant", verbs: ["promote", "prepare", "addPrincipal", "rotateKey"] },
+  { status: 403, code: "principal_policy_invalid", verbs: ["promote", "prepare", "addPrincipal", "rotateKey"] },
+  { status: 409, code: "stored_row_changed", verbs: ["status", "promote", "insertAgent", "addPrincipal", "insertIdpPrincipal", "rotateKey", "remove"] },
   { status: 409, code: "bootstrap_roster_not_empty", verbs: ["prepare", "insertAgent"] },
-  { status: 409, code: "agent_already_exists", verbs: ["insertAgent"] },
+  { status: 409, code: "agent_already_exists", verbs: ["insertAgent", "insertIdpPrincipal"] },
   { status: 409, code: "originator_instance_immutable", verbs: ["addPrincipal"] },
+  // R6: both are answered before a create is staged, each with its server test.
+  { status: 503, code: "agent_lock_unavailable", verbs: ["insertAgent", "insertIdpPrincipal"] },
+  { status: 503, code: "principal_roster_unreadable", verbs: ["insertAgent"] },
 ];
 
 /** Whether this refusal pair, for this command, proves the command committed no change. */
@@ -488,6 +615,7 @@ export function isKnownNoWrite(
 const SERVER_REFUSAL_CODES: ReadonlyArray<string> = [
   "invalid_agent_command",
   "invalid_agent_id",
+  "invalid_idp_identity",
   "authentication required",
   "forbidden",
   "agent_not_found",
@@ -515,10 +643,14 @@ export function prepareRequestProblem(command: unknown): string | null {
   const body = command as Record<string, unknown>;
   if (Object.keys(body).sort().join(",") !== "for,id,op") return "the request is not the closed prepare shape";
   if (body.op !== "prepare") return "the request is not a prepare command";
-  if (typeof body.id !== "string" || !isValidAgentId(body.id)) return "the request has an invalid id";
-  if (body.for !== "bootstrap" && body.for !== "agentAdd" && body.for !== "addPrincipal") {
+  if (typeof body.id !== "string" || body.id.length === 0) return "the request has an invalid id";
+  if (body.for !== "bootstrap" && body.for !== "agentAdd" && body.for !== "addPrincipal" && body.for !== "idpPrincipal" && body.for !== "rotateKey" && body.for !== "remove" && body.for !== "mcpGrant") {
     return "the request names an unimplemented purpose";
   }
+  // Removal accepts any exact nonempty string id (R7); the server refuses an
+  // empty one, which the check above already covers.
+  if (body.for === "remove") return null;
+  if (!isValidAgentId(body.id)) return "the request has an invalid id";
   return null;
 }
 

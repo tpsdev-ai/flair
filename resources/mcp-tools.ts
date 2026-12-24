@@ -269,6 +269,21 @@ function redactedWriteEcho(response: any): any {
   return echo;
 }
 
+/**
+ * flair#3475 — memory_store's answer says what happened to the write. The REST
+ * response keeps `deduplicated` and `matchedId`; the tool's answer reports
+ * `written: true` and, only when the server reported a match with a non-empty
+ * id, `similarTo: "<id of the similar record>"`. An error answer is returned as
+ * it came.
+ */
+function storeAnswer(response: any): any {
+  if (!response || typeof response !== "object" || Array.isArray(response)) return response;
+  if ("error" in response) return response;
+  const { deduplicated, matchedId, ...rest } = response;
+  if (deduplicated === true && typeof matchedId === "string" && matchedId.length > 0) rest.similarTo = matchedId;
+  return rest;
+}
+
 // ── Tool implementations (thin wrappers over existing handlers) ──────────────
 //
 // Each takes the resolved agent + the parsed tool arguments and returns a plain
@@ -361,7 +376,7 @@ async function memoryStore(agent: ResolvedAgent, args: any) {
   // tool ever inlines the vector. No-op when the response carries none.
   // flair#2537 — a redacted write reports the stored text from its own
   // response (redactedWriteEcho).
-  return redactedWriteEcho(stripInternalFields(await unwrap(await h.post(body))));
+  return storeAnswer(redactedWriteEcho(stripInternalFields(await unwrap(await h.post(body)))));
 }
 
 /**
@@ -1312,9 +1327,9 @@ export const TOOLS: Record<string, ToolEntry> = bindNativeTools({
   memory_store: {
         impl: memoryStore,
     contract: {
-      summary: "Write echo { id, written:true, deduplicated } — the new id + confirmation. No internal embedding fields; round-trips via memory_get. After a server-side redaction the echo also carries `redactedValues` and the stored `content` (with `summary`/`trigger` when written) from the write's own response; if that response returned no stored `content`, the echo omits those fields and sets `contentWithheld:true`.",
+      summary: "Write echo { id, written:true, similarTo? } — the new id + confirmation; `similarTo` is the matched memory's id, present when the server reported a match with a non-empty string id. No internal embedding fields; round-trips via memory_get. After a server-side redaction the echo also carries `redactedValues` and the stored `content` (with `summary`/`trigger` when written) from the write's own response; if that response returned no stored `content`, the echo omits those fields and sets `contentWithheld:true`.",
       requiredFields: ["id", "written"],
-      fieldTypes: { id: "string", written: "boolean", deduplicated: "boolean" },
+      fieldTypes: { id: "string", written: "boolean", similarTo: "string" },
       forbiddenFields: INTERNAL_MEMORY_FIELDS,
       invariants: { fullyResolved: true },
       errorShape: { trigger: "an unrecognized visibility value (e.g. \"prvate\")", fields: ["error", "status"], mustNotLeak: INTERNAL_MEMORY_FIELDS },

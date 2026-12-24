@@ -341,7 +341,7 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
     expect(restored.stdout).not.toContain("Restore complete");
     expect(restored.stderr.trimEnd().split("\n").sort()).toEqual([
       `Error: Agent ${AGENT_ID} (agent ${AGENT_ID}): GET failed (HTTP 404): verification failed`,
-      `Error: Agent ${AGENT_ID} (agent ${AGENT_ID}): PUT failed (HTTP 404)`,
+      `Error: Agent ${AGENT_ID} (agent ${AGENT_ID}): PUT failed (HTTP 404): agent_put_requires_existing`,
     ].sort());
     expect(await row("Agent", AGENT_ID), "the refused Agent PUT created a row").toBeUndefined();
     expect(await row("Soul", SOUL_ID)).toMatchObject({ value: "The agent that the restore round trip brings back" });

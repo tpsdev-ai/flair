@@ -8,10 +8,12 @@
  * it owns its `harper` mock with no collision with the unit lane's process.
  */
 import { describe, it, expect, beforeEach, mock } from "bun:test";
+import { agentVerbDouble, type AgentVerbDouble } from "../helpers/agent-verb-double";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 
 let agentStore: Map<string, any>;
+let verbDouble: AgentVerbDouble;
 let instanceRow: any = null;
 
 class BaseAgent {
@@ -26,9 +28,13 @@ class BaseAgent {
   async put(content: any) {
     const id = this.getId() ?? content.id;
     const rec = { ...content, id };
-    agentStore.set(id, rec);
+    // A PUT writes under the id's lock in an owned transaction
+    // (resources/agent-verb-write.ts); this double stages the row through the
+    // suite's transaction, which applies it when the callback settles.
+    verbDouble.stage(id, rec);
     return rec;
   }
+  static primaryStore: Record<string, any>;
   async get(target?: any) {
     const id = typeof target === "string" ? target : (target?.id ?? (this as any)._targetId);
     return agentStore.get(id) ?? null;
@@ -36,7 +42,7 @@ class BaseAgent {
   async patch(content: any) {
     const id = content?.id ?? (this as any)._targetId;
     const merged = { ...(agentStore.get(id) ?? {}), ...content };
-    agentStore.set(id, merged);
+    verbDouble.stage(id, merged);
     return { ...merged };
   }
   static async get(id: any) {
@@ -77,6 +83,11 @@ beforeEach(() => {
   agentStore = new Map();
   instanceRow = { id: "flair_local_test" };
   _resetLocalInstanceIdCacheForTests();
+  // Both write paths take the id's lock, read the row and its version through
+  // the store's `getEntry`, and stage one operation into an owned transaction.
+  verbDouble = agentVerbDouble(agentStore);
+  BaseAgent.primaryStore = verbDouble.store;
+  (globalThis as any).transaction = verbDouble.transaction;
 });
 
 describe("flair#2359 — Agent collection POST refuses an id outside the shared rule, storing nothing", () => {
@@ -176,7 +187,9 @@ describe("guarded home refusal messages", () => {
   async function withTransactionMock(work: () => Promise<void>): Promise<void> {
     const globals = globalThis as any;
     const saved = globals.transaction;
-    globals.transaction = async (_ctx: unknown, fn: () => Promise<unknown>) => fn();
+    // The guarded write reads the row and its version through an owned
+    // transaction, so it needs the double that supplies one.
+    globals.transaction = verbDouble.transaction;
     try {
       await work();
     } finally {
@@ -254,9 +267,9 @@ describe("guarded home refusal messages", () => {
 });
 
 // flair#2084: in the guarded home stamp and principal write-back, a kind
-// refusal found on the initial transaction read or the input check comes
-// before staging: table.update is never entered. A confirmation-read refusal
-// comes after staging, by design.
+// refusal found on the row read under the key or the input check comes before
+// staging: table.update is never entered. A row that changes after staging is
+// refused 409 by the helper's guard.
 describe("guarded Agent PATCH paths refuse a kind before staging", () => {
   async function attempt(stored: Record<string, unknown>, body: Record<string, unknown>) {
     agentStore.set(String(stored.id), stored);
@@ -265,7 +278,9 @@ describe("guarded Agent PATCH paths refuse a kind before staging", () => {
     table.update = async () => { updates++; };
     const globals = globalThis as any;
     const saved = globals.transaction;
-    globals.transaction = async (_ctx: unknown, fn: () => Promise<unknown>) => fn();
+    // The guarded write reads the row and its version through an owned
+    // transaction, so it needs the double that supplies one.
+    globals.transaction = verbDouble.transaction;
     try {
       const res = await makeAgent(undefined).patch({ id: stored.id, ...body });
       return { status: res.status, error: (await res.json()).error, updates };

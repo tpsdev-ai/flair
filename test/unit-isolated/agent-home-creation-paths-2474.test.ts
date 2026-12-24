@@ -9,11 +9,25 @@ import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { chmodSync, existsSync, fstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { program } from "../../src/cli.js";
+import { b64url, program, resolveEffectiveOpsUrl, resolveHttpPort, resolveOpsPort } from "../../src/cli.js";
+import { bindCli as bindImportCli } from "../../src/commands/import.js";
+import { agentKeyPath } from "../../src/lib/key-dir.js";
 import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.js";
 import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
 import { provableLoopbackIo, simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
+import nacl from "tweetnacl";
+
+/** A seed whose public key's standard base64 contains `+` or `/`. */
+function seedWithUrlAlphabet(): Buffer {
+  for (let i = 0; i < 1000; i++) {
+    const seed = Buffer.alloc(32);
+    seed[0] = i & 0xff;
+    seed[1] = (i >> 8) & 0xff;
+    if (Buffer.from(nacl.sign.keyPair.fromSeed(seed).publicKey).toString("base64").match(/[+/]/)) return seed;
+  }
+  throw new Error("no seed found");
+}
 
 let mutationUrl: string;
 const opsUrl = "http://127.0.0.1:29925";
@@ -102,6 +116,18 @@ afterEach(() => {
 let output: string[];
 let lastErrors: string[] = [];
 
+async function withOpsTargetEnv<T>(value: string | undefined, body: () => Promise<T>): Promise<T> {
+  const before = process.env.FLAIR_OPS_TARGET;
+  if (value === undefined) delete process.env.FLAIR_OPS_TARGET;
+  else process.env.FLAIR_OPS_TARGET = value;
+  try {
+    return await body();
+  } finally {
+    if (before === undefined) delete process.env.FLAIR_OPS_TARGET;
+    else process.env.FLAIR_OPS_TARGET = before;
+  }
+}
+
 async function run(args: string[]): Promise<number> {
   output = [];
   const logSpy = spyOn(console, "log").mockImplementation((...args) => { output.push(args.join(" ")); });
@@ -155,7 +181,6 @@ describe("flair#2474 — home assignment on creation", () => {
     ["http://[::1]:29926", "local recovery requires 127.0.0.1"],
     ["http://127.0.0.2:29926", "local recovery requires 127.0.0.1", opsUrl],
     ["http://127.0.0.1:29926", "local recovery requires 127.0.0.1", "http://[::1]:29925"],
-    ["http://[", "invalid import URL"],
   ]) {
     test(`import refuses ${url} before sending a request`, async () => {
       restoreGuards();
@@ -165,7 +190,86 @@ describe("flair#2474 — home assignment on creation", () => {
       const code = await run(["import", path, "--url", url, ...(ops ? ["--ops-target", ops] : []), "--admin-pass", "fixture-pass", "--keys-dir", keysDir]);
       expect(code).toBe(1);
       expect(calls).toEqual([]);
+      expect(existsSync(join(keysDir, "imported-agent.key"))).toBe(false);
       expect(lastErrors.join("\n")).toContain(message);
+    });
+  }
+
+  /** The whole diagnostic: it names the inputs and the form, never the refused value. */
+  const INVALID_TARGET =
+    "Error: invalid import URL. Give --url, and --ops-target or FLAIR_OPS_TARGET when set, as http://host:port or https://host:port, with no user name or password.";
+  const goodUrl = "https://hub.invalid:9926";
+  for (const [name, flags, env] of [
+    ...["", "http://[", "ftp://hub.invalid:9926", "http:/hub.invalid:9926", "http://http:9926", "http://user:pass@127.0.0.1:29926", "http://:pass@127.0.0.1:29926"]
+      .map((url) => [`--url "${url}"`, ["--url", url], undefined] as const),
+    ...["", "https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "http://:pass@hub.invalid:9925", "ftp://hub.invalid:9925"]
+      .map((ops) => [`--ops-target "${ops}"`, ["--url", goodUrl, "--ops-target", ops], undefined] as const),
+    ...["https:/hub.invalid:9925", "http://http:9925", "http://user@hub.invalid:9925", "http://:pass@hub.invalid:9925", "ftp://hub.invalid:9925"]
+      .map((ops) => [`FLAIR_OPS_TARGET "${ops}"`, ["--url", goodUrl], ops] as const),
+    ['--ops-target "" with a usable FLAIR_OPS_TARGET', ["--url", goodUrl, "--ops-target", ""], "https://hub.invalid:9925"] as const,
+  ]) {
+    test(`the import action refuses ${name} with one target diagnostic before validating --ops-port`, async () => {
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
+      // The invalid --ops-port has its own refusal, so its absence shows which check ran first.
+      const code = await withOpsTargetEnv(env, () => run(["import", path, ...flags, "--ops-port", "not-a-port", "--admin-pass", "fixture-pass", "--keys-dir", keysDir]));
+      expect(code).toBe(1);
+      expect(lastErrors).toEqual([INVALID_TARGET]);
+      expect(output).toEqual([]);
+      expect(calls).toEqual([]);
+      expect(existsSync(join(keysDir, "imported-agent.key"))).toBe(false);
+    });
+  }
+
+  for (const [name, flags, env, valid] of [
+    ['an empty --ops-target', ["--ops-target", ""], undefined, false],
+    ['a malformed --ops-target', ["--ops-target", "https:/hub.invalid:9925"], undefined, false],
+    ['a malformed FLAIR_OPS_TARGET', [], "https:/hub.invalid:9925", false],
+    ['a usable --ops-target', ["--ops-target", opsUrl], undefined, true],
+  ] as const) {
+    test(`the import action without --url ${valid ? "accepts" : "refuses"} ${name} ${valid ? "and uses" : "before it uses"} an endpoint resolver`, async () => {
+      const resolved: string[] = [];
+      const own = { b64url, privKeyPath: (id: string, dir: string) => agentKeyPath(dir, id) };
+      bindImportCli({
+        ...own,
+        resolveHttpPort: () => { resolved.push("http port"); return 29926; },
+        resolveOpsPort: () => { resolved.push("ops port"); return 29925; },
+        resolveEffectiveOpsUrl: (opts) => { resolved.push("ops url"); return resolveEffectiveOpsUrl(opts); },
+      });
+      try {
+        const path = join(tmpHome, "agent-export.json");
+        writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
+        const code = await withOpsTargetEnv(env, () => run(["import", path, ...flags, "--admin-pass", "fixture-pass", "--keys-dir", keysDir]));
+        if (valid) {
+          expect(lastErrors).toEqual([]);
+          expect(code).toBe(0);
+          expect(new Set(resolved)).toEqual(new Set(["http port", "ops port", "ops url"]));
+          expect(agentInserts).toHaveLength(1);
+        } else {
+          expect(code).toBe(1);
+          expect(lastErrors).toEqual([INVALID_TARGET]);
+          expect(resolved).toEqual([]);
+          expect(output).toEqual([]);
+          expect(calls).toEqual([]);
+          expect(existsSync(join(keysDir, "imported-agent.key"))).toBe(false);
+        }
+      } finally {
+        bindImportCli({ ...own, resolveHttpPort, resolveOpsPort, resolveEffectiveOpsUrl });
+      }
+    });
+  }
+
+  for (const [name, flags, env] of [
+    ["an empty FLAIR_OPS_TARGET counts as unset", ["--ops-port", "29925"], ""],
+    ["--ops-target is used instead of an unusable FLAIR_OPS_TARGET", ["--ops-target", opsUrl], "ftp://hub.invalid:9925"],
+  ] as const) {
+    test(`import: ${name}`, async () => {
+      const path = join(tmpHome, "agent-export.json");
+      writeFileSync(path, JSON.stringify({ type: "agent-export", agent: { id: "imported-agent" } }));
+      const code = await withOpsTargetEnv(env, () => run(["import", path, "--url", mutationUrl, ...flags, "--admin-pass", "fixture-pass", "--keys-dir", keysDir]));
+      expect(lastErrors.join("\n")).not.toContain("invalid import URL");
+      expect(code).toBe(0);
+      expect(agentInserts).toHaveLength(1);
     });
   }
 
@@ -223,15 +327,21 @@ describe("flair#2474 — home assignment on creation", () => {
     ["kind service", "service", "ok", false, "principal_policy_invalid"],
     ["kind null", null, "ok", false, "principal_policy_invalid"],
     ["no stored row", "agent", "absent", false, null],
-    ["stored key in padded base64", "agent", "ok", false, null],
-    ["stored key in hex", "agent", "ok", false, null],
+    ["stored key in padded base64", "agent", "ok", true, null],
+    ["stored key in base64 without padding", "agent", "ok", true, null],
+    ["stored key in hex", "agent", "ok", true, null],
+    ["a different key as base64url", "agent", "ok", false, null],
+    ["a different key in padded base64", "agent", "ok", false, null],
+    ["a different key in standard base64 without padding", "agent", "ok", false, null],
+    ["a different key in hex", "agent", "ok", false, null],
+    ["a stored value that is not a key", "agent", "ok", false, null],
     ["a different exported private key", "agent", "ok", true, null],
   ] as const) {
     test(`import re-run after a lost insert answer with the same key: ${row}`, async () => {
       failure = "lost";
       const path = join(tmpHome, "agent-export.json");
       const exported = {
-        type: "agent-export", agent: { id: "duplicate" },
+        type: "agent-export", agent: { id: "duplicate" }, privateKey: seedWithUrlAlphabet().toString("base64"),
         souls: [{ id: "s", agentId: "duplicate", key: "name", value: "v", createdAt: new Date().toISOString() }],
         memories: [{ id: "m", agentId: "duplicate", content: "content", createdAt: new Date().toISOString() }],
       };
@@ -243,7 +353,13 @@ describe("flair#2474 — home assignment on creation", () => {
       const key = readFileSync(join(keysDir, "duplicate.key"));
       const publicKey: string = agentInserts[0].publicKey;
       if (row === "stored key in padded base64") storedPublicKey = Buffer.from(publicKey, "base64url").toString("base64");
+      if (row === "stored key in base64 without padding") storedPublicKey = Buffer.from(publicKey, "base64url").toString("base64").replace(/=+$/, "");
       if (row === "stored key in hex") storedPublicKey = Buffer.from(publicKey, "base64url").toString("hex");
+      if (row === "a different key as base64url") storedPublicKey = Buffer.alloc(32, 8).toString("base64url");
+      if (row === "a different key in padded base64") storedPublicKey = Buffer.alloc(32, 8).toString("base64");
+      if (row === "a different key in standard base64 without padding") storedPublicKey = Buffer.alloc(32, 8).toString("base64").replace(/=+$/, "");
+      if (row === "a different key in hex") storedPublicKey = Buffer.alloc(32, 8).toString("hex");
+      if (row === "a stored value that is not a key") storedPublicKey = "not a key";
       if (row === "a different exported private key") {
         writeFileSync(path, JSON.stringify({ ...exported, privateKey: Buffer.alloc(32, 8).toString("base64") }));
       }

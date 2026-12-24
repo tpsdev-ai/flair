@@ -8,6 +8,7 @@ import { HarperInstance, startHarper, stopHarper, HARPER_STOP_BUDGET_MS } from "
 import { WRITE_BACK_ATTEMPTS } from "../../resources/write-back.ts";
 import { getModelId } from "../../resources/embeddings-provider.ts";
 import { promotionContentHash } from "../../resources/promotion-binding.ts";
+import { warmInstanceEmbeddings } from "../../scripts/ci/embedding-readiness.mjs";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
 function mkAgent(id: string): TestAgent {
@@ -42,10 +43,13 @@ async function authSend(harper: HarperInstance, agent: TestAgent, method: string
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
+// `Connection: close`: one case sends nothing for about 31 s, and Harper closes an
+// idle connection at about that time (30 s keep-alive, closed after 31 s). A request
+// sent on it at that moment is reset. `versionProbe` sends it for the same reason.
 async function adminOp(harper: HarperInstance, op: Record<string, any>): Promise<Response> {
   return fetch(harper.opsURL, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+    headers: { Connection: "close", "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
     body: JSON.stringify(op),
   });
 }
@@ -122,7 +126,7 @@ interface VersionProbeAnswer { version: number | null; value: any }
 async function versionProbe(harper: HarperInstance, body: Record<string, unknown>): Promise<VersionProbeAnswer> {
   const res = await fetch(`${harper.httpURL}/WriteBackVersionProbe`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
+    headers: { Connection: "close", "Content-Type": "application/json", Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`) },
     body: JSON.stringify(body),
   });
   expect(res.status, await res.clone().text()).toBe(200);
@@ -249,6 +253,11 @@ beforeAll(async () => {
     ].join("\n"),
   });
   assertOwnInstance(harper);
+  // Until the embedding engine has loaded, a Memory write can answer 503 and never reach its pause point.
+  await warmInstanceEmbeddings({
+    baseUrl: harper.httpURL, opsUrl: harper.opsURL, deadlineMs: 120_000,
+    authHeader: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`),
+  });
   await seedAgent(harper, feedAgent);
   await seedAgent(harper, reflectAgent);
   await seedAgent(harper, admin, "admin");
