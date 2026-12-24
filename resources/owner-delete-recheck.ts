@@ -22,6 +22,10 @@
  * helper reads the stored row after commit in a fresh context: presence is
  * refused (`stored_row_changed`), whether the delete was dropped or the id
  * was stored again since. An unreadable read is an error.
+ * A write that started earlier can commit after the confirmation read. The
+ * delete then aborts (guardStagedWrite), and the same read after it answers: a
+ * row still stored is refused (`stored_row_changed`), and a row that is gone is
+ * reported deleted, whichever write removed it.
  *
  * The owner field is immutable to a non-admin's own writes
  * (guardOwnerFieldImmutable, resources/owner-field-guard.ts), so the change this
@@ -36,6 +40,9 @@
  */
 import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
+import { CommittedRowChanged } from "./write-back.js";
+import { WriteJournal } from "./write-journal.js";
+import { guardStagedWrite } from "./staged-write-guard.js";
 
 /** The named error for a delete refused because the row's owner changed (flair#2355). */
 export const OWNER_CHANGED_ERROR = "owner_changed";
@@ -80,6 +87,8 @@ export class StoredRowConfirmationError extends Error {
 export interface OwnerDeleteTable {
   get(id: string, context?: unknown): Promise<Record<string, unknown> | null>;
   delete(id: string, context?: unknown): Promise<unknown>;
+  /** The table's store, for the row comparison at the commit. */
+  primaryStore: any;
 }
 
 export type OwnerDeleteOutcome =
@@ -109,18 +118,20 @@ export interface OwnerDeleteSpec {
  * Returns `deleted` with the table delete's result, `absent` when the first
  * read finds no row (the caller decides the no-op), or `refused` with the
  * named 409 when the stored or confirmed row's owner is not the caller, or
- * a row is present after commit. Changes after that read remain unobserved.
+ * a row is present after the commit or the abort. Changes after that read
+ * remain unobserved.
  * A delete whose row exists but reports no success throws rather than a silent
  * partial.
  */
 export async function deleteOwnedRow(ctx: unknown, spec: OwnerDeleteSpec): Promise<OwnerDeleteOutcome> {
-  const outcome = await withOwnedTransaction(ctx, async (c) => {
+  const journal = new WriteJournal();
+  const outcome = await journal.run(() => withOwnedTransaction(ctx, async (c) => {
     const stored = await spec.table.get(spec.id, c);
     if (!stored) return { kind: "absent" } as OwnerDeleteOutcome;
     // Keep the transaction's read time as its start time: a delete staged after
     // the timestamp floor has passed this read's time can otherwise land above a
     // write with a later version (flair#3491, #3520, #3524).
-    keepStartTime(c);
+    const start = keepStartTime(c);
     if (stored[spec.ownerField] !== spec.callerId) {
       return { kind: "refused", response: ownerChangedRefusal(spec.tableName) } as OwnerDeleteOutcome;
     }
@@ -135,7 +146,17 @@ export async function deleteOwnedRow(ctx: unknown, spec: OwnerDeleteSpec): Promi
     }
     const result = await spec.table.delete(spec.id, c);
     if (result !== true) throw new Error(`${spec.tableName} row delete was not confirmed`);
+    // The ownership decision is about the row read above. A write that started
+    // before this transaction and committed since aborts the delete.
+    await guardStagedWrite(journal, spec.table.primaryStore, spec.id, stored, start);
+    // Test-only: the guard is in place and the commit has not run.
+    const guarded = txnPausePoint("owner-delete-guarded");
+    if (guarded) await guarded;
     return { kind: "deleted", result } as OwnerDeleteOutcome;
+  })).catch((err): OwnerDeleteOutcome => {
+    // Aborted: the read below tells a changed row from one that is gone.
+    if (err instanceof CommittedRowChanged) return { kind: "deleted", result: true };
+    throw err;
   });
   if (outcome.kind !== "deleted") return outcome;
   // A row found after commit may mean the delete was dropped or the id was

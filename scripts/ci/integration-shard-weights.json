@@ -263,6 +263,7 @@
   "test/integration/oauth-rate-limit-e2e.test.ts": 29,
   "test/integration/oauth-single-use-two-workers-2145.test.ts": 14,
   "test/integration/oauth-wellknown-e2e.test.ts": 9,
+  "test/integration/older-write-guard-3524.test.ts": 139,
   "test/integration/onboarding-smoke.test.ts": 16,
   "test/integration/org-skill-assignment-2141.test.ts": 13,
   "test/integration/orgevent-created-at-server-time.test.ts": 29,

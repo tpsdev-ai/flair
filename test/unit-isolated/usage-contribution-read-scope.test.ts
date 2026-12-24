@@ -36,6 +36,8 @@ const memory = new Map<string, any>();
 const usage = new Map<string, any>();
 const usageVersions = new Map<string, number>();
 let confirmingRead: (() => any) | undefined;
+let guardRead: (() => any) | undefined;
+let usageStore: any;
 let claimTransaction: any;
 const claimEvents: string[] = [];
 /** Ledger ids whose read throws, to pin the fail-closed ledger read (flair#2333). */
@@ -109,6 +111,9 @@ mock.module("harper", () => ({
         put: async (row: any, context: any) => {
           claimTransaction = context.transaction;
           usageWrites.push(row.id);
+          // Harper's put is staged through addWrite; this double's rows are
+          // committed by the transaction stand-in instead.
+          context.transaction.addWrite({ key: row.id, store: usageStore, commit() {} });
           const competitor = usageCompetitorBeforePut.get(row.id);
           if (competitor) {
             usage.set(row.id, { ...competitor });
@@ -120,12 +125,15 @@ mock.module("harper", () => ({
         // Fake per-key lock for serialization within one Harper process.
         primaryStore: (() => {
           const held = new Set<string>();
-          return {
+          return usageStore = {
             getEntry: (id: string, options: unknown) => {
-              claimEvents.push("confirm");
               expect(options).toEqual({ uncachedRead: true });
-              expect(claimTransaction.open).toBe(0);
-              if (confirmingRead) return confirmingRead();
+              // The guard reads while the claim's transaction is open, the
+              // confirmation once it has committed.
+              const guarding = claimTransaction.open === 1;
+              claimEvents.push(guarding ? "guard" : "confirm");
+              if (guarding && guardRead) return guardRead();
+              if (!guarding && confirmingRead) return confirmingRead();
               return usage.has(id) ? { value: usage.get(id), version: usageVersions.get(id) } : undefined;
             },
             tryLock: (key: unknown) => {
@@ -158,6 +166,7 @@ beforeEach(() => {
   usage.clear();
   usageVersions.clear();
   confirmingRead = undefined;
+  guardRead = undefined;
   claimTransaction = undefined;
   claimEvents.length = 0;
   usageReadThrow.clear();
@@ -185,7 +194,7 @@ describe("recordUsageContribution — the contributing agent's read scope", () =
   it("confirms its own version after commit outside the transaction: one bump", async () => {
     await contribute("own-private");
     expect(usage.get(`${REPORTER}:own-private`).createdAt, "the staged record is stored").toBe(NOW);
-    expect(claimEvents).toEqual(["commit", "confirm"]);
+    expect(claimEvents).toEqual(["guard", "commit", "confirm"]);
     expect(memory.get("own-private").usageCount, "one bump").toBe(1);
   });
 
@@ -206,6 +215,21 @@ describe("recordUsageContribution — the contributing agent's read scope", () =
     expect(memory.get("own-private").usageCount).toBeUndefined();
   });
 
+  it("a ledger row stored since the read, by a write that started earlier, aborts the claim: no ledger write, no bump", async () => {
+    guardRead = () => ({ value: { id: `${REPORTER}:own-private`, attribution: "stored first" }, version: 1 });
+    await contribute("own-private");
+    expect(claimEvents, "the claim did not commit").toEqual(["guard"]);
+    expect(usage.size).toBe(0);
+    expect(memory.get("own-private").usageCount).toBeUndefined();
+  });
+
+  it("a guard read that fails aborts the claim with an error", async () => {
+    guardRead = () => { throw new Error("guard read failed"); };
+    await expect(contribute("own-private")).rejects.toThrow("guard read failed");
+    expect(usage.size).toBe(0);
+    expect(memory.get("own-private").usageCount).toBeUndefined();
+  });
+
   it("no row on confirmation does not bump", async () => {
     confirmingRead = () => undefined;
     await contribute("own-private");
@@ -218,7 +242,7 @@ describe("recordUsageContribution — the contributing agent's read scope", () =
     expect(usage.get(`${REPORTER}:own-private`)).toEqual({
       id: `${REPORTER}:own-private`, agentId: REPORTER, memoryId: "own-private", createdAt: NOW,
     });
-    expect(claimEvents).toEqual(["commit", "confirm"]);
+    expect(claimEvents).toEqual(["guard", "commit", "confirm"]);
     expect(memory.get("own-private").usageCount).toBeUndefined();
   });
 

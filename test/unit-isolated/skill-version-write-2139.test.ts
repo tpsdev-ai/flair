@@ -86,6 +86,7 @@ function mockTransaction(ctx: any, cb: (txn: any) => any): any {
   if (context.transaction && context.transaction.open === 1) return cb(context.transaction);
   const txn: any = {
     open: 1, saveCommits: false, aborted: false,
+    getReadTxn: () => ({ getTimestamp: () => 1 }),
     addWrite(write: any) { write.commit(1, null); return write; },
     versions: new Map(store), memories: new Map(memoryStore), pointers: new Map(pointers), events: new Map(eventStore),
     abort() { this.open = 0; this.aborted = true; },
@@ -205,6 +206,22 @@ describe("skill POST version writes in a caller transaction", () => {
       expect(store.has("skill:joined:1")).toBe(!abort);
     });
   }
+});
+
+test("a close in the caller's transaction leaves that transaction's time as it is (flair#3524)", async () => {
+  memoryStore.set("m1", liveSkill("m1", "m1", "c1"));
+  const ctx = agentCtx();
+  await mockTransaction(ctx, async (transaction) => {
+    const result = await runSkillVersionWrite({
+      ctx, joinCallerTransaction: true, subjectId: "m1", agentId: "agent-a",
+      head: (shared) => resolveSkillHead("m1", null, shared),
+      plan: (head) => ({ kind: "delete", predecessor: head!, closePatch: { validTo: "t" }, value: null, visibility: "shared", grantedClose: null }),
+      hooks: { createSuccessor, closePredecessor },
+    });
+    expect(result.ok).toBe(true);
+    expect(transaction.memories.get("m1").validTo).toBe("t");
+    expect(transaction.timestamp).toBeUndefined();
+  });
 });
 
 describe("flair#2139 S2 — skill version write: create", () => {

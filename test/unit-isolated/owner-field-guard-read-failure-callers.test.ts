@@ -73,7 +73,11 @@ mock.module("harper", () => ({
   tables: {},
 }));
 // Harper's process-global transaction primitive (resources/request-transaction.ts).
-(globalThis as any).transaction = async (ctx: any, cb: any) => cb(ctx);
+// Memory's PUT and PATCH read the start time of the transaction they own (flair#3524).
+(globalThis as any).transaction = async (ctx: any, cb: any) => {
+  ctx.transaction = { open: 1, getReadTxn: () => ({ getTimestamp: () => 1 }) };
+  try { return await cb(ctx); } finally { ctx.transaction = undefined; }
+};
 
 const AGENT = { tpsAgent: "agent-a", tpsAgentIsAdmin: false };
 const INTERNAL = { __flairInternal: true };

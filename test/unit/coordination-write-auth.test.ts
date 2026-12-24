@@ -32,6 +32,7 @@
  */
 
 import { mock, describe, it, expect, beforeEach, afterEach, setSystemTime } from "bun:test";
+import { rowStore, stageWrite } from "../helpers/staged-write-double";
 
 // Capture what each resource ultimately persists.
 let workspacePut: any = null;
@@ -136,7 +137,11 @@ class BaseWorkspaceState {
   // Harper's table is static-callable (`databases.flair.WorkspaceState.get/delete`),
   // which is how the owner-delete confirmation reaches it (flair#2355).
   static get(target: any) { return new BaseWorkspaceState().get(target); }
-  static delete(id: any) { workspaceStore.delete(id); return Promise.resolve(true); }
+  static primaryStore = rowStore(() => workspaceStore);
+  static async delete(id: any, ctx: any) {
+    stageWrite(ctx, BaseWorkspaceState.primaryStore, id, () => workspaceStore.delete(id));
+    return true;
+  }
 }
 class BaseOrgEvent {
   async put(content: any) { orgEventPut = content; orgEventStore.set(content.id, { ...content }); return { ok: true, ...content }; }
@@ -216,6 +221,7 @@ mock.module("harper", () => ({ server: { http: () => {}, getUser: async () => nu
   const previous = ctx.transaction;
   const deletes: string[] = [];
   const writes = new Map();
+  const staged: any[] = [];
   const scripted = eventReadStartScript.shift();
   // One start time per transaction, chosen once when the transaction is made:
   // every getTimestamp() on this handle answers the same value.
@@ -225,9 +231,11 @@ mock.module("harper", () => ({ server: { http: () => {}, getUser: async () => nu
   ctx.transaction = {
     open: 1, deletes, writes,
     getReadTxn: () => readTxn,
+    addWrite: (write: any) => staged.push(write),
   };
   try {
     const result = await cb();
+    for (const write of staged) write.commit(start, write.store.getEntry(write.key));
     for (const [id, row] of writes) orgEventStore.set(id, row);
     for (const id of deletes) orgEventStore.delete(id);
     afterEventCommit?.();

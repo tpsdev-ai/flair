@@ -57,7 +57,11 @@ async function purge(ids: string[]) {
 function keepMemory(id: string) {
   const originalDelete = databasesMock.flair.Memory.delete;
   spies.push(spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async (target, ctx) => {
-    if (target === id) return true;
+    if (target === id) {
+      // The staged delete is dropped at the commit.
+      ctx.transaction.addWrite({ key: id, store: databasesMock.flair.Memory.primaryStore, commit() {} });
+      return true;
+    }
     return originalDelete(target, ctx);
   }));
 }
@@ -72,6 +76,55 @@ test("healthy purge confirms cleanup of pointer-bearing rows", async () => {
   expect(harnessState.pointerStore.size).toBe(0);
   expect([...harnessState.deletionStore.values()].map((row) => row.memoryId)).toEqual(["removed-a", "removed-b"]);
 });
+
+/** Another write commits a change of `id` with `version` once the purge staged
+ *  its delete: at once, or when the purge's staged writes start to commit (this
+ *  double commits them one by one, so the changed row is the first target). */
+function changeOnceStaged(id: string, version: number, when: "at once" | "at the commit") {
+  const change = () => {
+    harnessState.memoryStore.set(id, { ...harnessState.memoryStore.get(id), summary: "changed" });
+    harnessState.memoryVersions.set(id, version);
+  };
+  const originalDelete = databasesMock.flair.Memory.delete;
+  spies.push(spyOn(databasesMock.flair.Memory, "delete").mockImplementation(async (target, ctx) => {
+    const result = await originalDelete(target, ctx);
+    if (target === id) {
+      if (when === "at once") change();
+      else ctx.transaction.staged.unshift(change);
+    }
+    return result;
+  }));
+}
+
+for (const when of ["at once", "at the commit"] as const) {
+  test(`a target changed ${when} by a write that started earlier returns the named 409 and deletes nothing`, async () => {
+    seed("changed");
+    seed("unchanged");
+    changeOnceStaged("changed", harnessState.snapshotTimestamp - 1, when);
+    const { status, body } = await purge(["changed", "unchanged"]);
+    expect(status).toBe(409);
+    expect(body).toEqual({
+      error: "memory_purge_targets_changed",
+      message: "the rows this purge targets changed while it held their locks; nothing was deleted; retry the purge",
+      ids: ["changed", "unchanged"],
+    });
+    expect([...harnessState.memoryStore.keys()]).toEqual(["changed", "unchanged"]);
+    expect(harnessState.memoryStore.get("changed").summary).toBe("changed");
+    expect(harnessState.pointerStore.size).toBe(2);
+    expect(harnessState.deletionStore.size).toBe(0);
+  });
+
+  test(`a target changed ${when} by a write that started later stays stored, and the others are removed`, async () => {
+    seed("changed");
+    seed("unchanged");
+    changeOnceStaged("changed", harnessState.snapshotTimestamp + 1, when);
+    const { status, body } = await purge(["changed", "unchanged"]);
+    expect(status).toBe(409);
+    expect(body).toMatchObject({ error: "memory_purge_unconfirmed", ids: ["changed"], removedIds: ["unchanged"] });
+    expect([...harnessState.memoryStore.keys()]).toEqual(["changed"]);
+    expect([...harnessState.deletionStore.values()].map((row) => row.memoryId)).toEqual(["unchanged"]);
+  });
+}
 
 test("history still stored returns the named 500 before the still-stored 409", async () => {
   seed("stored");

@@ -18,7 +18,11 @@
  *     permanent or persistent row, its deletion-history record (other rows get
  *     none); a failed history write aborts it. A target that is not stored when
  *     the call reads it before deleting fails the call before anything commits
- *     (404 memory_purge_target_missing).
+ *     (404 memory_purge_target_missing). A target that another write changed
+ *     since that read fails it too, with nothing deleted (409
+ *     memory_purge_targets_changed), when that write started before the
+ *     transaction; the row of a write that started later stays stored, and
+ *     step 2 finds it (flair#3524).
  *  2. A read after the commit sorts the targets: `removedIds` lists the ones it
  *     finds gone; the others are still stored.
  *  3. For a target still stored, the call attempts deletion of the history
@@ -63,6 +67,9 @@ import { soulWriteSource } from "./soul-write-policy.js";
 import { recordMemoryDeletion, removeMemoryDeletionRecords } from "./memory-deletion-history.js";
 import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
 import { deletePointerRowViaTable } from "./host-pointer-adapter.js";
+import { WriteJournal } from "./write-journal.js";
+import { guardStagedWrite } from "./staged-write-guard.js";
+import { CommittedRowChanged } from "./write-back.js";
 import { storedPointerIds } from "./memory-host-source.js";
 import {
   memoryBusyResponse,
@@ -150,6 +157,15 @@ async function resolvePurgeTargets(ctx: any, memory: any, ids: readonly string[]
   return { rows, missing };
 }
 
+/** The 409 for a purge that deleted nothing because its targets changed. */
+function targetsChangedReply(targets: Map<string, unknown>): Response {
+  return reply(409, {
+    error: "memory_purge_targets_changed",
+    message: "the rows this purge targets changed while it held their locks; nothing was deleted; retry the purge",
+    ids: [...targets.keys()].sort(),
+  });
+}
+
 export class MemoryPurge extends Resource {
   /** The operator source only (`soulWriteSource`). */
   async allowCreate(): Promise<boolean> {
@@ -211,11 +227,7 @@ export class MemoryPurge extends Resource {
       }
       return locked.value.value;
     }
-    return reply(409, {
-      error: "memory_purge_targets_changed",
-      message: "the rows this purge targets changed while it held their locks; nothing was deleted; retry the purge",
-      ids: [...targets.rows.keys()].sort(),
-    });
+    return targetsChangedReply(targets.rows);
   }
 
   /** Steps 1-4, run while the caller holds every target id's lock. */
@@ -223,11 +235,19 @@ export class MemoryPurge extends Resource {
     // 1. ONE owned transaction per call: a failed read or history write aborts
     // every write in it. No pointer row is touched here (step 4).
     const historyIds = new Map<string, string>();
+    const journal = new WriteJournal();
     try {
-      await withOwnedTransaction(ctx, async (c) => {
+      await journal.run(() => withOwnedTransaction(ctx, async (c) => {
+        let start = 0;
         for (const id of targets.keys()) {
           const stored = await memory.get(id, c);
+          // A write that started after this read stays above the row deletes
+          // (flair#3524); step 2 then finds its row still stored.
+          if (start === 0) start = keepStartTime(c);
           if (!stored) throw new MissingTarget([id]);
+          // Test-only: after the read, before the row delete is staged.
+          const beforeStage = txnPausePoint("memory-purge-read");
+          if (beforeStage) await beforeStage;
           await memory.delete(id, c);
           // Test-only: the row delete is staged and the transaction has not
           // committed. The lock is held.
@@ -241,14 +261,19 @@ export class MemoryPurge extends Resource {
             sourceClass: "admin",
           }, c);
           if (historyId) historyIds.set(id, historyId);
-          // Test-only: every write of this target is staged and the transaction
-          // has not committed. The lock is held.
-          const commit = txnPausePoint("memory-purge-commit");
-          if (commit) await commit;
+          // The delete applies to the row read above, and the history record
+          // describes that row: a write that started before this transaction
+          // and committed since aborts the whole step (flair#3524).
+          await guardStagedWrite(journal, memory.primaryStore, id, stored, start);
         }
-      });
+        // Test-only: every write of this step is staged for every target and the
+        // transaction has not committed. The lock is held.
+        const commit = txnPausePoint("memory-purge-commit");
+        if (commit) await commit;
+      }));
     } catch (err) {
       if (err instanceof MissingTarget) return reply(404, { error: "memory_purge_target_missing", ids: err.ids });
+      if (err instanceof CommittedRowChanged) return targetsChangedReply(targets);
       throw err;
     }
 

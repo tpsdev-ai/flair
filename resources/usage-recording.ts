@@ -57,7 +57,9 @@ import { databases } from "harper";
 import { withKeyLock } from "./key-lock.js";
 import { withDetachedTxn } from "./table-helpers.js";
 import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
-import { sameFullStoredRow, WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
+import { CommittedRowChanged, sameFullStoredRow, WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
+import { WriteJournal } from "./write-journal.js";
+import { guardStagedWrite } from "./staged-write-guard.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
 import { pauseLimitMs, txnPausePoint } from "./txn-pause-point.js";
 import { resolveReadScope } from "./memory-read-scope.js";
@@ -109,8 +111,10 @@ export class UsageLedgerReadError extends Error {
  * that contribution aborts with UsageLedgerReadError and no count change.
  * A failed post-commit read can leave the ledger row stored.
  *
- * The ledger read and any create share an owned transaction. The count bump
- * uses a separate owned transaction through writeBackCommittedRow.
+ * The ledger read and any create share an owned transaction. A ledger row
+ * another write commits after that read stays, and the count is not bumped
+ * (flair#3524). The count bump uses a separate owned transaction through
+ * writeBackCommittedRow.
  *
  * flair#2478: the whole contribution runs under the memory id's per-id write
  * lock (resources/memory-write-lock.ts), taken before the ledger lock and once
@@ -218,7 +222,8 @@ async function recordUsageContributionLocked(
   // Within one Harper process, the ledger check and any create share an owned
   // transaction that commits before the contribution lock releases. The count
   // bump uses a separate owned transaction.
-  const prepared = await withOwnedTransaction(ctx, async (owned) => {
+  const journal = new WriteJournal();
+  const prepared = await journal.run(() => withOwnedTransaction(ctx, async (owned) => {
     // Bypasses resources/MemoryUsage.ts's own auth wrapper by design — this
     // IS the trusted internal caller that resource's module doc describes
     // (same "raw table object" pattern resources/Memory.ts uses for
@@ -256,7 +261,16 @@ async function recordUsageContributionLocked(
     // deterministic composite key, so this is a create-with-explicit-id —
     // exactly what PUT (upsert) is for, not an auto-generated-id insert.
     await (databases as any).flair.MemoryUsage.put(ledgerRecord, owned);
+    // The claim is for an absent row: a ledger row whose write started earlier
+    // and committed since the read above aborts it (flair#3524).
+    await guardStagedWrite(journal, (databases as any).flair.MemoryUsage.primaryStore, ledgerId, null, claimVersion);
+    // Test-only: the guard is in place and the commit has not run.
+    const guarded = txnPausePoint("usage-claim-guarded");
+    if (guarded) await guarded;
     return { memory, claimVersion };
+  })).catch((err) => {
+    if (err instanceof CommittedRowChanged) return null;
+    throw err;
   });
   if (!prepared) return;
 

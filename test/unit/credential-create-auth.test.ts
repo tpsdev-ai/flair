@@ -22,6 +22,7 @@
  * mock, so this file owns the mock+import with no collision risk.
  */
 import { describe, it, expect, beforeEach, mock } from "bun:test";
+import { rowStore, stageWrite, stagingTransaction } from "../helpers/staged-write-double";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 delete (process.env as any).FLAIR_PUBLIC;
@@ -62,17 +63,17 @@ class BaseCredential {
   // Harper's table is static-callable (`databases.flair.Credential.get/delete`),
   // which is how the owner-delete confirmation reaches it (flair#2355).
   static get(target?: any) { return new BaseCredential().get(target); }
-  static delete(id: any) { return new BaseCredential().delete(id); }
+  static primaryStore = rowStore(() => credentialStore);
+  static async delete(id: any, ctx: any) {
+    stageWrite(ctx, BaseCredential.primaryStore, id, () => credentialStore.delete(id));
+    return true;
+  }
 }
 
 // Harper assigns `transaction` onto the global at load; the owner-delete
 // confirmation (resources/owner-delete-recheck.ts) creates one when the caller
-// has none, and keeps its read time as the transaction's start time. This
-// mock's delete is not staged, so the stand-in just runs the cb.
-(globalThis as any).transaction = async (ctx: any, cb: () => any) => {
-  ctx.transaction = { open: 1, writes: [], getReadTxn: () => ({ getTimestamp: () => 1 }) };
-  try { return await cb(); } finally { delete ctx.transaction; }
-};
+// has none, and keeps its read time as the transaction's start time.
+(globalThis as any).transaction = stagingTransaction();
 
 const databasesMock = {
   flair: {
