@@ -6,7 +6,7 @@
 // its own record with PATCH, which merges the body into the stored row.
 //
 // A non-admin PATCH that names `role` or `admin` goes through the guard in
-// authorizePrincipalWrite (resources/Agent.ts): it compares the role of the
+// authorizePrincipalWriteOn (resources/Agent.ts): it compares the role of the
 // row it reads with the role that row would have once the body is merged onto
 // it and reconciled (reconcileAdminFields in resources/agent-admin.ts).
 // `role === "admin"` is the authority; the `admin` field is a mirror and is not

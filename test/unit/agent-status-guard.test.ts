@@ -32,6 +32,8 @@ describe("writeIncludesStatus — which bodies carry the field", () => {
   it("is false for a body that does not name `status`", () => {
     expect(writeIncludesStatus({ runtime: "headless" })).toBe(false);
     expect(writeIncludesStatus({})).toBe(false);
+    // Only the body's own field counts, not an inherited one.
+    expect(writeIncludesStatus(Object.create({ status: "active" }))).toBe(false);
     // A non-object body cannot include the field.
     expect(writeIncludesStatus(null)).toBe(false);
     expect(writeIncludesStatus(undefined)).toBe(false);
