@@ -43,9 +43,10 @@ test("files matching the ops-API Agent create pattern name shared home helpers",
   // The known creation paths must actually be detected — the enumeration is not
   // vacuous.
   // flair#3489 slice 2b-i — `principal add` creates through the administrator command.
+  // 2c-i: `mcp grant` creates through the administrator command, so it no
+  // longer carries an ops-API Agent create.
   for (const expected of [
     "src/cli.ts",
-    "src/commands/mcp.ts",
     "src/lib/mcp-enable.ts",
   ]) {
     expect(files, `${expected} is enumerated`).toContain(expected);

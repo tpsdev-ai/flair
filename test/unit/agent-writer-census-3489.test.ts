@@ -50,6 +50,7 @@ const CREATION_CLIENT_FILES = new Set([
   "src/commands/agent.ts",
   "src/commands/init.ts",
   "src/commands/import.ts",
+  "src/commands/mcp.ts",
 ]);
 const RAW_RE = /\.flair\.Agent\.(put|post|patch|delete)\s*\(/g;
 const SUPER_POST_RE = /super\.post\(/g;
@@ -132,13 +133,13 @@ function scanSource(file: string, text: string): Map<Kind, number> {
     add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
   }
   if (file === "resources/AgentKeyRegister.ts" || file === "resources/AgentAdminMutation.ts") add("agent-table-update", count(src, AGENT_TABLE_UPDATE_RE));
-  if (file === "resources/AgentAdminMutation.ts") add("agent-table-create", count(src, AGENT_TABLE_CREATE_RE));
+  if (file === "resources/AgentAdminMutation.ts" || file === "resources/agent-create.ts") add("agent-table-create", count(src, AGENT_TABLE_CREATE_RE));
   if (file === "resources/AgentAdminMutation.ts") add("agent-table-delete", count(src, AGENT_TABLE_DELETE_RE));
   if (file === "resources/Federation.ts") add("federation-receive", count(src, FEDERATION_RECEIVE_RE));
   if (CLIENT_FILES.has(file)) add("admin-mutation-client", count(src, ADMIN_MUTATION_CLIENT_RE));
   if (CREATION_CLIENT_FILES.has(file)) add("creation-client", count(src, CREATION_CLIENT_RE));
   if (file === "src/commands/agent.ts") add("rotation-client", count(src, ROTATION_CLIENT_RE));
-  if (file === "src/commands/agent.ts") add("removal-client", count(src, REMOVAL_CLIENT_RE));
+  if (file === "src/commands/agent.ts" || file === "src/commands/mcp.ts") add("removal-client", count(src, REMOVAL_CLIENT_RE));
   return found;
 }
 
@@ -160,7 +161,8 @@ const TABLE: Row[] = [
   { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration", status: "pending-slice-3" },
   { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
   { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
-  { file: "resources/mcp-handler.ts", kind: "raw", sites: 1, label: "MCP principal create", status: "pending-slice-2" },
+  { file: "resources/mcp-handler.ts", kind: "raw", sites: 0, label: "MCP principal create (now agent-create.ts)", status: "converted-slice-2c-iii" },
+  { file: "resources/agent-create.ts", kind: "agent-table-create", sites: 1, label: "the first-use principal's staged creates (Agent and Credential)", status: "converted-slice-2c-iii" },
   { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "Fabric provisioning agent insert", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "creation-client", sites: 2, label: "agent add's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/agent.ts", kind: "rotation-client", sites: 2, label: "agent rotate-key's prepare and rotateKey", status: "converted-slice-2b-ii" },
@@ -175,9 +177,11 @@ const TABLE: Row[] = [
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-update", sites: 3, label: "2a status/promotion, 2b-i principal write-back and 2b-ii rotation", status: "converted-slice-2a" },
   { file: "src/commands/agent.ts", kind: "ops-update", sites: 0, label: "key rotation update (now the rotateKey command)", status: "converted-slice-2b-ii" },
   { file: "src/commands/agent.ts", kind: "ops-delete", sites: 0, label: "removal delete (now the remove command)", status: "converted-slice-2b-ii" },
-  { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 1, label: "grant insert", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "ops-insert", sites: 0, label: "grant insert (now the mcpClient insertAgent command)", status: "converted-slice-2c-i" },
   { file: "src/commands/mcp.ts", kind: "ops-delete", sites: 1, label: "grant delete", status: "pending-slice-2" },
-  { file: "src/commands/mcp.ts", kind: "sql-write", sites: 1, label: "grant rollback DELETE", status: "pending-slice-2" },
+  { file: "src/commands/mcp.ts", kind: "sql-write", sites: 0, label: "grant rollback DELETE (now the version-bound remove command)", status: "converted-slice-2c-i" },
+  { file: "src/commands/mcp.ts", kind: "creation-client", sites: 2, label: "grant preparation and insert", status: "converted-slice-2c-i" },
+  { file: "src/commands/mcp.ts", kind: "removal-client", sites: 1, label: "grant rollback removal", status: "converted-slice-2c-i" },
   { file: "src/lib/mcp-enable.ts", kind: "ops-insert", sites: 1, label: "MCP enable insert", status: "pending-slice-2" },
 ];
 
@@ -188,6 +192,12 @@ const DECLARED: DeclaredRow[] = [
 
   { file: "src/lib/agent-home.ts", kind: "delegated-write", sites: 1, label: "home-stamp PATCH over REST", status: "pending-slice-2", detection: "declared-not-detected" },
   { file: "src/commands/restore.ts", kind: "delegated-write", sites: 1, label: "restore PUT over REST (Agent rows included)", status: "pending-slice-2", detection: "declared-not-detected" },
+];
+
+/** The (file, kind) keys slice 2c-iii converts. */
+const CONVERTED_SLICE_2C_III = [
+  "resources/mcp-handler.ts\u0000raw",
+  "resources/agent-create.ts\u0000agent-table-create",
 ];
 
 /** The (file, kind) keys slice 2a converts, plus its named compatibility exception (disable's operations fallback). */
@@ -215,6 +225,14 @@ const CONVERTED_SLICE_2B_II = [
   "resources/AgentAdminMutation.ts\u0000agent-table-delete",
 ];
 
+/** The (file, kind) keys slice 2c-i converts. */
+const CONVERTED_SLICE_2C_I = [
+  "src/commands/mcp.ts\u0000ops-insert",
+  "src/commands/mcp.ts\u0000sql-write",
+  "src/commands/mcp.ts\u0000creation-client",
+  "src/commands/mcp.ts\u0000removal-client",
+];
+
 /** The (file, kind) keys of other CLI operations-API writers left for slice 2a (none; the fallback is listed above). */
 const PENDING_2A_CLI: string[] = [];
 
@@ -222,6 +240,9 @@ const PENDING_2A_CLI: string[] = [];
 function censusClassificationProblems(table: Row[]): string[] {
   const problems: string[] = [];
   const keyed = (status: string) => table.filter((row) => row.status === status).map((row) => `${row.file}\u0000${row.kind}`).sort();
+  if (JSON.stringify(keyed("converted-slice-2c-iii")) !== JSON.stringify([...CONVERTED_SLICE_2C_III].sort())) {
+    problems.push(`converted 2c-iii set is ${JSON.stringify(keyed("converted-slice-2c-iii"))}`);
+  }
   if (JSON.stringify(keyed("converted-slice-2a")) !== JSON.stringify([...CONVERTED_SLICE_2A].sort())) {
     problems.push(`converted set is ${JSON.stringify(keyed("converted-slice-2a"))}`);
   }
@@ -233,6 +254,9 @@ function censusClassificationProblems(table: Row[]): string[] {
   }
   if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
     problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
+  }
+  if (JSON.stringify(keyed("converted-slice-2c-i")) !== JSON.stringify([...CONVERTED_SLICE_2C_I].sort())) {
+    problems.push(`converted 2c-i set is ${JSON.stringify(keyed("converted-slice-2c-i"))}`);
   }
   return problems;
 }
@@ -253,7 +277,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii)$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-(2a|2b-i|2b-ii|2c-i|2c-ii|2c-iii|3))$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);
