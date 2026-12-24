@@ -55,7 +55,7 @@ const OPS_PORT = 19925;
 /** A non-local instance for the library form: its served origin and its operations URL. */
 const REMOTE_HTTP_URL = "https://remote.example/";
 const REMOTE_OPS_URL = "https://remote.example:19925/";
-/** A password given as `--admin-pass`, the only kind the credential guard sends to a non-local instance. */
+/** A password given as `--admin-pass`: the credential guard sends only that or `--admin-pass-file` to a non-local instance. */
 function operatorPass(): string {
   const opts = { adminPass: "s3cret" };
   applyAdminPassFile(opts);

@@ -387,7 +387,7 @@ type HeldOutcome =
       readonly ack: "inserted_hashes" | "update_hashes" | "deleted_hashes";
       readonly stored: Record<string, unknown> | null;
       /** A create's stored-row version, or null when the entry read under the
-       *  lock is not the committed row (2c-i section 2). */
+       *  lock is not the committed row or cannot be read (2c-i section 2). */
       readonly version?: string | null;
     };
 
