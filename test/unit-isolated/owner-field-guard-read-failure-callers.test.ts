@@ -1,17 +1,19 @@
 // owner-field-guard-read-failure-callers.test.ts
 //
-// Callers other than Soul propagate the refusal when a non-admin agent's
-// guard thunk fails. Integration returns it through its write-outcome denial
+// Callers other than Soul and Memory propagate the refusal when a non-admin
+// agent's guard thunk fails. Integration returns it through its write-outcome denial
 // object. These cases instantiate the real resource classes with a rejecting
 // Harper base-table read and assert that no table write occurs.
 //
-// Soul's internal-call cases fail in its earlier `resolveStoredRow` read and
-// return `stored_row_lookup_failed` (500). The guard does not backstop that read.
+// Soul's and Memory's cases fail in the earlier `resolveStoredRow` read and
+// return `stored_row_lookup_failed` (500). The guard decides on the row of that
+// read and does not backstop it.
 // The real-Harper test separately covers initial loads for addressed
 // single-record PUT/PATCH, which return Harper's own 500 before the resource.
 //
 // Lives in test/unit-isolated/ because it mocks "harper" process-wide.
 import { mock, describe, test, expect, beforeEach } from "bun:test";
+import { SEED_SKILL_ROW_ID } from "../../resources/seed-ids.ts";
 
 // ─── Harper boundary: a base table whose read can be made to FAIL ────────────
 //
@@ -85,16 +87,15 @@ const INTERNAL = { __flairInternal: true };
 interface WriteCase {
   module: string;
   cls: string;
-  verb: "put" | "patch";
+  verb: "put" | "patch" | "post";
   body: Record<string, any>;
   ctx: Record<string, any>;
   failFrom: number;
-  /** The refusal layer that answers: the shared owner-field guard, or (Soul) resolveStoredRow. */
+  /** The refusal layer that answers: the shared owner-field guard, or (Soul, Memory) resolveStoredRow. */
   via: "owner-guard" | "resolveStoredRow";
 }
 
-// At least the two mutating write verbs for every caller. Memory PATCH reads
-// its target, then the authority guard, before its owner guard reads.
+// At least the two mutating write verbs for every caller.
 const CASES: WriteCase[] = [
   { module: "Asset", cls: "Asset", verb: "patch", body: { memoryId: "m", contentType: "image/png" }, ctx: AGENT, failFrom: 1, via: "owner-guard" },
   { module: "Asset", cls: "Asset", verb: "put", body: { memoryId: "m", contentType: "image/png" }, ctx: AGENT, failFrom: 1, via: "owner-guard" },
@@ -103,10 +104,12 @@ const CASES: WriteCase[] = [
   { module: "Integration", cls: "Integration", verb: "patch", body: { platform: "slack", username: "u" }, ctx: AGENT, failFrom: 1, via: "owner-guard" },
   { module: "Integration", cls: "Integration", verb: "put", body: { platform: "slack", username: "u" }, ctx: AGENT, failFrom: 1, via: "owner-guard" },
   // A Memory PUT names its id (flair#2478: an idless PUT is refused 400 before
-  // any read). Read 1 is the stored-row resolver's read by that id (no row);
-  // read 2, the owner guard's, is the one that fails.
-  { module: "Memory", cls: "Memory", verb: "put", body: { id: "mem-owner-guard", content: "hi" }, ctx: AGENT, failFrom: 2, via: "owner-guard" },
-  { module: "Memory", cls: "Memory", verb: "patch", body: { id: "mem-owner-guard", content: "hi" }, ctx: AGENT, failFrom: 3, via: "owner-guard" },
+  // any read). Its guards decide on the row of its one stored-row read
+  // (flair#3524), so that read is the one that fails.
+  { module: "Memory", cls: "Memory", verb: "put", body: { id: "mem-owner-guard", content: "hi" }, ctx: AGENT, failFrom: 1, via: "resolveStoredRow" },
+  { module: "Memory", cls: "Memory", verb: "patch", body: { id: "mem-owner-guard", content: "hi" }, ctx: AGENT, failFrom: 1, via: "resolveStoredRow" },
+  // The one POST that writes over a stored row reads it for its authority guard.
+  { module: "Memory", cls: "Memory", verb: "post", body: { id: SEED_SKILL_ROW_ID, agentId: "agent-a", tags: ["skill"], content: "hi" }, ctx: INTERNAL, failFrom: 1, via: "resolveStoredRow" },
   { module: "MemoryCandidate", cls: "MemoryCandidate", verb: "patch", body: { status: "promoted" }, ctx: AGENT, failFrom: 1, via: "owner-guard" },
   { module: "MemoryCandidate", cls: "MemoryCandidate", verb: "put", body: { status: "pending" }, ctx: AGENT, failFrom: 1, via: "owner-guard" },
   { module: "MemoryGrant", cls: "MemoryGrant", verb: "patch", body: { scope: "all" }, ctx: AGENT, failFrom: 1, via: "owner-guard" },
@@ -129,7 +132,7 @@ for (const c of CASES) {
   describe(`${c.cls}.${c.verb}`, () => {
     test(c.via === "owner-guard"
       ? "a non-admin agent's guard-thunk failure returns owner_check_unavailable without writing"
-      : "Soul's resolver-read failure returns stored_row_lookup_failed without writing", async () => {
+      : "a resolver-read failure returns stored_row_lookup_failed without writing", async () => {
       const mod = await import(`../../resources/${c.module}.ts`);
       const inst = new mod[c.cls as keyof typeof mod]();
       (inst as any).getContext = () => c.ctx;
@@ -147,6 +150,7 @@ for (const c of CASES) {
         expect(res.status).toBe(503);
       } else {
         expect(body.error).toBe("stored_row_lookup_failed");
+        expect(res.status).toBe(500);
       }
       expect(writes, `${c.cls}.${c.verb} reached the table despite the failed read`).toEqual([]);
     }, 30_000);

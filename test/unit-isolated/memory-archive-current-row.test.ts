@@ -68,11 +68,12 @@ for (const action of ["basement", "restore"]) {
 
     // flair#2478 part 3a: the write is the checked PUT body (putMemoryWithLock);
     // its own refusals are returned with their status and body.
-    it("returns the 403 refusal of the write (another agent's row)", async () => {
+    it.each([["another agent's row", "agent-a"], ["a row without an owner", ""]])("returns the 403 refusal of the write (%s)", async (_name, agentId) => {
+      harnessState.memoryStore.set("memory", { ...harnessState.memoryStore.get("memory"), agentId });
       const before = { ...harnessState.memoryStore.get("memory") };
       const result = await archive(action, { request: { tpsAgent: "agent-b", tpsAgentIsAdmin: false } });
       expect(result.status).toBe(403);
-      expect((await result.json()).error).toContain("cannot write memory owned by another agent");
+      expect((await result.json()).error).toBe("forbidden: cannot modify Memory owned by another principal");
       expect(harnessState.memoryStore.get("memory")).toEqual(before);
     });
 

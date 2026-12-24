@@ -43,9 +43,10 @@
  * `getExisting` thunk throws or rejects. Admin/internal callers return before
  * the thunk; unauthenticated callers receive 401 before it.
  *
- * Soul first reads through `resolveStoredRow` and passes an already-resolved row
- * to this guard. That resolver's `stored_row_lookup_failed` (500) is a separate
- * refusal for a read this guard does not backstop.
+ * Soul, and Memory's PATCH and its PUT without `_reindex`, first read through
+ * `resolveStoredRow` and pass an already-resolved row to this guard. That
+ * resolver's `stored_row_lookup_failed` (500) is a separate refusal for a read
+ * this guard does not backstop.
  */
 import { resolveAgentAuth } from "./agent-auth.js";
 import { isForbiddenOwnerFieldChange, ownerCheckUnavailable } from "./record-owner-guard.js";
@@ -61,7 +62,7 @@ export { OWNER_CHECK_UNAVAILABLE_ERROR, ownerCheckUnavailable } from "./record-o
  *
  * @param self        the resource instance (`this`)
  * @param getExisting a thunk returning stored state, e.g. `() => super.get()`
- *                    or Soul's already-resolved row
+ *                    or an already-resolved row (Soul, Memory)
  * @param content     the write content (the caller's claim)
  * @param ownerField  the column naming the owning principal for this table
  * @returns a Response to send (401 unauthenticated, 403 owner-field change,

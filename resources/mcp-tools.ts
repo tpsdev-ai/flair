@@ -661,7 +661,7 @@ async function memoryUpdate(agent: ResolvedAgent, args: any) {
 // payloads also apply `closedSkillPayloadReadable`; a failed check returns 404
 // by id or omits the collection row.
 // Mutating another agent's record requires administrator or trusted internal
-// authority (Memory.put()'s stampAttribution gate).
+// authority (Memory.put() checks the stored row's owner).
 async function memoryBasement(agent: ResolvedAgent, args: any) {
   const Cls = await handler("Memory");
   const id = args?.id;

@@ -116,6 +116,18 @@ test("an admin may re-embed another agent's row", async () => {
   expect(harnessState.memoryStore.get("m1").embeddingModel).toBe(getModelId());
 }, 10_000);
 
+// flair#3524: the ordinary PATCH applies the same rules to the row it read
+// under the lock.
+test("a PATCH over another agent's row, or over no row, writes and indexes nothing", async () => {
+  const before = row("m1");
+  harnessState.memoryStore.set("m1", { ...before });
+  const res = await resource("m1", agent("agent-b")).patch({ subject: "edited" });
+  expect(res.status).toBe(403);
+  await expect(resource("missing", agent("agent-b")).patch({ agentId: "agent-b", subject: "edited" })).rejects.toMatchObject({ statusCode: 404 });
+  expect([...harnessState.memoryStore.values()]).toEqual([before]);
+  expect(lexicalUpserts).toEqual([]);
+}, 10_000);
+
 test("an anonymous request is refused and nothing is written", async () => {
   const before = row("m1");
   harnessState.memoryStore.set("m1", { ...before });
