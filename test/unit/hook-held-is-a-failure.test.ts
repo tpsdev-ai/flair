@@ -13,7 +13,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installContinuityHooks, installHook, repinSessionStartHook, uninstallContinuityHooks, uninstallHook } from "../../src/hook-install.ts";
@@ -85,6 +85,33 @@ describe("a hook writer held before it could decide reports a failure", () => {
       expect(result.ok).toBe(false);
       expect(readdirSync(join(home, ".claude"))).toEqual([]);
     }, 20_000);
+  }
+
+  const unresolved: Array<[string, string, boolean, () => string]> = [
+    ["a loop of links", "ELOOP", false, () => { symlinkSync(join(home, "loop.json"), join(home, "loop.json")); return "loop.json"; }],
+    // root reads through a closed directory, so this case needs another user.
+    ["a file in a directory without permission", "EACCES", process.getuid?.() === 0, () => {
+      mkdirSync(join(home, "closed"));
+      writeFileSync(join(home, "closed", "settings.json"), "{}\n");
+      chmodSync(join(home, "closed"), 0o000);
+      return join("closed", "settings.json");
+    }],
+  ];
+  for (const [what, code, skip, make] of unresolved) {
+    it.skipIf(skip)(`a settings link to ${what} is reported with its own error, not as a missing file`, () => {
+      const target = join(home, make());
+      symlinkSync(target, settings);
+      try {
+        for (const [name, run] of writers) for (const dryRun of [false, true]) {
+          const { ok, message } = run(dryRun);
+          expect(message, name).toContain(`cannot resolve ${settings} to a target: it is a link to ${target}: ${code}`);
+          expect(message, name).not.toContain("create that file");
+          expect(ok, name).toBe(false);
+        }
+      } finally {
+        if (existsSync(join(home, "closed"))) chmodSync(join(home, "closed"), 0o700);
+      }
+    });
   }
 
   it("repinSessionStartHook: a settings link to a missing file", () => {

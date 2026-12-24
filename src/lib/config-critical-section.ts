@@ -481,14 +481,22 @@ function resolveEntry(configPath: string): string {
   }
 }
 
-/** What is wrong with a link that leads to no reachable file, and what to do;
- *  null for anything else. The system's own error names the link, which exists. */
+/** What is wrong with a link that does not resolve; null for anything else.
+ *  For a missing file it says what to do. Any other error (no permission, a
+ *  loop of links) is given as it is, because the file may exist. */
 export function brokenLinkReason(path: string): string | null {
+  let target: string;
   try {
-    if (existsSync(path)) return null;
-    return `it is a link to ${readlinkSync(path)}, and no file can be reached there; create that file or remove the link`;
+    target = readlinkSync(path);
   } catch {
     return null; // not a link
+  }
+  try {
+    statSync(path);
+    return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return `it is a link to ${target}: ${msg(err)}`;
+    return `it is a link to ${target}, and no file can be reached there; create that file or remove the link`;
   }
 }
 
