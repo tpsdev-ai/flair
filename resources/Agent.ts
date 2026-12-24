@@ -1,15 +1,18 @@
 import { databases } from "harper";
 import { resolveAgentAuth, allowVerified, allowAdmin } from "./agent-auth.js";
-import { agentRecordIsAdmin, reconcileAdminFields } from "./agent-admin.js";
+import { agentIsAdmin, agentRecordIsAdmin, reconcileAdminFields } from "./agent-admin.js";
 import { admitPrincipalWrite, statusWriteRefusal } from "./agent-status-guard.js";
-import { applyFederationBookkeeping, applyOriginatorInstanceId, dropClientFederationBookkeeping, resolveStoredRow, stampOriginatorOnCreate } from "./originator-instance.js";
+import { applyFederationBookkeeping, applyOriginatorInstanceId, dropClientFederationBookkeeping, idTargetMismatchDenial, resolveStoredRow, stampOriginatorOnCreate } from "./originator-instance.js";
 import { currentInstanceId, localInstanceId } from "./instance-identity.js";
 import { AGENT_ID_ERROR, invalidAgentIdMessage, isValidAgentId } from "../src/lib/agent-id-rule.js";
 import { AGENT_HOME_STAMP_FIELD, AGENT_PRINCIPAL_WRITE_BACK_FIELD, AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR, isForeignAgentHome, isHomeLessAgentRow, isSyncOriginatedAgentRow, pickPrincipalWriteBackFields } from "../src/lib/agent-home-fields.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnFault, txnPausePoint } from "./txn-pause-point.js";
 import { INVALID_AGENT_KIND, invalidAgentKindMessage, isAgentKindInput } from "../src/lib/principal-kind.js";
+import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 import { classifyPrincipalRecord, refusePrincipal } from "./principal-policy.js";
+import { patchCreateRefusal } from "./table-patch-policy.js";
+import { writeAgentVerb } from "./agent-verb-write.js";
 
 /**
  * A shallow copy of a supplied record, taken before the handler's first await,
@@ -252,7 +255,21 @@ export class Agent extends (databases as any).flair.Agent {
    * through unchanged.
    */
   private async authorizePrincipalWrite(content: any): Promise<Response | null> {
-    const auth = await resolveAgentAuth((this as any).getContext?.());
+    return this.authorizePrincipalWriteOn(content, await resolveAgentAuth((this as any).getContext?.()), null);
+  }
+
+  /**
+   * The same three rules, decided on a verdict resolved ONCE by the caller and
+   * on a row that caller already holds: `fresh` is the row the ordinary PATCH
+   * read under the key (flair#3489 slice 3). `null` means the caller has no
+   * such read, and the rules take `super.get()`: put(), and patch()'s first
+   * check before the key, which its check under the key repeats.
+   */
+  private async authorizePrincipalWriteOn(
+    content: any,
+    auth: Awaited<ReturnType<typeof resolveAgentAuth>>,
+    fresh: { present: boolean; row: Record<string, any> | null } | null,
+  ): Promise<Response | null> {
     // A trusted internal call and an administrator are admitted here. Anonymous
     // and any verdict kind the auth resolver does not define are refused before
     // any mutation. A non-admin agent goes on to the rules below: a body with
@@ -280,7 +297,7 @@ export class Agent extends (databases as any).flair.Agent {
     const statusDenial = statusWriteRefusal(content, false);
     if (statusDenial) return statusDenial;
 
-    const existing = await Promise.resolve(super.get()).catch(() => null);
+    const existing = fresh ? fresh.row : await Promise.resolve(super.get()).catch(() => null);
 
     // 1. Only admin principals can modify OTHER principals.
     if (existing && existing.id !== auth.agentId) {
@@ -468,7 +485,13 @@ export class Agent extends (databases as any).flair.Agent {
     const idDenial = agentIdDenial(writeTargetId(this, content));
     if (idDenial) return idDenial;
 
-    const denial = await this.authorizePrincipalWrite(content);
+    // flair#3489 slice 3 — for the ordinary PATCH the caller's verdict is
+    // resolved ONCE, here, before the key, and the decisions under the key take
+    // their authority from it. Resolving it again there would refuse a PATCH
+    // that was admitted while its caller was active, which flair#2696 case (b)
+    // pins as stored.
+    const auth = await resolveAgentAuth((this as any).getContext?.());
+    const denial = await this.authorizePrincipalWriteOn(content, auth, null);
     if (denial) return denial;
 
     // flair#2472 — the guarded home stamp, the write `flair agent stamp-home
@@ -501,58 +524,110 @@ export class Agent extends (databases as any).flair.Agent {
       }
     }
 
+    // flair#3489 slice 3 — the id to lock is the URL-bound id. Without one
+    // there is no row to serialize and nothing Harper would write (it refuses a
+    // PATCH without a primary key, 400); a body id is never locked.
+    const target = urlBoundId(this);
+    if (target === null) {
+      return new Response(JSON.stringify({
+        error: "agent_patch_requires_id",
+        message: "a PATCH updates one agent; name it in the URL: PATCH /Agent/<id>",
+      }), { status: 400, headers: { "content-type": "application/json" } });
+    }
+
     // Test-only: inert unless the fault-injection env opt-in is set and armed.
     // Holds an ordinary PATCH after authorizePrincipalWrite's read and decision,
-    // before the merge below, so an administrator's change can commit in
-    // between (test/integration/agent-patch-race-2696.test.ts).
+    // BEFORE the key, so an administrator's change can commit in between
+    // (test/integration/agent-patch-race-2696.test.ts). A hold under the key
+    // stays below AGENT_LOCK_HOLD_LIMIT_MS, so this pause may not move.
     const prePause = txnPausePoint("agent-patch-pre");
     if (prePause) await prePause;
 
-    // The ordinary PATCH reads and writes in the request's transaction. Harper
-    // stamps a transaction's writes with one time, taken at its first read
-    // (before the pause above), and applies the writes to a row in the order of
-    // those times. So a change an administrator commits after that read, from a
-    // transaction that takes its time after it, is applied after this PATCH: a
-    // role the administrator sets stands over the role reconciled here, and
-    // `status`, which a non-admin PATCH cannot name, is not written by it at
-    // all. Not covered: a write whose transaction took its time before this
-    // request's first read and commits after it (per-id serialization is
-    // tracked in flair#2478).
-    if (content != null && typeof content === "object") {
-      // A partial update must not be able to leave the record's two admin
-      // fields disagreeing, so reconcile against the MERGED result rather than
-      // the patch alone — patching only `role` has to carry the mirror with it.
-      if ("role" in content || "admin" in content) {
-        const existing = await Promise.resolve(super.get()).catch(() => null);
-        const merged = reconcileAdminFields({ ...(existing ?? {}), ...content });
-        content.role = merged.role;
-        content.admin = merged.admin;
-      }
-      // Immutable fields, matching put().
-      delete content.createdAt;
-      delete content.publicKey;
-      // flair#1965 r2: an EXISTING row keeps its stored originatorInstanceId
-      // (a body value is dropped); a PATCH whose URL target has no stored row is
-      // a CREATE when it reaches the table and must stamp the local id (Harper's
-      // patch path does not require an existing row; only an administrator's or
-      // a trusted internal PATCH gets that far — resources/table-patch-policy.ts
-      // refuses the rest). The row is resolved by the URL-BOUND target id, never
-      // a body `id`. See resources/originator-instance.ts.
-      const resolvedOriginRow = await resolveStoredRow(this, "Agent", content, () => super.get());
-      if (resolvedOriginRow.denial) return resolvedOriginRow.denial;
-      // flair#2084 — after admission and target resolution, a stored row whose
-      // kind may not act is refused (403) before the supplied kind is checked
-      // (400), and both before any write.
-      const targetDenial = guardDenial(() => requireWritableAgentRow(resolvedOriginRow.row?.id, resolvedOriginRow.row, "agent-patch"));
-      if (targetDenial) return targetDenial;
-      const kindDenial = guardDenial(() => requireAgentKindInput(content));
-      if (kindDenial) return kindDenial;
-      await applyOriginatorInstanceId(content, resolvedOriginRow.row);
-      applyFederationBookkeeping(content, resolvedOriginRow.row);
-      content.updatedAt = new Date().toISOString();
+    // A body that is not an object carries no field to merge: Harper refuses it
+    // (400) and nothing is written, so it needs no key.
+    if (content == null || typeof content !== "object") return super.patch(content, query);
+
+    // A body id that is not a string or number, or that disagrees with the
+    // address the PATCH was sent to, names no row this write lands on: refused
+    // 400 before the key, as resolveStoredRow refuses it on PUT.
+    if (content.id != null && ((typeof content.id !== "string" && typeof content.id !== "number") || String(content.id) !== String(target))) {
+      return idTargetMismatchDenial(content.id, target);
     }
 
-    return super.patch(content, query);
+    // The ordinary PATCH now decides and writes inside an owned transaction
+    // under this id's key (resources/agent-verb-write.ts): the row and every
+    // decision input taken from it are read again there, and the staged write
+    // applies only to that row. When another write changes the row before this
+    // one commits, this PATCH answers 409 and the other write stands. What that
+    // does not cover is in the helper's header. A trusted internal call gets an
+    // administrator's priority for the key, but not the fence exemption.
+    const admin = auth.kind === "agent" && auth.isAdmin === true;
+    // A non-administrator never takes the key of an id that is not its own. A
+    // stored row of another principal is refused 403 above; without a row it
+    // would create one, which is refused here as the table guard refuses it.
+    // Over REST, allowCreate() refuses that case before this method runs.
+    if (auth.kind === "agent" && !admin && String(auth.agentId) !== String(target)) {
+      const kindDenial = guardDenial(() => requireAgentKindInput(content));
+      if (kindDenial) return kindDenial;
+      throw patchCreateRefusal("Agent", auth);
+    }
+    const result = await writeAgentVerb<unknown>(
+      {
+        context: (this as any).getContext?.(),
+        store: (databases as any).flair.Agent.primaryStore,
+        table: (databases as any).flair.Agent,
+        id: target,
+        admin: admin || auth.kind === "internal",
+        establishes: admin && "status" in content,
+      },
+      async (fresh) => {
+        // Decide again ONLY the caller's own administrator status, and only
+        // narrow: a caller admitted as an administrator from its own stored row,
+        // writing its own row, must still be an active administrator on the
+        // fresh row. Otherwise it goes on as a non-administrator, so it can
+        // neither take back a removed role nor write `status` over its own
+        // deactivation. A grant that commits while it waits adds no rights.
+        const effective = auth.kind === "agent" && admin && auth.adminFromRow === true && String(auth.agentId) === String(target)
+          ? { ...auth, isAdmin: agentIsAdmin(auth.agentId, fresh.row) && !isPrincipalDeactivated(fresh.row) }
+          : auth;
+        const freshDenial = await this.authorizePrincipalWriteOn(content, effective, fresh);
+        if (freshDenial) return { kind: "refused" as const, response: freshDenial };
+        // flair#2084 — after admission and target resolution, a stored row whose
+        // kind may not act is refused (403) before the supplied kind is checked
+        // (400), and both before any write.
+        const targetDenial = guardDenial(() => requireWritableAgentRow(fresh.row?.id ?? target, fresh.row, "agent-patch"));
+        if (targetDenial) return { kind: "refused" as const, response: targetDenial };
+        const kindDenial = guardDenial(() => requireAgentKindInput(content));
+        if (kindDenial) return { kind: "refused" as const, response: kindDenial };
+        // A non-administrator's PATCH never creates a row. The table guard
+        // (resources/table-patch-policy.ts) asks this of the row loaded before
+        // the handler ran, so it is asked again here, on the fresh row.
+        if (!fresh.present) {
+          const createRefusal = patchCreateRefusal("Agent", effective);
+          if (createRefusal) throw createRefusal;
+        }
+        // A partial update must not be able to leave the record's two admin
+        // fields disagreeing, so reconcile against the MERGED result rather than
+        // the patch alone — patching only `role` has to carry the mirror with it.
+        if ("role" in content || "admin" in content) {
+          const merged = reconcileAdminFields({ ...(fresh.row ?? {}), ...content });
+          content.role = merged.role;
+          content.admin = merged.admin;
+        }
+        // Immutable fields, matching put().
+        delete content.createdAt;
+        delete content.publicKey;
+        // flair#1965 r2: an EXISTING row keeps its stored originatorInstanceId
+        // (a body value is dropped); a PATCH whose URL target has no stored row
+        // is a CREATE when it reaches the table and must stamp the local id
+        // (resources/originator-instance.ts).
+        await applyOriginatorInstanceId(content, fresh.row);
+        applyFederationBookkeeping(content, fresh.row);
+        content.updatedAt = new Date().toISOString();
+        return { kind: "written" as const, value: await super.patch(content, query) };
+      },
+    );
+    return result.kind === "refusal" ? result.response : result.value;
   }
 
   /**
