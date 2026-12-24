@@ -266,8 +266,8 @@ export class MemoryPurge extends Resource {
           // and committed since aborts the whole step (flair#3524).
           await guardStagedWrite(journal, memory.primaryStore, id, stored, start);
         }
-        // Test-only: every write of every target is staged and the transaction
-        // has not committed. The lock is held.
+        // Test-only: every write of this step is staged for every target and the
+        // transaction has not committed. The lock is held.
         const commit = txnPausePoint("memory-purge-commit");
         if (commit) await commit;
       }));

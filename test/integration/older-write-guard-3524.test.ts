@@ -331,7 +331,9 @@ describe("a write that started earlier and commits after the last check", () => 
   test("usage: a ledger row stored by another write stays, and the count does not change", async () => {
     const { id } = await seedMemory({ usageCount: 0 });
     const ledger = { id: `${owner.id}:${id}`, agentId: owner.id, memoryId: id, createdAt: PAST, attribution: "stored first" };
-    await withEarlierWrite("usage-claim-guarded", () => call(owner, "POST", "/RecordUsage", { memoryIds: [id] }), { table: "MemoryUsage", id: ledger.id, put: ledger });
+    const answer = await withEarlierWrite("usage-claim-guarded", () => call(owner, "POST", "/RecordUsage", { memoryIds: [id] }), { table: "MemoryUsage", id: ledger.id, put: ledger });
+    // The answer is the same whether or not a use was counted.
+    expect(answer).toMatchObject({ status: 200, body: { recorded: true } });
     expect((await rows("MemoryUsage", "id", ledger.id))[0]).toMatchObject({ createdAt: PAST, attribution: "stored first" });
     expect((await storedMemory(id))?.usageCount).toBe(0);
   }, 60_000);

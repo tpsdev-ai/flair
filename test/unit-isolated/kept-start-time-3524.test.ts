@@ -3,7 +3,8 @@
  * a row its owned transaction read is staged with that transaction's start
  * time, so it is ordered below a write that started later. Mocked
  * transactions, no Harper; test/integration/older-write-guard-3524.test.ts
- * holds the same writes on real Harper.
+ * holds the PUT, the PATCH and the first close of a skill update or delete
+ * on real Harper.
  */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { databasesMock, harnessState, installMemoryHarperMock, resetHarnessState } from "../helpers/memory-search-harness";

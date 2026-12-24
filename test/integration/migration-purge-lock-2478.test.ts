@@ -22,7 +22,7 @@
  *     committed; the lock is held. synthetic-test-committed: committed, still
  *     locked.
  *   - memory-purge-staged / memory-purge-commit: the row delete (resp. every
- *     write of the call) is staged and the transaction has not committed;
+ *     write of step 1) is staged and the transaction has not committed;
  *     the lock is held. memory-purge-committed: the delete committed and was
  *     confirmed, still locked.
  *   - memory-purge-resolve-first / -second / -last: that retry attempt's
