@@ -531,25 +531,52 @@ async function readAgentRowForStamp(args: {
   }
 }
 
+/** The refusal name in a JSON error body, or null when the body is not one. */
+function refusalName(text: string): string | null {
+  try {
+    const body = JSON.parse(text) as { error?: unknown };
+    return typeof body?.error === "string" ? body.error : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A stamp the resource turned away with an answer worth sending again at once:
+ * the key was held by another writer (503 `agent_busy`) or the row changed under
+ * the write (409 `stored_row_changed`). The name is read WITH the status: 409
+ * and 503 name other refusals too, and those are final.
+ */
+function isRepeatedStampRefusal(status: number, text: string): boolean {
+  const name = refusalName(text);
+  return (status === 503 && name === "agent_busy") || (status === 409 && name === "stored_row_changed");
+}
+
+/** The two lines that tell an operator how to confirm an unconfirmed write. */
+function stampUnknownRemedy(opsUrl: string, id: string): string {
+  return [
+    "The outcome of an earlier write to this agent is not confirmed. Confirm it, then run this command again:",
+    `env -u FLAIR_URL flair principal recheck --ops-port ${new URL(opsUrl).port} -- ${id}`,
+  ].join("\n");
+}
+
 /**
  * Back-fill the home on home-less Agent rows with no sync provenance
  * (flair#2433, flair#2472). Reads the roster, plans the stamps, and — with
  * `apply` — asks the Agent resource (a REST PATCH, `httpUrl`) to stamp each
  * stampable row, then reads it back before counting it.
  *
- * The stamp's decision is made INSIDE the resource, in a FRESH OWNED transaction
- * (the request's own transaction is detached for that scope): the resource reads
- * the row there and stamps only when it is still home-less and carries no
- * federation-sync provenance, writing the id the CURRENT `Instance` table names
- * (failure to confirm a single canonical Instance row is refused by name); it then
- * re-reads the committed row and aborts if that read sees a home, provenance, or
- * no row. The CLI's own read is a plan/report, never the write's authority: a
- * row the resource's reads see gain a home or provenance is left alone, and a
- * row they find gone is reported vanished (a stamp never creates). A change
- * committed after the resource's confirmation read and before its commit is not
- * seen (flair#2478). A row is counted `stamped` only when the resource reports
- * that it applied the stamp (`stamped: true`) AND the read-back shows this
- * instance's home with no provenance.
+ * The stamp's decision is made INSIDE the resource, under the agent write lock:
+ * the resource reads the row there and stamps only when it is still home-less
+ * and carries no federation-sync provenance, writing the id the CURRENT
+ * `Instance` table names (failure to confirm a single canonical Instance row is
+ * refused by name). A row the read finds gone is reported vanished (a stamp
+ * never creates), and a row another writer changed before the commit is refused
+ * 409 `stored_row_changed`; that refusal, and 503 `agent_busy`, are sent again
+ * at once, at most three more times. The CLI's own read is a plan/report, never
+ * the write's authority. A row is counted `stamped` only when the resource
+ * reports that it applied the stamp (`stamped: true`) AND the read-back shows
+ * this instance's home with no provenance.
  *
  * `localInstanceId` is the value resolved through the one shared rule; a null
  * ends the run with no write (there is nothing to stamp).
@@ -602,21 +629,32 @@ export async function runAgentHomeStamp(args: {
       continue;
     }
     // The guarded write: the Agent resource re-checks home-lessness and
-    // provenance inside a fresh owned transaction and stamps the id the current
-    // Instance table names. A 404 is reported as vanished.
-    const res = await fetchImpl(`${stampUrl}${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", Authorization: args.authHeader },
-      body: JSON.stringify({ id, originatorInstanceId: args.localInstanceId, [AGENT_HOME_STAMP_FIELD]: true }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    // provenance under the agent write lock and stamps the id the current
+    // Instance table names. A 404 is reported as vanished. An attempt the key
+    // turned away (503 agent_busy) or that found the row changed under it
+    // (409 stored_row_changed) is sent again at once, at most three more times.
+    const stampPath = `${stampUrl}${encodeURIComponent(id)}`;
+    let res!: Response;
+    let text = "";
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      res = await fetchImpl(stampPath, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: args.authHeader },
+        body: JSON.stringify({ id, originatorInstanceId: args.localInstanceId, [AGENT_HOME_STAMP_FIELD]: true }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      text = res.ok ? "" : await res.text().catch(() => "");
+      if (attempt === 3 || !isRepeatedStampRefusal(res.status, text)) break;
+    }
     if (res.status === 404) {
       vanished.push(id);
       continue;
     }
     if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new Error(`Failed to stamp the home on agent '${id}' (${res.status}): ${text}`);
+      // A known-unknown outcome names the command that confirms it first.
+      const failure = `Failed to stamp the home on agent '${id}' (${res.status}): ${text}`;
+      const unconfirmed = res.status === 503 && refusalName(text) === "write_outcome_unknown";
+      throw new Error(unconfirmed ? `${failure}\n${stampUnknownRemedy(args.opsUrl, id)}` : failure);
     }
     // The resource confirms whether IT applied the stamp (`stamped: true`), and
     // the decision is made inside its fresh owned transaction. A read-back that

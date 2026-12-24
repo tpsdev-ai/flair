@@ -16,16 +16,15 @@ export const AGENT_HOME_FIELD = "originatorInstanceId";
 /**
  * The request-body control field the remedy sends to the Agent resource
  * (flair#2472): a guarded home stamp. The resource reads it, applies the stamp
- * inside a FRESH OWNED transaction — the request's own transaction is detached
- * for that scope (resources/request-transaction.ts's withOwnedTransaction) — and
- * drops the field before the write. It is a control field, not a stored column.
+ * under the agent write lock (resources/agent-verb-write.ts), and drops the
+ * field before the write. It is a control field, not a stored column.
  */
 export const AGENT_HOME_STAMP_FIELD = "flairStampHome";
 
 /**
  * The named pause point the home-stamp test arms (flair#2472), inside the
- * stamp's OWNED transaction, after the resource's first read of the row and
- * before its confirmation read. Inert unless the fault-injection env opt-in is
+ * stamp's section under the agent write lock, after the staged update and before
+ * the helper's guard commits it. Inert unless the fault-injection env opt-in is
  * set and armed (resources/txn-pause-point.ts).
  *
  * The resource names this point as a DIRECT string literal at its call site
@@ -41,23 +40,23 @@ export const AGENT_HOME_STAMP_PAUSE_POINT = "agent-home-stamp";
  * The request-body control field `flair principal add`'s write-back sends to the
  * Agent resource (flair#2473). The write-back runs when the command's create-only
  * `insert` is SKIPPED because the row already exists: the resource then writes
- * back only the allow-listed fields (never the home) in a fresh owned
- * transaction, refusing `originator_instance_immutable` when its owned read or
- * its confirmation read sees a non-empty stored home differing from the resolved
- * local ID, and
- * `agent_principal_write_back_no_row` when either read finds the row absent. The
+ * back only the allow-listed fields (never the home) under the agent write lock,
+ * refusing `originator_instance_immutable` when the row read there has a
+ * non-empty stored home differing from the resolved local ID, and
+ * `agent_principal_write_back_no_row` when that read finds the row absent. The
  * resource reads the field and drops it before the write — it is a control
  * field, not a stored column.
+ *
+ * No command in this tree sends it any more (`principal add` uses the
+ * administrator command); released CLIs do, so it stays.
  */
 export const AGENT_PRINCIPAL_WRITE_BACK_FIELD = "flairPrincipalWriteBack";
 
 /**
  * The named refusal the Agent resource answers for a guarded principal write-back
- * (flair#2473) whose row is ABSENT at the owned read before the staging or at the
- * confirmation read (HTTP 404). Harper's `table.update` would re-create a missing
- * row, so a deletion either read sees leaves the row deleted rather than bringing
- * it back home-less. A deletion committed after the confirmation read and before
- * the commit is not seen (the residual window, flair#2478).
+ * (flair#2473) whose row is ABSENT at the read under the key (HTTP 404). Harper's
+ * `table.update` would re-create a missing row, so a deletion that read sees
+ * leaves the row deleted rather than bringing it back home-less.
  */
 export const AGENT_PRINCIPAL_WRITE_BACK_NO_ROW_ERROR = "agent_principal_write_back_no_row";
 
@@ -105,10 +104,11 @@ export function pickPrincipalWriteBackFields(content: unknown): Record<string, u
 
 /**
  * The named pause point the write-back test arms (flair#2473), inside the
- * write-back's OWNED transaction, between the staged update and its confirmation
- * read. Named as a DIRECT string literal at the call site in resources/Agent.ts
- * (flair#2382's checker resolves only literals or `spec.point`); this export is
- * the single source the integration test arms, and it must stay equal.
+ * write-back's section under the agent write lock, after the staged update and
+ * before the helper's guard commits it. Named as a DIRECT string literal at the
+ * call site in resources/Agent.ts (flair#2382's checker resolves only literals or
+ * `spec.point`); this export is the single source the integration test arms, and
+ * it must stay equal.
  */
 export const AGENT_PRINCIPAL_WRITE_BACK_PAUSE_POINT = "agent-principal-write-back";
 

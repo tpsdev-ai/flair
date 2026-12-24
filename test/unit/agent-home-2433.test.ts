@@ -1037,3 +1037,100 @@ describe("seedAgentViaOpsApi stamps the home only when the caller resolved one",
     }
   });
 });
+
+describe("runAgentHomeStamp — a refused stamp is sent again at once", () => {
+  const base = {
+    opsUrl: "http://127.0.0.1:19999/",
+    httpUrl: "http://127.0.0.1:19998",
+    authHeader: "Basic x",
+    localInstanceId: "inst-local",
+    apply: true,
+  };
+
+  /** A fetch that answers every stamp with the next queued answer, and counts the sends. */
+  function refusingFake(answers: Array<() => Response>) {
+    let sent = 0;
+    let applied = false;
+    const fetchImpl = (async (_url: any, opts: any) => {
+      const url = String(_url);
+      const body = opts?.body ? JSON.parse(String(opts.body)) : {};
+      const row = () => ({ id: "agent-a", ...(applied ? { originatorInstanceId: "inst-local" } : {}) });
+      if (body.operation === "search_by_value") return jsonResponse([row()]);
+      if (body.operation === "search_by_id") {
+        return jsonResponse(body.ids[0] === "agent-a" ? [row()] : []);
+      }
+      if (opts.method === "PATCH" && url.includes("/Agent/")) {
+        const answer = answers[Math.min(sent, answers.length - 1)];
+        sent += 1;
+        const res = answer();
+        if (res.ok) {
+          const answerBody = await res.clone().json() as { stamped?: unknown };
+          if (answerBody?.stamped === true) applied = true;
+        }
+        return res;
+      }
+      throw new Error(`unexpected request ${opts.method ?? "POST"} ${body.operation ?? url}`);
+    }) as unknown as typeof fetch;
+    return { fetchImpl, sent: () => sent };
+  }
+
+  test("busy twice, then stamped: three PATCHes and the row is counted", async () => {
+    const { fetchImpl, sent } = refusingFake([
+      () => jsonResponse({ error: "agent_busy" }, 503),
+      () => jsonResponse({ error: "agent_busy" }, 503),
+      () => jsonResponse({ id: "agent-a", stamped: true }),
+    ]);
+    const result = await runAgentHomeStamp({ ...base, fetchImpl });
+    expect(sent()).toBe(3);
+    expect(result.stamped).toEqual(["agent-a"]);
+    expect(result.skipped).toEqual([]);
+  });
+
+  test("a row changed under one attempt, then stamped:false is a skip, not an error", async () => {
+    const { fetchImpl, sent } = refusingFake([
+      () => jsonResponse({ error: "stored_row_changed" }, 409),
+      () => jsonResponse({ id: "agent-a", stamped: false, reason: "ineligible" }),
+    ]);
+    const result = await runAgentHomeStamp({ ...base, fetchImpl });
+    expect(sent()).toBe(2);
+    expect(result.stamped).toEqual([]);
+    expect(result.skipped).toEqual(["agent-a"]);
+  });
+
+  test("busy every time: the fourth answer is the error, exactly four PATCHes", async () => {
+    const { fetchImpl, sent } = refusingFake([() => jsonResponse({ error: "agent_busy" }, 503)]);
+    await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("(503): {\"error\":\"agent_busy\"}");
+    expect(sent()).toBe(4);
+  });
+
+  for (const [name, answer] of [
+    ["409 agent_home_stamp_no_instance", () => jsonResponse({ error: "agent_home_stamp_no_instance" }, 409)],
+    ["503 agent_lock_unavailable", () => jsonResponse({ error: "agent_lock_unavailable" }, 503)],
+    ["a body that is not JSON", () => new Response("not json", { status: 503 })],
+  ] as const) {
+    test(`${name} is sent once`, async () => {
+      const { fetchImpl, sent } = refusingFake([answer]);
+      await expect(runAgentHomeStamp({ ...base, fetchImpl })).rejects.toThrow("Failed to stamp the home on agent 'agent-a'");
+      expect(sent()).toBe(1);
+    });
+  }
+
+  test("503 write_outcome_unknown is sent once and names the confirming command on its own line", async () => {
+    const { fetchImpl, sent } = refusingFake([() => jsonResponse({ error: "write_outcome_unknown" }, 503)]);
+    const error = await runAgentHomeStamp({ ...base, fetchImpl }).then(() => null, (err: Error) => err);
+    expect(sent()).toBe(1);
+    expect(error?.message).toContain("The outcome of an earlier write to this agent is not confirmed. Confirm it, then run this command again:");
+    expect(error?.message).toContain("\nenv -u FLAIR_URL flair principal recheck --ops-port 19999 -- agent-a");
+  });
+
+  test("a 404 on a repeat is reported vanished", async () => {
+    const { fetchImpl, sent } = refusingFake([
+      () => jsonResponse({ error: "stored_row_changed" }, 409),
+      () => jsonResponse({ error: "agent_home_stamp_no_row" }, 404),
+    ]);
+    const result = await runAgentHomeStamp({ ...base, fetchImpl });
+    expect(sent()).toBe(2);
+    expect(result.vanished).toEqual(["agent-a"]);
+    expect(result.stamped).toEqual([]);
+  });
+});
