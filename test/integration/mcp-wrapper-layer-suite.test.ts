@@ -368,12 +368,47 @@ describe("/mcp TOOLS wrapper layer — every tool driven through its real .impl"
     // the wrapper did not throw; assert it also did not return an error shape.
     expect(res?.error, `workspace_set must not error, got: ${JSON.stringify(res).slice(0, 200)}`).toBeUndefined();
     // Ground truth: the write actually landed, keyed `${agentId}:${ref}` and
-    // attributed to the caller (WorkspaceState.post stamps agentId from identity,
-    // never the body — the echo is thin, so persistence is checked in storage).
+    // attributed to the caller (the wrapper takes agentId from the identity,
+    // never the arguments — the echo is thin, so persistence is checked in storage).
     const rows = await opsSearchEquals("WorkspaceState", "id", `${AGENT}:${ref}`);
     expect(rows.length, "workspace_set must persist exactly one record").toBe(1);
     expect(rows[0].ref, "persisted ref").toBe(ref);
     expect(rows[0].agentId, "persisted record is attributed to the caller").toBe(AGENT);
+  }, 120_000);
+
+  test("flair_workspace_set: a second call for a ref replaces the whole stored state (#3555)", async () => {
+    // `.json` and a column name after one dot: a path would cut the id there.
+    const base = `config-${sfx}`;
+    await tool("flair_workspace_set", { ref: base, summary: "plain" });
+    for (const ref of [`feat/a b#c?d%e*f-${sfx}`, `${base}.json`, `${base}.summary`]) {
+      const id = `${AGENT}:${ref}`;
+      expect(await tool("flair_workspace_set", { ref, label: "first label", task: "first-task", phase: "design", summary: "first" })).toBe(id);
+      expect((await opsSearchEquals("WorkspaceState", "id", id))[0], ref).toMatchObject({ label: "first label", taskId: "first-task", phase: "design", summary: "first" });
+      expect(await tool("flair_workspace_set", { ref, summary: "second" })).toBe(id);
+      const rows = await opsSearchEquals("WorkspaceState", "ref", ref);
+      expect(rows.map((r) => [r.id, r.agentId, r.provider, r.summary]), ref).toEqual([[id, AGENT, "mcp", "second"]]);
+      for (const field of ["label", "taskId", "phase"]) expect(rows[0][field] ?? null, `${ref}: ${field}`).toBeNull();
+    }
+    expect((await opsSearchEquals("WorkspaceState", "id", `${AGENT}:${base}`))[0]).toMatchObject({ ref: base, summary: "plain" });
+  }, 120_000);
+
+  test("flair_workspace_set: cannot write another agent's state (#3555)", async () => {
+    const other = `${AGENT}-other`;
+    const ref = `owned-${sfx}`;
+    const now = new Date().toISOString();
+    // The other agent's own row, and a row it owns under an id this caller's tool addresses.
+    const ids = [`${other}:${ref}`, `${AGENT}:held-${sfx}`];
+    for (const id of ids) await seedInsert("WorkspaceState", { id, agentId: other, ref, provider: "seed", summary: "other's", timestamp: now, createdAt: now });
+    const stored = async () => (await opsSearchEquals("WorkspaceState", "agentId", other)).sort((a, b) => (a.id < b.id ? -1 : 1));
+    const before = await stored();
+    expect(before.map((r) => r.id)).toEqual([...ids].sort());
+
+    // Arguments naming the other agent are ignored: the call writes the caller's row.
+    expect(await tool("flair_workspace_set", { ref, summary: "mine", agentId: other, id: ids[0] })).toBe(`${AGENT}:${ref}`);
+    expect((await opsSearchEquals("WorkspaceState", "id", `${AGENT}:${ref}`))[0]).toMatchObject({ agentId: AGENT, summary: "mine" });
+
+    expect(await tool("flair_workspace_set", { ref: `held-${sfx}`, summary: "taken" })).toMatchObject({ status: 403 });
+    expect(await stored()).toEqual(before);
   }, 120_000);
 
   // ── flair_orgevent (write) ──

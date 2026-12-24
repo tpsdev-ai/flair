@@ -8,7 +8,7 @@
  * on write, and the one-line "cite what you use" nudge on recalled ids.
  *
  * Identity is NEVER in the body — RecordUsage attributes from the signed
- * request, same no-forge contract as flair_workspace_set / flair_orgevent.
+ * request, same no-forge contract as flair_orgevent.
  */
 
 /** One-line instruction on recalled ids (issue ask #3). Search/bootstrap hits are not usage. */
