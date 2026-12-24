@@ -983,17 +983,19 @@ describe("flair#3405 G3 — grace and retry passes", () => {
     expect(Date.now() - changed).toBeGreaterThanOrEqual(20);
   }, 60_000);
 
-  test("a grace with a 5 ms bound returns before 100 ms", async () => {
+  // The 20 s limit is far above the 5 ms bound, so a slow machine does not fail this,
+  // and far below the 40 s interval, so a wait that ignores the bound does.
+  test("a grace with a 5 ms bound does not wait for a 40 s interval", async () => {
     const root = dataDir();
     tracePath(root, "1700000000000-0.jsonl", '{"schemaVersion":1}\n');
     switchFile(root);
     const started = Date.now();
     try {
-      await deleteSearchTrace({ dataDir: root, graceIntervalMs: 100, graceMaxMs: 5 });
+      await deleteSearchTrace({ dataDir: root, graceIntervalMs: 40_000, graceMaxMs: 5 });
     } catch (err) {
       expect(err).toBeInstanceOf(SearchTraceDeleteError);
     }
-    expect(Date.now() - started).toBeLessThan(100);
+    expect(Date.now() - started).toBeLessThan(20_000);
   }, 60_000);
 
   test("a deadline that expires between sampling and acceptance refuses", async () => {

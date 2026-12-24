@@ -1011,36 +1011,43 @@ describe("flair#3489 slice 2a — the exclusion matrix on the real primaryStore"
 });
 
 describe("flair#3489 R5 — an ordinary PATCH of the same id during a status command's hold", () => {
-  test("the PATCH commits and the command refuses stored_row_changed; making the PATCH wait is planned for slice 3", async () => {
-    // Slice 3 is planned to convert the ordinary Agent PATCH to take this same key. Until
-    // then the PATCH does not wait: it commits during the hold and the held
-    // command's committed-basis confirmation refuses 409 stored_row_changed
-    // instead of overwriting it. The PATCH body restates the status the row
-    // already has, so the timestamp is its observable change.
-    const point = STAGE_POINT["after-read"];
+  test("the PATCH waits for the command's key, the command answers 200, then the PATCH applies", async () => {
+    // Slice 3 converts the ordinary Agent PATCH to this same key, so it no
+    // longer commits during the hold: it is not admitted until the command
+    // releases, the command's committed-basis confirmation then passes, and the
+    // PATCH writes afterwards.
+    const commandPoint = STAGE_POINT["after-read"];
+    const arrivedPoint = "agent-lock-arrived";
     const id = "agent-s2a-r5-patch";
     await seedAgent(id, { kind: "agent", status: "active" });
-    clearPoint(pauseDir, point);
-    armPoint(pauseDir, point);
+    clearPoint(pauseDir, commandPoint);
+    clearPoint(pauseDir, arrivedPoint);
+    armPoint(pauseDir, commandPoint);
     const aPending = mutate({ op: "status", id, status: "deactivated" });
-    const paused = await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000);
+    const paused = await waitFor(markerPath(pauseDir, `paused.${commandPoint}`), 20_000);
+    expect(paused, "the command never paused after its basis read").toBe(true);
+    armPoint(pauseDir, arrivedPoint);
+    const patchPending = fetch(`${main().httpURL}/Agent/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+      body: JSON.stringify({ status: "active" }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const arrived = await waitFor(markerPath(pauseDir, `paused.${arrivedPoint}`), 20_000);
     try {
-      expect(paused, "the command never paused after its basis read").toBe(true);
-      const res = await fetch(`${main().httpURL}/Agent/${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", Authorization: adminAuth() },
-        body: JSON.stringify({ status: "active" }),
-        signal: AbortSignal.timeout(20_000),
-      });
+      expect(arrived, "the PATCH never reached the key").toBe(true);
+      writeFileSync(markerPath(pauseDir, `go.${arrivedPoint}`), "");
+      writeFileSync(markerPath(pauseDir, `go.${commandPoint}`), "");
+      const a = await aPending;
+      expect(a.status, JSON.stringify(a.body)).toBe(200);
+      const res = await patchPending;
       const text = await res.text();
       expect([200, 204], text.slice(0, 300)).toContain(res.status);
+      expect((await storedAgent(id)).status, "the PATCH applies after the command").toBe("active");
     } finally {
-      writeFileSync(markerPath(pauseDir, `go.${point}`), "");
+      writeFileSync(markerPath(pauseDir, `go.${arrivedPoint}`), "");
+      writeFileSync(markerPath(pauseDir, `go.${commandPoint}`), "");
     }
-    const a = await aPending;
-    expect(a.status, JSON.stringify(a.body)).toBe(409);
-    expect(a.body).toEqual({ error: "stored_row_changed" });
-    expect((await storedAgent(id)).status, "the PATCH's status stands").toBe("active");
   }, 45_000);
 });
 

@@ -267,7 +267,7 @@ export async function verifyAgentRequest(request: any): Promise<AgentAuth | null
 
 export type AgentAuthVerdict =
   | { kind: "internal" }                                  // no HTTP request → trusted in-process call
-  | { kind: "agent"; agentId: string; isAdmin: boolean }  // valid TPS-Ed25519 signature
+  | { kind: "agent"; agentId: string; isAdmin: boolean; adminFromRow?: boolean }  // valid TPS-Ed25519 signature
   | { kind: "anonymous"; error?: string };                // request present, no valid agent → DENY
                                                           // (`error` names a refused unreadable lookup)
 
@@ -278,6 +278,14 @@ export type AgentAuthVerdict =
  *   - **internal**: no HTTP request at all → a programmatic/in-process call
  *     (maintenance, consolidation). Trusted; callers may run unfiltered.
  *   - **agent**: a verified agent (Ed25519). Carries agentId + isAdmin.
+ *     `adminFromRow` says `isAdmin` is agentIsAdmin() of the Agent row the
+ *     signature was verified against (its role, or a configured id): set on an
+ *     annotated request the gate verified the signature for
+ *     (`tpsAgentAdminFromVerifiedRow`) and on the signed-request fallback. It is
+ *     absent for a Basic credential, an in-process `adminContext()` and any
+ *     other caller. A handler that re-decides the caller's own administrator
+ *     status under a write lock (flair#3489 slice 3) must ask only when it is
+ *     set.
  *   - **anonymous**: an HTTP request with NO valid agent → MUST be denied.
  *
  * Pass the RESOURCE CONTEXT (`getContext()`), not `getContext().request`:
@@ -475,7 +483,14 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
     const agentId = String(c.tpsAgent);
     const policy = await requirePrincipalPolicy(agentId, readAgentRow, { missing: "allow", layer: "annotated" });
     if (!policy.ok) throw refusalFor(context, policy.refusal);
-    return { kind: "agent", agentId, isAdmin: c.tpsAgentIsAdmin === true };
+    return {
+      kind: "agent",
+      agentId,
+      isAdmin: c.tpsAgentIsAdmin === true,
+      // The field is present ONLY when the gate decided the flag from the row
+      // it verified; an in-process agentContext() keeps the verdict shape it had.
+      ...(c.tpsAgentAdminFromVerifiedRow === true ? { adminFromRow: true } : {}),
+    };
   }
 
   // flair#610 — CREDENTIAL-EVIDENCE GATE. Harper's `authorizeLocal: true` forges
@@ -514,7 +529,7 @@ export async function resolveAgentAuth(context: any): Promise<AgentAuthVerdict> 
   // yields no agent is anonymous (NOT internal).
   if (c.headers?.get || c.headers?.asObject) {
     const auth = await verifyAgentRequest(c);
-    if (auth) return { kind: "agent", agentId: auth.agentId, isAdmin: auth.isAdmin };
+    if (auth) return { kind: "agent", agentId: auth.agentId, isAdmin: auth.isAdmin, adminFromRow: true };
     return { kind: "anonymous" };
   }
 
