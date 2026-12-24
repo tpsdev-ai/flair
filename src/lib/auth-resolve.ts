@@ -2162,8 +2162,8 @@ function adminCredentialSource(
 /**
  * The guard a Basic or Bearer request is sent through (flair#3232): this
  * command's guard for `source` and the instance's two endpoints, or, with no
- * ops endpoint, a fetch that refuses. A credential this command's
- * --admin-pass or --admin-pass-file gave is named on stderr, once per
+ * ops endpoint, a fetch that refuses. An operator-supplied credential
+ * (isOperatorSupplied) is announced on stderr, once per
  * destination origin, before it goes to a destination that is not a loopback
  * address (explicitRemoteSendNotice). Shared by authedRequest and the direct
  * sends of src/lib/instance-credential-send.ts.
