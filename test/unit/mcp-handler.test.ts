@@ -182,6 +182,12 @@ class SoulMock extends HarperShapedBase {
   async get(target: any) { lastCall = { resource: "Soul.get#instance-getProperty", ctx: this._ctx, args: target }; return undefined; }
 }
 
+// flair#3555 — the static put returns nothing, as Harper's does for a stored row.
+class WorkspaceStateMock extends HarperShapedBase {
+  static async put(record: any, ctx: any) { lastCall = { resource: "WorkspaceState.put", ctx, args: record }; return undefined; }
+  async post(args: any) { lastCall = { resource: "WorkspaceState.post", ctx: this._ctx, args }; return args?.id; }
+}
+
 // ─── Mock harper: Credential + Agent tables ──────────────────────
 // Configurable per-test via these mutable fixtures.
 let credentials: any[] = [];
@@ -298,7 +304,7 @@ const restoreHandlers = __setHandlers({
   Memory: MemoryMock,
   BootstrapMemories: makeHandlerMock("BootstrapMemories.post", "post"),
   Soul: SoulMock,
-  WorkspaceState: makeHandlerMock("WorkspaceState.post", "post"),
+  WorkspaceState: WorkspaceStateMock,
   OrgEvent: makeHandlerMock("OrgEvent.post", "post"),
   AttentionQuery: makeHandlerMock("AttentionQuery.post", "post"),
   RecordUsage: makeHandlerMock("RecordUsage.post", "post"),
@@ -1070,15 +1076,30 @@ describe("tools/call — scopes to the resolved agent (no forging)", () => {
     expect(lastCall?.ctx.request.tpsAgent).toBe("agt_bob");
   });
 
-  it("flair_workspace_set carries NO agentId in the body", async () => {
-    await mcpHandler(post(
+  it("flair_workspace_set (flair#3555) PUTs the whole row under the resolved agent's id and answers with that id", async () => {
+    const res = await mcpHandler(post(
       { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "flair_workspace_set", arguments: { ref: "main", phase: "implement" } } },
       { sub: "sub-bob" },
     ));
-    expect(lastCall?.resource).toBe("WorkspaceState.post");
-    expect(lastCall?.args).not.toHaveProperty("agentId");
-    expect(lastCall?.args.ref).toBe("main");
+    expect(lastCall?.resource).toBe("WorkspaceState.put");
+    expect(lastCall?.ctx.request.tpsAgent).toBe("agt_bob");
+    const { timestamp, createdAt, ...row } = lastCall?.args;
+    expect(row).toEqual({ id: "agt_bob:main", agentId: "agt_bob", ref: "main", provider: "mcp", phase: "implement" });
+    expect(new Date(timestamp).toISOString()).toBe(timestamp);
+    expect(createdAt).toBe(timestamp);
+    const body = await parse(res);
+    expect(body.result.isError).toBe(false);
+    expect(body.result.content).toEqual([{ type: "text", text: "agt_bob:main" }]);
+  });
+
+  it("flair_workspace_set (flair#3555) takes the owner from the token, not from an agentId or id argument", async () => {
+    await mcpHandler(post(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "flair_workspace_set", arguments: { ref: "main", agentId: "agt_other", id: "agt_other:main" } } },
+      { sub: "sub-bob" },
+    ));
+    expect(lastCall?.resource).toBe("WorkspaceState.put");
     expect(lastCall?.args.id).toBe("agt_bob:main");
+    expect(lastCall?.args.agentId).toBe("agt_bob");
   });
 
   it("attention (flair#677) delegates to AttentionQuery.post with the resolved agent's identity, forwarding entity + days only", async () => {

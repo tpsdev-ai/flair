@@ -1,4 +1,6 @@
 import { describe, test, expect, mock, beforeEach } from "bun:test";
+import { readFileSync } from "node:fs";
+import { STDIO_TOOL_HANDLERS, WORKSPACE_ID_CUT_IN_PATH } from "../src/adapter-tools.ts";
 
 /**
  * MCP server tests — validates tool behavior with mocked FlairClient.
@@ -118,24 +120,23 @@ describe("relationship_store tool logic", () => {
 });
 
 describe("coordination write surface (flair_workspace_set / flair_orgevent)", () => {
-  // The tools attribute writes from the SIGNED identity (flair.request signs with
-  // the agent's Ed25519 key), so the request BODY must never carry agentId /
-  // authorId — including those would let a body forge another agent's record.
-  // These tests pin the body-construction the tools perform (the same logic in
-  // src/index.ts), mirroring the in-isolation style of the rest of this file.
+  // Both writes are signed with the agent's Ed25519 key. flair_orgevent sends no
+  // authorId (the server stamps it); flair_workspace_set sends the server's own
+  // agent id, which PUT /WorkspaceState/<id> checks against the signer
+  // (flair#3555). The workspace tests drive the shipped handler; the orgevent
+  // tests pin a copy of its body construction.
 
-  function buildWorkspaceBody(agentId: string, opts: { ref: string; label?: string; provider?: string; task?: string; phase?: string; summary?: string }) {
-    const body: Record<string, unknown> = {
-      id: `${agentId}:${opts.ref}`,
-      ref: opts.ref,
-      provider: opts.provider ?? "mcp",
-      timestamp: new Date().toISOString(),
+  async function workspaceRequest(args: Record<string, unknown>) {
+    const calls: { method: string; path: string; body: Record<string, unknown> }[] = [];
+    const flair = {
+      url: "http://127.0.0.1:1",
+      request: async (method: string, path: string, body: Record<string, unknown>) => { calls.push({ method, path, body }); return {}; },
     };
-    if (opts.label) body.label = opts.label;
-    if (opts.task) body.taskId = opts.task;
-    if (opts.phase) body.phase = opts.phase;
-    if (opts.summary) body.summary = opts.summary;
-    return body;
+    const ctx = { flair, agentId: "agent-alpha", heartbeat: () => {}, rememberTask: () => {} } as unknown as Parameters<(typeof STDIO_TOOL_HANDLERS)[string]>[1];
+    const result = await STDIO_TOOL_HANDLERS.flair_workspace_set(args, ctx);
+    expect(result.isError).toBeUndefined();
+    expect(calls).toHaveLength(1);
+    return calls[0];
   }
 
   function buildOrgEventBody(opts: { kind: string; summary: string; detail?: string; scope?: string; targets?: string[] }) {
@@ -146,13 +147,48 @@ describe("coordination write surface (flair_workspace_set / flair_orgevent)", ()
     return body;
   }
 
-  test("flair_workspace_set body never carries agentId (no forging — attribute from signature)", () => {
-    const body = buildWorkspaceBody("agent-alpha", { ref: "main", phase: "implement", task: "cp7-implement-task" });
-    expect(body).not.toHaveProperty("agentId");
-    expect(body.ref).toBe("main");
-    expect(body.phase).toBe("implement");
-    expect(body.taskId).toBe("cp7-implement-task");
-    expect(body.provider).toBe("mcp");
+  test("flair_workspace_set PUTs the whole row for its own agent and ref (flair#3555)", async () => {
+    const call = await workspaceRequest({ ref: "main", phase: "implement", task: "cp7-implement-task" });
+    expect(call.method).toBe("PUT");
+    expect(call.path).toBe("/WorkspaceState/agent-alpha%3Amain");
+    const { timestamp, createdAt, ...row } = call.body;
+    expect(row).toEqual({ id: "agent-alpha:main", agentId: "agent-alpha", ref: "main", provider: "mcp", taskId: "cp7-implement-task", phase: "implement" });
+    expect(new Date(String(timestamp)).toISOString()).toBe(String(timestamp));
+    expect(createdAt).toBe(timestamp);
+  });
+
+  test("flair_workspace_set sends a ref with reserved characters as one path segment (flair#3555)", async () => {
+    const ref = "feat/a b#c?d%e*f";
+    const call = await workspaceRequest({ ref });
+    expect(call.path).toBe("/WorkspaceState/agent-alpha%3Afeat%2Fa%20b%23c%3Fd%25e*f");
+    expect(call.body.id).toBe(`agent-alpha:${ref}`);
+    expect(call.body.ref).toBe(ref);
+  });
+
+  test("flair_workspace_set creates the row of a ref whose id a path would cut (flair#3555)", async () => {
+    const schema = readFileSync(new URL("../../../schemas/workspace.graphql", import.meta.url), "utf8");
+    const columns = [...schema.matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]);
+    expect(columns).toContain("entities");
+    for (const suffix of ["json", "csv", "cbor", "msgpack", ...columns]) {
+      const call = await workspaceRequest({ ref: `config.${suffix}` });
+      expect([call.method, call.path, call.body.id], suffix).toEqual(["POST", "/WorkspaceState", `agent-alpha:config.${suffix}`]);
+    }
+    expect(WORKSPACE_ID_CUT_IN_PATH.source.split("|")).toHaveLength(4 + columns.length);
+    // Harper looks the text after the dot up in a plain object, so these are cut too.
+    for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+      expect((await workspaceRequest({ ref: `config.${name}` })).method, name).toBe("POST");
+      expect((await workspaceRequest({ ref: `a.b.${name}` })).method, `a.b.${name}`).toBe("PUT");
+    }
+    for (const ref of ["config", "v1.2.3", "a.b.json", "config.jsonl", "config.JSON", "json", "config."]) {
+      expect((await workspaceRequest({ ref })).method, ref).toBe("PUT");
+    }
+  });
+
+  test("flair_workspace_set ignores an agentId or id argument (flair#3555)", async () => {
+    const call = await workspaceRequest({ ref: "main", agentId: "agent-beta", id: "agent-beta:main" });
+    expect(call.path).toBe("/WorkspaceState/agent-alpha%3Amain");
+    expect(call.body.id).toBe("agent-alpha:main");
+    expect(call.body.agentId).toBe("agent-alpha");
   });
 
   test("flair_orgevent body never carries authorId (no forging — attribute from signature)", () => {
