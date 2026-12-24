@@ -2514,6 +2514,7 @@
       "dist/resources/admin-layout.js": [],
       "dist/resources/agent-admin.js": [],
       "dist/resources/agent-auth.js": [],
+      "dist/resources/agent-create.js": [],
       "dist/resources/agent-read-position-lib.js": [],
       "dist/resources/agent-read-position.js": [],
       "dist/resources/agent-verb-write.js": [],

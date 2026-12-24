@@ -2,8 +2,9 @@
  * agent-verb-write-3489.test.ts — the answers of resources/agent-verb-write.ts
  * that a real Harper does not produce on demand: an operation that settles
  * without storing anything, a write of the values already stored, a commit that
- * fails, and a commit without a numeric version; and when a call on a context
- * with an open section waits or throws. The other answers are pinned
+ * fails, and a commit without a numeric version; what a refusal that staged a
+ * write does; and when a call on a context with an open section waits or
+ * throws. The other answers are pinned
  * against a real Harper in test/integration/agent-verb-lock-3489.test.ts, except
  * `agent_lock_unavailable`, whose mapping test/unit/agent-write-lock-3489.test.ts
  * holds.
@@ -87,6 +88,24 @@ test("a commit without a numeric version answers 409 stored_row_changed and stor
     expect(rows.get(id).runtime).toBe("before");
     expect(agentWriteOutcomeUnknown(id)).toBe(false);
   }
+});
+
+test("a refusal that staged a write is an error, and the write is not committed", async () => {
+  const id = "refused-with-a-write";
+  const rows = new Map<string, any>([[id, { id, runtime: "before" }]]);
+  const double = agentVerbDouble(rows);
+  (globalThis as any).transaction = double.transaction;
+  const call = (stage: boolean) => writeAgentVerb(
+    { context: {}, store: double.store, table: { get: async () => null }, id, admin: false, establishes: false },
+    async () => {
+      if (stage) double.stage(id, { id, runtime: "after" });
+      return { kind: "refused" as const, response: new Response(null, { status: 403 }) };
+    },
+  );
+  await expect(call(true)).rejects.toThrow("staged 1 Agent operation");
+  expect(rows.get(id).runtime).toBe("before");
+  expect(agentWriteOutcomeUnknown(id)).toBe(false);
+  expect(((await call(false)) as { response: Response }).response.status).toBe(403);
 });
 
 test("a commit that fails answers 503 write_outcome_unknown and fences the id", async () => {

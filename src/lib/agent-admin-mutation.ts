@@ -35,8 +35,8 @@ import { InstanceGuardRefusal } from "./guarded-instance-fetch.js";
 /** The default request budget. */
 export const AGENT_ADMIN_MUTATION_TIMEOUT_MS = 10_000;
 
-/** The `prepare` purposes this CLI implements: provisioning, rotation and removal. */
-export type AgentPreparePurpose = "bootstrap" | "agentAdd" | "addPrincipal" | "rotateKey" | "remove";
+/** The `prepare` purposes this CLI implements: provisioning, rotation, removal and the MCP client grant. */
+export type AgentPreparePurpose = "bootstrap" | "agentAdd" | "addPrincipal" | "rotateKey" | "remove" | "mcpGrant";
 
 /** The closed creation command shapes (2b-i). */
 export type AgentAdminMutationCommand =
@@ -44,9 +44,9 @@ export type AgentAdminMutationCommand =
   | { readonly op: "promote"; readonly id: string; readonly defaultTrustTier: "endorsed" | "corroborated" | "unverified" }
   | { readonly op: "recheck"; readonly id: string }
   | { readonly op: "prepare"; readonly id: string; readonly for: AgentPreparePurpose }
-  | { readonly op: "insertAgent"; readonly id: string; readonly mode: "bootstrap" | "ordinary"; readonly publicKey: string }
+  | { readonly op: "insertAgent"; readonly id: string; readonly mode: "bootstrap" | "ordinary" | "mcpClient"; readonly publicKey: string }
   | { readonly op: "rotateKey"; readonly id: string; readonly expectedVersion: string; readonly publicKey: string }
-  | { readonly op: "remove"; readonly id: string; readonly expectedVersion: string }
+  | { readonly op: "remove"; readonly id: string; readonly expectedVersion: string; readonly expectedPublicKey?: string }
   | {
       readonly op: "addPrincipal";
       readonly id: string;
@@ -226,6 +226,11 @@ export function verifyAgentPrepareBody(body: unknown, command: Extract<AgentAdmi
   }
   if (result.version !== null) return { verdict: "invalid" as const, reason: "the response carries a version this purpose has none" };
   const mode = result.mode;
+  if (command.for === "mcpGrant") {
+    return mode === "mcpClient"
+      ? { verdict: "prepared" as const, mode: null, version: null }
+      : { verdict: "invalid" as const, reason: "the response does not name the machine-client mode for a grant" };
+  }
   if (command.for === "addPrincipal") {
     return mode === null ? { verdict: "prepared" as const, mode: null, version: null } : { verdict: "invalid" as const, reason: "the response names a creation mode for a write-back purpose" };
   }
@@ -310,13 +315,13 @@ function verifyPrepareAsMutationVerdict(
   return { ok: false, reason: verdict.reason };
 }
 
-function validCreationFields(row: Record<string, unknown>, principal: boolean): boolean {
+function validCreationFields(row: Record<string, unknown>, extras: ReadonlyArray<"role" | "runtime">): boolean {
   const home = row.originatorInstanceId;
   if (!Object.hasOwn(row, "originatorInstanceId") || !(home === null || isNonEmptyString(home))) return false;
   if (!validTimestamp(row.createdAt) || row.updatedAt !== row.createdAt) return false;
   const allowed = ["id", "name", "displayName", "type", "kind", "status", "admin", "defaultTrustTier",
     "publicKey", "createdAt", "updatedAt", "originatorInstanceId", "__createdtime__", "__updatedtime__"];
-  if (principal) allowed.push("role", "runtime");
+  for (const field of extras) allowed.push(field);
   return Object.keys(row).every((key) => allowed.includes(key));
 }
 
@@ -347,7 +352,13 @@ function verifyInsertAgentBody(
   if (row.admin !== false || row.defaultTrustTier !== "unverified") {
     return { ok: false, reason: "the stored row does not carry the seed defaults" };
   }
-  if (!validCreationFields(row, false)) {
+  // The machine-client mode alone carries a server-set runtime, and it must be
+  // "headless"; every other mode refuses one (2c-i R-K1).
+  const mcpClient = command.mode === "mcpClient";
+  if (mcpClient ? row.runtime !== "headless" : Object.hasOwn(row, "runtime")) {
+    return { ok: false, reason: "the stored row does not carry the mode's runtime" };
+  }
+  if (!validCreationFields(row, mcpClient ? ["runtime"] : [])) {
     return { ok: false, reason: "invalid creation fields" };
   }
   return { ok: true, stored: row };
@@ -392,7 +403,7 @@ function verifyAddPrincipalBody(
       return { ok: false, reason: "the stored row does not carry the requested trust tier" };
     }
     if (row.runtime !== command.runtime) return { ok: false, reason: "the stored row does not carry the requested runtime" };
-    if (!validCreationFields(row, true)) {
+    if (!validCreationFields(row, ["role", "runtime"])) {
       return { ok: false, reason: "invalid creation fields" };
     }
     return { ok: true, stored: row };
@@ -529,6 +540,9 @@ export const KNOWN_NO_WRITE: ReadonlyArray<{
   { status: 409, code: "bootstrap_roster_not_empty", verbs: ["prepare", "insertAgent"] },
   { status: 409, code: "agent_already_exists", verbs: ["insertAgent"] },
   { status: 409, code: "originator_instance_immutable", verbs: ["addPrincipal"] },
+  // R6: both are answered before a create is staged, each with its server test.
+  { status: 503, code: "agent_lock_unavailable", verbs: ["insertAgent"] },
+  { status: 503, code: "principal_roster_unreadable", verbs: ["insertAgent"] },
 ];
 
 /** Whether this refusal pair, for this command, proves the command committed no change. */
@@ -576,7 +590,7 @@ export function prepareRequestProblem(command: unknown): string | null {
   if (Object.keys(body).sort().join(",") !== "for,id,op") return "the request is not the closed prepare shape";
   if (body.op !== "prepare") return "the request is not a prepare command";
   if (typeof body.id !== "string" || body.id.length === 0) return "the request has an invalid id";
-  if (body.for !== "bootstrap" && body.for !== "agentAdd" && body.for !== "addPrincipal" && body.for !== "rotateKey" && body.for !== "remove") {
+  if (body.for !== "bootstrap" && body.for !== "agentAdd" && body.for !== "addPrincipal" && body.for !== "rotateKey" && body.for !== "remove" && body.for !== "mcpGrant") {
     return "the request names an unimplemented purpose";
   }
   // Removal accepts any exact nonempty string id (R7); the server refuses an

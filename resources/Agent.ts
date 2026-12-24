@@ -1,7 +1,7 @@
 import { databases } from "harper";
 import { resolveAgentAuth, allowVerified, allowAdmin } from "./agent-auth.js";
 import { agentIsAdmin, agentRecordIsAdmin, reconcileAdminFields } from "./agent-admin.js";
-import { admitPrincipalWrite, statusWriteRefusal } from "./agent-status-guard.js";
+import { admitPrincipalWrite, statusWriteRefusal, writeIncludesStatus } from "./agent-status-guard.js";
 import { applyFederationBookkeeping, applyOriginatorInstanceId, dropClientFederationBookkeeping, idTargetMismatchDenial, resolveStoredRow, stampOriginatorOnCreate } from "./originator-instance.js";
 import { currentInstanceId, localInstanceId } from "./instance-identity.js";
 import { AGENT_ID_ERROR, invalidAgentIdMessage, isValidAgentId } from "../src/lib/agent-id-rule.js";
@@ -586,7 +586,7 @@ export class Agent extends (databases as any).flair.Agent {
         table: (databases as any).flair.Agent,
         id: target,
         admin: admin || auth.kind === "internal",
-        establishes: admin && "status" in content,
+        establishes: admin && writeIncludesStatus(content),
       },
       async (fresh) => {
         // Decide again ONLY the caller's own administrator status, and only

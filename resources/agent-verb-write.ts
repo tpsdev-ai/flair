@@ -48,8 +48,8 @@
  *
  * The guard's own error is tested BEFORE the unknown-outcome branch. The lanes
  * in AgentAdminMutation.ts test it the other way round on purpose; copying
- * their block would turn this guard's 409 into a fence. The two may be merged
- * only after 2c-iii, and that difference must be decided then.
+ * their block would turn this guard's 409 into a fence. Whoever merges the two
+ * must decide that difference first.
  *
  * Census rule: a file that calls `withAgentWriteLock` calls no Agent verb,
  * except Agent.ts through this helper. No MQTT route resolves to Agent.patch;
@@ -261,11 +261,15 @@ async function runVerb<T>(
       if (readPause) await readPause;
       if (signal.aborted) return { kind: "expired" as const };
       const decision = await decide(basis);
-      if (decision.kind === "refused") return decision;
+      const staged = journal.entries.filter((entry) => entry?.operation?.store === store);
+      if (decision.kind === "refused") {
+        // Returning commits this transaction, with whatever was staged in it.
+        if (staged.length > 0) throw new Error(`agent verb write: a refusal for id ${String(id)} staged ${staged.length} Agent operation(s)`);
+        return decision;
+      }
       if (signal.aborted) throw new ExpiredHold();
       // Exactly one staged Agent operation, on this id: a verb that staged
       // none, two, or one on another row must not answer success.
-      const staged = journal.entries.filter((entry) => entry?.operation?.store === store);
       if (staged.length !== 1 || staged[0].operation.key !== String(id)) {
         const keys = staged.map((entry) => String(entry.operation.key)).join(", ");
         throw new Error(`agent verb write: expected one staged Agent operation, for id ${String(id)}; found ${staged.length} (${keys})`);
