@@ -234,6 +234,37 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
     expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).not.toBe(0);
   }, 150_000);
 
+  test("agent remove says in one line that the peers could not be read, and removes the agent", async () => {
+    const id = "peers-unread-agent";
+    const ops = async (operation: Record<string, unknown>): Promise<any> => {
+      const res = await fetch(harper.opsURL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+        body: JSON.stringify({ database: "flair", table: "Agent", ...operation }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    const stored = () => ops({ operation: "search_by_id", ids: [id], get_attributes: ["id"] });
+    await ops({ operation: "insert", records: [{ id, name: id, publicKey: "test-public-key", createdAt: new Date().toISOString() }] });
+    expect(await stored()).toEqual([{ id }]);
+    const opsPort = new URL(harper.opsURL).port;
+    armPeerReadFailure();
+    const res = await runCli(
+      ["agent", "remove", id, "--force", "--keep-keys", "--ops-port", opsPort],
+      cliEnv({ FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OUTPUT: "human" }),
+    );
+    expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
+    expect(res.stdout.split("\n")[0]).toBe(
+      "Note: the paired instances could not be read (HTTP 503). A paired instance that still has the agent can create it here again; " +
+        `if the agent must not sign in here again, use \`flair principal disable --ops-port ${opsPort} ${id}\` instead.`,
+    );
+    expect(res.stdout.split("\n")[1]).toStartWith(`Removing agent '${id}'`);
+    expect(`${res.stdout}\n${res.stderr}`).not.toContain("peers_unreadable");
+    expect(await stored()).toEqual([]);
+  }, 150_000);
+
   test("federation sync status reports no peer read error for an empty Peer table", async () => {
     const res = await runCli(
       ["federation", "sync", "status", "--json", "--target", harper.httpURL],

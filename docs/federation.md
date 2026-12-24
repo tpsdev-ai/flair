@@ -320,17 +320,24 @@ already holds with `publicKey: "pending"`.
 changed rows, not deletions. A paired instance that still has the agent and syncs to this
 one can create the agent here again, with the key it has there, in two cases:
 
-- the agent's record changes there, and the next sync sends it;
-- that sync starts again from an older point, for example because its record of
-  this instance was deleted and the two were paired again.
+- the agent's record there has a change this instance has not received yet, or
+  gets one later;
+- that sync sends older changes again, for example because its last run did not
+  finish, or because its record of this instance was deleted and the two were
+  paired again.
+
+While the agent exists there, the new Memory and Soul rows of the agent that [a
+push sends](#what-a-push-sends) keep arriving here after a removal.
 
 Choose the command by the result you need:
 
 - **The id must never sign in here again:** run `flair principal disable <id>`
   and do not remove the agent. A sync does not change the stored status: a
-  record that would is skipped whole as `agent_status_not_federated`. A paired
-  instance that already has the agent keeps its own status in the same way, so
-  disable the agent on each instance where it must not sign in.
+  record that would is skipped whole as `agent_status_not_federated`. A restore
+  does: `flair restore` writes the status its archive holds, so after restoring
+  an archive written before the agent was disabled, disable the agent again. A
+  paired instance that already has the agent keeps its own status, so disable the
+  agent on each instance where it must not sign in.
 - **The agent must be gone:** run `flair agent remove <id>` on every paired
   instance that has it, first on those that sync to this one, then here.
 

@@ -878,6 +878,45 @@ describe("flair#2351 — agent remove confirms the agent's Soul rows are gone", 
     expect(agent, `Agent row left after agent remove: ${JSON.stringify(agent)}`).toEqual([]);
   }, 300_000);
 
+  test("agent remove names the paired instances, not a revoked one, and the command it prints disables the agent", async () => {
+    const home = scratchHome();
+    const agentId = "agent-on-paired";
+    const peer = (id: string, status: string) => ops({
+      operation: "insert", database: "flair", table: "Peer",
+      records: [{ id, role: "spoke", status, publicKey: `key of ${id}`, createdAt: new Date().toISOString() }],
+    });
+    const remove = async () => {
+      await insertAgent(agentId);
+      const run = await runCli(["agent", "remove", agentId, "--force", "--keep-keys", "--ops-port", String(opsPort())], home);
+      expect(run.code, run.out).toBe(0);
+      expect(run.out).toContain(`Agent '${agentId}' removed successfully`);
+      return run.out;
+    };
+    try {
+      expect(await remove(), "no paired instance").toStartWith("Removing agent 'Agent B' (agent-on-paired)");
+      await peer("flair_revoked", "revoked");
+      expect(await remove(), "a revoked one only").toStartWith("Removing agent 'Agent B' (agent-on-paired)");
+      await peer("flair_paired", "paired");
+      const out = await remove();
+      expect(out).toStartWith("Note: this instance is paired with flair_paired. The removal applies to this instance only.\n");
+      expect(out.indexOf("Removing agent 'Agent B'")).toBeGreaterThan(out.indexOf("remove it on every paired instance too"));
+      expect(out).not.toContain("flair_revoked");
+
+      // The row is back, as after a sync. Run the command as printed, where FLAIR_URL names another address.
+      const printed = /use `flair (principal disable [^`]+)` instead/.exec(out);
+      expect(printed?.[1]).toBe(`principal disable --ops-port ${opsPort()} ${agentId}`);
+      await insertAgent(agentId);
+      const disabled = await runCli(printed![1].split(" "), home, { FLAIR_URL: "http://127.0.0.1:1" });
+      expect(disabled.code, disabled.out).toBe(0);
+      expect(await ops({
+        operation: "search_by_value", database: "flair", table: "Agent",
+        search_attribute: "id", search_value: agentId, get_attributes: ["id", "status"],
+      })).toEqual([{ id: agentId, status: "deactivated" }]);
+    } finally {
+      await ops({ operation: "delete", database: "flair", table: "Peer", ids: ["flair_revoked", "flair_paired"] });
+    }
+  }, 300_000);
+
   test("agent remove cleans up the rows left for an id whose Agent row is gone", async () => {
     const home = scratchHome();
     const agentId = "agent-gone-rows";

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { bindCli as bindAgent, register as registerAgent, type AgentCli } from "../../src/commands/agent";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair";
-import { ApiHttpError } from "../../src/lib/auth-resolve";
+import { ApiHttpError, ApiRequestTimeout } from "../../src/lib/auth-resolve";
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard";
 
 /**
@@ -26,6 +26,7 @@ process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 const originalFetch = globalThis.fetch;
 const originalPass = process.env.FLAIR_ADMIN_PASS;
 const originalOpsPort = process.env.FLAIR_OPS_PORT;
+const originalUrl = process.env.FLAIR_URL;
 
 const CONFIGURATION = {
   http: { port: "127.0.0.1:19926" },
@@ -115,6 +116,7 @@ beforeEach(() => {
   log = spyOn(console, "log").mockImplementation(() => {});
   write = spyOn(process.stdout, "write").mockImplementation(() => true);
   errorLog = spyOn(console, "error").mockImplementation(() => {});
+  delete process.env.FLAIR_URL;
   purgeAnswer = null;
   peersAnswer = () => ({ peers: [] });
   peerReads = [];
@@ -218,6 +220,8 @@ afterEach(() => {
   else process.env.FLAIR_ADMIN_PASS = originalPass;
   if (originalOpsPort === undefined) delete process.env.FLAIR_OPS_PORT;
   else process.env.FLAIR_OPS_PORT = originalOpsPort;
+  if (originalUrl === undefined) delete process.env.FLAIR_URL;
+  else process.env.FLAIR_URL = originalUrl;
   log.mockRestore();
   write.mockRestore();
   errorLog.mockRestore();
@@ -983,7 +987,7 @@ for (const [reply, kept] of [["yes", false], ["y", true]] as const) {
 const PAIRED = "Note: this instance is paired with flair_a, flair_b. The removal applies to this instance only.\n" +
   "   A paired instance that still has the agent and syncs to this one can create it here again:\n" +
   "   when the agent's record changes there, or when that sync starts again from an older point.\n";
-const DISABLE = "   If the agent must not sign in here again, use `flair principal disable owner` instead.\n";
+const DISABLE = "   If the agent must not sign in here again, use `flair principal disable --ops-port 19925 owner` instead.\n";
 const EVERYWHERE = "   To remove it for good, remove it on every paired instance too, first on those that sync to this one.";
 const twoPeers = () => ({ peers: [{ id: "flair_a", role: "spoke", status: "paired" }, { id: "flair_b", role: "hub", status: "connected" }] });
 /** Everything printed, prompt included, in order. */
@@ -1044,15 +1048,15 @@ for (const [label, peers] of [
 
 test("agent remove names a peer in every state but revoked, with control characters escaped", async () => {
   peersAnswer = () => ({ peers: [
-    { id: "flair_gone", status: "revoked" }, { id: "flair_off", status: "disconnected" }, { id: "flair_none" }, { id: "odd\u001b[2J", status: "paired" },
+    { id: "flair_gone", status: "revoked" }, { id: "flair_off", status: "disconnected" }, { id: "flair_none" }, { status: "paired" }, { id: "odd\u001b[2J", status: "paired" },
   ] });
   await invokeAgentRemove();
-  expect(output()).toStartWith("Note: this instance is paired with flair_off, flair_none, odd\\u{1b}[2J. ");
+  expect(output()).toStartWith("Note: this instance is paired with flair_off, flair_none, an instance without an id, odd\\u{1b}[2J. ");
 });
 
 for (const [label, answer, reason] of [
   ["the server cannot read them", () => { throw new ApiHttpError(503, "peers_unreadable"); }, "HTTP 503"],
-  ["no answer comes in time", () => { throw new DOMException("late", "TimeoutError"); }, "TimeoutError"],
+  ["no answer comes in time", () => { throw new ApiRequestTimeout("GET", "/FederationPeers", 10_000, undefined, "explicit"); }, "no complete answer within 10 s"],
   ["the answer holds no list", () => ({ ok: true }), "Error"],
 ] as const) {
   test(`agent remove says so in one line and goes on when ${label}`, async () => {
@@ -1060,7 +1064,7 @@ for (const [label, answer, reason] of [
     await invokeAgentRemove();
     expect(log.mock.calls[0]).toEqual([
       `Note: the paired instances could not be read (${reason}). A paired instance that still has the agent can create it here again; ` +
-        "if the agent must not sign in here again, use `flair principal disable owner` instead.",
+        "if the agent must not sign in here again, use `flair principal disable --ops-port 19925 owner` instead.",
     ]);
     expect(process.exitCode).toBe(0);
     expect(output()).toContain("removed successfully");
@@ -1082,9 +1086,8 @@ test("agent remove names no command for an id with no Agent row, which cannot be
 });
 
 for (const [label, id, flags, command] of [
-  ["the operations port, when a port was given", "owner", ["--port", "19926"], "flair principal disable --ops-port 19925 owner"],
-  ["the operations port, when that port was given", "owner", ["--ops-port", "19925"], "flair principal disable --ops-port 19925 owner"],
-  ["an id that starts with a dash", "-owner", [], "flair principal disable -- -owner"],
+  ["the operations port, when the HTTP port was given", "owner", ["--port", "19926"], "flair principal disable --ops-port 19925 owner"],
+  ["an id that starts with a dash", "-owner", [], "flair principal disable --ops-port 19925 -- -owner"],
 ] as const) {
   test(`agent remove names the command that disables the agent with ${label}`, async () => {
     agentIds.add(id);
@@ -1093,6 +1096,15 @@ for (const [label, id, flags, command] of [
     registerAgent(cmd);
     await cmd.parseAsync(["agent", "remove", "--force", "--keep-keys", ...flags, "--", id], { from: "user" });
     expect(output()).toContain(`use \`${command}\` instead.`);
+  });
+}
+
+for (const [label, answer] of [["with the notice", twoPeers], ["when the peers cannot be read", () => ({ ok: true })]] as const) {
+  test(`agent remove names the operations port where FLAIR_URL is set, ${label}`, async () => {
+    process.env.FLAIR_URL = "https://flair.example.com";
+    peersAnswer = answer;
+    await invokeAgentRemove();
+    expect(output()).toContain("use `flair principal disable --ops-port 19925 owner` instead.");
   });
 }
 

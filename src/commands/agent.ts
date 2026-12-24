@@ -494,7 +494,8 @@ async function pairedInstancesNotice(readPeers: () => Promise<any>, disable: str
   try {
     const peers = (await readPeers())?.peers;
     if (!Array.isArray(peers)) throw new Error("the answer holds no list of peers");
-    paired = peers.filter((peer: any) => peer?.status !== "revoked").map((peer: any) => escapeTerminalText(String(peer?.id)));
+    paired = peers.filter((peer: any) => peer?.status !== "revoked")
+      .map((peer: any) => escapeTerminalText(String(peer?.id || "an instance without an id")));
   } catch (err) {
     return `Note: the paired instances could not be read (${formatPeerReadError(err)}). A paired instance that still has the agent can create it here again` +
       (disable ? `; if the agent must not sign in here again, use \`${disable}\` instead.` : ".");
@@ -1404,8 +1405,8 @@ export function register(program: Command): void {
       }
       // A sync never creates an id outside the rule, and `principal disable` refuses one.
       if (isValidAgentId(id)) {
-        const opsPort = opts.port || opts.opsPort ? ` --ops-port ${new URL(instance.opsUrl).port}` : "";
-        const disable = `flair principal disable${opsPort} ${id.startsWith("-") ? "-- " : ""}${id}`;
+        // Always with the port: without one, `principal disable` acts on the instance FLAIR_URL names.
+        const disable = `flair principal disable --ops-port ${new URL(instance.opsUrl).port} ${id.startsWith("-") ? "-- " : ""}${id}`;
         const notice = await pairedInstancesNotice(() => api("GET", "/FederationPeers", undefined, {
           baseUrl: instance.baseUrl, opsUrl: instance.opsUrl, explicitAdminPass: adminPass, adminUser, agentId: null, deadlineMs: 10_000,
         }), absentRow ? "" : disable);

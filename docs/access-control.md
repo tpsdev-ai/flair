@@ -881,7 +881,9 @@ instance](federation.md#removing-or-disabling-an-agent-on-a-paired-instance).
 
 `flair restore` does not create a removed agent again: it reports the archived
 Agent row as failed and exits non-zero, and still writes the archive's Memory
-and Soul rows (see [restore](standalone-local.md#backup--restore)).
+and Soul rows (see [restore](standalone-local.md#backup--restore)). It does
+write the archived status of an agent that still exists: an archive written
+before `flair principal disable` makes that agent active again.
 
 The command also cleans up an id whose `Agent` record is already gone. That
 state is normal: on the server, `flair mcp revoke` deletes the record only, and

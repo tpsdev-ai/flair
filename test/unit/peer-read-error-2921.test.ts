@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { program } from "../../src/cli.js";
-import { ApiHttpError } from "../../src/lib/auth-resolve.js";
+import { ApiHttpError, ApiRequestTimeout, sendJsonRequest } from "../../src/lib/auth-resolve.js";
 import { formatPeerReadError } from "../../src/lib/peer-read-error.js";
 
 const KEYS_PATH = "/home/operator/.flair/keys/federation-key.pem";
@@ -75,6 +75,21 @@ describe("formatPeerReadError", () => {
   test("formats a DOMException whose name is a path as DOMException", () => {
     expect(formatPeerReadError(new DOMException("m", "/a/path"))).toBe("DOMException");
   });
+
+  test("says how long it waited where a server takes the request and never answers", async () => {
+    const server = createServer(() => {});
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const err = await sendJsonRequest(new URL(`http://127.0.0.1:${port}/FederationPeers`), "GET", undefined, undefined, true, { deadlineMs: 200 })
+        .then(() => undefined, (thrown: unknown) => thrown);
+      expect(err).toBeInstanceOf(ApiRequestTimeout);
+      expect(formatPeerReadError(err)).toBe("no complete answer within 0.2 s");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 10_000);
 
   test("formats a non-Error throw as Error", () => {
     expect(formatPeerReadError(KEYS_PATH)).toBe("Error");
