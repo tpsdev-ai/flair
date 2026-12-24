@@ -4,8 +4,8 @@
 // Harper's own path rule cuts an id at its first dot when the text after it is
 // a content type (`json`, `csv`, …), a name every JavaScript object has
 // (`constructor`) or a column, so a request for `x.json` reached the row `x`.
-// Each case stores the rows `x` and `x<ending>`, sends requests for the second,
-// and compares the stored bytes of the first.
+// Each case stores a row `x`, sends requests for `x<ending>`, and compares the
+// stored row `x` afterwards (without its vector fields, see `stored`).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
