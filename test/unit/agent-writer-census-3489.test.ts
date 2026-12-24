@@ -166,7 +166,7 @@ const TABLE: Row[] = [
   { file: "src/cli.ts", kind: "ops-insert", sites: 1, label: "Fabric provisioning agent insert", status: "pending-slice-2" },
   { file: "src/commands/agent.ts", kind: "creation-client", sites: 2, label: "agent add's prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/agent.ts", kind: "rotation-client", sites: 2, label: "agent rotate-key's prepare and rotateKey", status: "converted-slice-2b-ii" },
-  { file: "src/commands/agent.ts", kind: "removal-client", sites: 3, label: "agent remove's two preparations and its removal", status: "converted-slice-2b-ii" },
+  { file: "src/commands/agent.ts", kind: "removal-client", sites: 4, label: "agent remove's two preparations, its later reads for an id with no Agent row, and its removal", status: "converted-slice-2b-ii" },
   { file: "resources/AgentAdminMutation.ts", kind: "agent-table-delete", sites: 1, label: "the removal command's one staged delete", status: "converted-slice-2b-ii" },
   { file: "src/commands/init.ts", kind: "creation-client", sites: 4, label: "local and remote init's bootstrap prepare and insert", status: "converted-slice-2b-i" },
   { file: "src/commands/import.ts", kind: "creation-client", sites: 2, label: "import's prepare and insert", status: "converted-slice-2b-i" },
