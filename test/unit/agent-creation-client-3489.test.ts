@@ -966,6 +966,23 @@ describe("flair agent rotate-key over the administrator command", () => {
     }
   });
 
+  test("a relative --keys-dir with `..` is created as written, and the message prints the path without it", async () => {
+    // `detour` does not exist yet. Written as given, the path needs it, so it is created; resolved, it would not be.
+    server({ prepare: prepared, rotate: () => json(409, { error: "stored_row_changed" }) });
+    const savedCwd = process.cwd();
+    process.chdir(home);
+    try {
+      const absolute = join(process.cwd(), "keys");
+      const result = await runRotate(undefined, "detour/../keys");
+      expect(result.code).toBe(1);
+      expect(existsSync(join(home, "detour"))).toBe(true);
+      expect(result.stderr).toContain(`The current private key ${join(absolute, `${ID}.key`)} is unchanged.`);
+      expect(result.stderr).toContain(`delete the staged file:\n  rm -- '${absolute}/`);
+    } finally {
+      process.chdir(savedCwd);
+    }
+  });
+
   for (const code of ["surface_principal_dormant", "principal_policy_invalid"] as const) {
     test(`a prepare refused 403 ${code} blames neither party and generates no key`, async () => {
       const genSpy = spyOn(nacl.sign, "keyPair");

@@ -2,17 +2,22 @@
 // REAL Harper: `flair agent rotate-key` stages the new private key before the
 // update request, verifies the read-back row holds its public key, and replaces
 // the key by rename. Afterwards the new key signs a request Flair accepts and
-// the old key is refused.
+// the old key is refused. When the rename fails, the printed check command, `mv` and
+// `chmod` are run as printed. The operations port is any free port, so the HTTP port
+// does not tell it.
 //
-// Build prerequisite: dist/resources/*.js (`bun run build`).
+// Build prerequisite: dist/resources/*.js and dist/cli.js (`bun run build && bun run build:cli`).
 import { describe, expect, test, beforeAll, afterAll, spyOn } from "bun:test";
 import nacl from "tweetnacl";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHarper, stopHarper, HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { nodeBin } from "../helpers/node-runtime";
 import { program } from "../../src/cli.js";
+import { setAgentKeyFileTestHooks } from "../../src/lib/agent-key-file.js";
 
 const AGENT_ID = "agent-rotate-3077b";
 
@@ -72,6 +77,7 @@ async function runRotate(): Promise<{ code: number; stdout: string; stderr: stri
     throw new Error(`process.exit(${code ?? 0})`);
   }) as typeof process.exit;
   let code = 0;
+  process.exitCode = 0;
   try {
     await program.parseAsync([
       "node",
@@ -90,12 +96,14 @@ async function runRotate(): Promise<{ code: number; stdout: string; stderr: stri
       "--keys-dir",
       keysDir,
     ]);
+    code = Number(process.exitCode ?? 0);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     const match = message.match(/^process\.exit\((\d+)\)$/);
     if (!match) throw err;
     code = Number(match[1]);
   } finally {
+    process.exitCode = 0;
     process.exit = origExit;
     logSpy.mockRestore();
     errSpy.mockRestore();
@@ -104,7 +112,7 @@ async function runRotate(): Promise<{ code: number; stdout: string; stderr: stri
 }
 
 beforeAll(async () => {
-  harper = await startHarper();
+  harper = await startHarper({ opsPortLayout: "any-free-port" });
   assertOwnInstance(harper);
   keysDir = join(mkdtempSync(join(tmpdir(), "flair-3077b-")), "keys");
   rootDir = join(keysDir, "..");
@@ -155,4 +163,56 @@ describe("flair#3077 slice B — rotate-key replaces the key Flair verified agai
     });
     expect(stale.status, (await stale.text()).slice(0, 200)).toBe(401);
   }, 60_000);
+
+  test.skipIf(process.platform === "win32")("after a failed rename the printed commands read the stored key and put the new key into place", async () => {
+    setAgentKeyFileTestHooks({ beforePublish: () => { throw new Error("rename stopped by the test"); } });
+    let result: Awaited<ReturnType<typeof runRotate>>;
+    try {
+      result = await runRotate();
+    } finally {
+      setAgentKeyFileTestHooks(undefined);
+    }
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("failed (rename stopped by the test)");
+
+    const lines = result.stderr.split("\n");
+    const command = (start: string): string => {
+      const found = lines.filter((line) => line.startsWith(`  ${start}`));
+      expect(found, `one printed line starts with ${start}`).toHaveLength(1);
+      return found[0];
+    };
+    const printedKey = result.stderr.match(/^If it is (\S+), move the new private key into place:$/m)?.[1];
+    expect(printedKey).toBeString();
+
+    // `flair` on the PATH is the built CLI; the environment is the one the message asks for.
+    const binDir = join(rootDir, "bin");
+    const home = join(rootDir, "home");
+    mkdirSync(binDir);
+    mkdirSync(home);
+    writeFileSync(join(binDir, "flair"), `#!/bin/sh\nexec '${nodeBin({ env: process.env })}' '${join(process.cwd(), "dist", "cli.js")}' "$@"\n`, { mode: 0o755 });
+    const env: Record<string, string | undefined> = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("FLAIR_")));
+    Object.assign(env, { HOME: home, PATH: `${binDir}:${process.env.PATH}`, NO_COLOR: "1", FLAIR_ADMIN_USER: harper.admin.username, FLAIR_ADMIN_PASS: harper.admin.password });
+    const sh = (line: string): string => {
+      const run = spawnSync("sh", ["-c", 'eval "$FLAIR_TEST_PRINTED_COMMAND"'], {
+        cwd: home, encoding: "utf8", timeout: 30_000,
+        env: {
+          ...env, FLAIR_TEST_PRINTED_COMMAND: line,
+          FLAIR_TEST_ALLOW_BUN_HARPER: "Run the printed rotation commands through the POSIX shell",
+        },
+      });
+      expect(run.status, `${line}\n${run.error ?? ""}${run.stderr}`).toBe(0);
+      return run.stdout;
+    };
+
+    expect(sh(command("FLAIR_URL="))).toContain(printedKey!);
+    sh(command("mv -- "));
+    sh(command("chmod -- "));
+
+    const path = `/Agent/${AGENT_ID}`;
+    const fresh = await fetch(`${harper.httpURL}${path}`, {
+      headers: { Authorization: edHeader(AGENT_ID, readFileSync(join(keysDir, `${AGENT_ID}.key`)), "GET", path) },
+      signal: AbortSignal.timeout(15_000),
+    });
+    expect(fresh.status, (await fresh.text()).slice(0, 200)).toBeLessThan(300);
+  }, 120_000);
 });
