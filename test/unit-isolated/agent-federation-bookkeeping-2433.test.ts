@@ -5,11 +5,14 @@
  * file drives the resource against a table stub and records what it writes.
  */
 import { beforeEach, expect, mock, test } from "bun:test";
+import { agentVerbDouble, type AgentVerbDouble } from "../helpers/agent-verb-double";
 
 const store = new Map<string, Record<string, unknown>>();
+let verbDouble: AgentVerbDouble;
 let written: Record<string, unknown> | null = null;
 
 class StubAgentTable {
+  static primaryStore: Record<string, any>;
   static async get(id: string) {
     return store.get(id) ?? null;
   }
@@ -22,6 +25,9 @@ class StubAgentTable {
   }
   async patch(content: any) {
     written = { ...content };
+    // The ordinary PATCH stages one operation into the owned transaction,
+    // under the store's per-key lock (resources/agent-verb-write.ts).
+    verbDouble.stage((this as any).getId(), { ...content });
     return { status: 200 };
   }
   async post(content: any) {
@@ -40,7 +46,8 @@ const { Agent } = await import("../../resources/Agent.ts");
 function resource(id: string): any {
   const r: any = new (Agent as any)();
   r.getId = () => id;
-  r.getContext = () => undefined;
+  // The ordinary PATCH runs in a transaction the helper owns, off this context.
+  r.getContext = () => r._context ??= {};
   return r;
 }
 
@@ -51,8 +58,11 @@ beforeEach(() => {
   written = null;
   store.set("a1", { ...STORED });
   // Agent.put() re-reads the row and writes inside one owned transaction
-  // (resources/request-transaction.ts, flair#2696); this stub runs the callback.
-  (globalThis as any).transaction = (_ctx: any, cb: (txn: any) => any) => cb({ open: 1, saveCommits: false });
+  // (resources/request-transaction.ts, flair#2696); the ordinary PATCH adds the
+  // store's entry, lock and staged commit (test/helpers/agent-verb-double.ts).
+  verbDouble = agentVerbDouble(store);
+  StubAgentTable.primaryStore = verbDouble.store;
+  (globalThis as any).transaction = verbDouble.transaction;
 });
 
 test("a put that supplies or omits the bookkeeping writes the stored values", async () => {

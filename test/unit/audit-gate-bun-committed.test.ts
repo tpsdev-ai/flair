@@ -121,6 +121,8 @@ function replay(entries: object[], opts: { dropRetired?: boolean } = {}) {
 }
 
 describe("C01 committed_bun_entries_match_pinned_observation", () => {
+  // The capture is deliberately pinned and not tied to the committed `bun.lock`,
+  // because the Dependency Audit job audits the committed lockfile on every build.
   it("C01 the evidence files are the pinned capture", () => {
     expect(sha256(join(EVIDENCE, "bun.lock.txt"))).toBe("4d13d0f5d1cdb2e03ec962899aacf944d74ba42e8d12489e15564f5f90207895");
     expect(sha256(STDOUT_PATH)).toBe("227c39f195fe462d0d6c5a7727c788e25c31440fc656d0695fe7af3349dc153d");

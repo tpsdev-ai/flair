@@ -59,6 +59,8 @@ let readThrows = false;
 let adminReadHook: (() => Promise<void>) | null = null;
 /** Per-case replacement for the row `recheck` reads. */
 let recheckRow: (() => any) | null = null;
+/** Per-case override of any Agent row read: `undefined` keeps the stored row. */
+let getRowHook: ((id: string, call: number) => any) | null = null;
 let fenceAtUnlock: boolean | null = null;
 /** Per-case release failure: the commit applied, then the lock helper threw. */
 let unlockThrows = false;
@@ -67,6 +69,10 @@ const events: string[] = [];
 let fenceProbe: (id: string) => boolean = () => false;
 let lockAttempts = 0;
 let gateFault: "acquire" | "reset" | "release" | null = null;
+/** Per-case: the Agent roster read throws (the R6 unreadable-roster refusal). */
+let rosterThrows = false;
+/** Per-case: the Agent table offers no lock at all (the R6 lock-unavailable refusal). */
+let locklessStore = false;
 
 const store = {
   getEntry: (id: string, options?: any) => {
@@ -117,7 +123,7 @@ mock.module("harper", () => {
   }
   const table: any = {
     get primaryStore() {
-      return tableStore;
+      return locklessStore ? {} : tableStore;
     },
     async get(id: string) {
       const text = String(id);
@@ -128,6 +134,10 @@ mock.module("harper", () => {
       if (text !== "admin-user") events.push("read " + text);
       if (getFaults.get(text)?.includes(call)) throw new Error("the Agent row could not be read");
       if (text === "agent-a" && recheckRow) return recheckRow();
+      if (getRowHook) {
+        const overridden = getRowHook(text, call);
+        if (overridden !== undefined) return overridden;
+      }
       if (text === "admin-user" && adminReadHook) {
         const hook = adminReadHook;
         adminReadHook = null;
@@ -136,6 +146,7 @@ mock.module("harper", () => {
       return rows.get(text);
     },
     async *search() {
+      if (rosterThrows) throw new Error("the Agent roster could not be read");
       for (const row of rows.values()) yield row;
     },
     async create(fields: Record<string, unknown>, ctx: any) {
@@ -312,12 +323,15 @@ afterEach(() => {
   deleteResult = true;
   adminReadHook = null;
   recheckRow = null;
+  getRowHook = null;
   fenceAtUnlock = null;
   unlockThrows = false;
   idReleaseFault = false;
   events.length = 0;
   tableStore = store;
   gateFault = null;
+  rosterThrows = false;
+  locklessStore = false;
   resetAgentWriteOutcomeUnknownForTest("agent-new");
   lockAttempts = 0;
   resetRows();
@@ -812,7 +826,10 @@ describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
     op: "addPrincipal", id: "agent-new", kind: "human", name: "Agent A", admin: false,
     defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
   };
-  for (const command of [insert, { ...insert, mode: "bootstrap" }, principal, { ...principal, id: "agent-a" }]) {
+  const idpPrincipal = {
+    op: "insertIdpPrincipal", id: "agent-new", kind: "human", idpProvider: "github", idpSubject: "octocat",
+  };
+  for (const command of [insert, { ...insert, mode: "bootstrap" }, principal, { ...principal, id: "agent-a" }, idpPrincipal]) {
     test(`existing fence refuses ${command.op} ${"mode" in command ? command.mode : command.id}`, async () => {
       if ("mode" in command && command.mode === "bootstrap") rows.clear();
       installTransaction("commit");
@@ -825,7 +842,7 @@ describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
     });
   }
 
-  for (const command of [insert, principal, { ...principal, id: "agent-a" }]) {
+  for (const command of [insert, principal, { ...principal, id: "agent-a" }, idpPrincipal]) {
     test(`${command.op} ${command.id} holds the gate then the id through committed verification`, async () => {
       installTransaction("commit");
       expect((await post(command)).status).toBe(200);
@@ -896,6 +913,129 @@ describe("R3 — the creation path's journal evidence (unit-isolated)", () => {
       await expectCreationUnknown(await post(command), command.id);
     });
   }
+
+  test("the IdP principal create stores exactly the row the command names", async () => {
+    rows.clear();
+    installTransaction("commit");
+    const response = await post(idpPrincipal);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ op: "insertIdpPrincipal", effect: "inserted", inserted_hashes: ["agent-new"], skipped_hashes: [] });
+    const row = rows.get("agent-new");
+    expect(Object.keys(row).sort()).toEqual([
+      "admin", "createdAt", "defaultTrustTier", "displayName", "id", "kind", "name", "originatorInstanceId",
+      "publicKey", "status", "type", "updatedAt",
+    ]);
+    expect(row).toMatchObject({
+      id: "agent-new", name: "agent-new", displayName: "agent-new", kind: "human", type: "human",
+      status: "active", publicKey: "idp:github:octocat", admin: false, defaultTrustTier: "endorsed",
+      originatorInstanceId: null,
+    });
+    expect(row.createdAt).toBe(row.updatedAt);
+    expect(Number.isNaN(Date.parse(row.createdAt))).toBe(false);
+  });
+
+  test("the IdP principal create works on an empty and on a filled roster", async () => {
+    for (const roster of ["empty", "filled"] as const) {
+      rows.clear();
+      if (roster === "filled") resetRows();
+      installTransaction("commit");
+      const response = await post(idpPrincipal);
+      expect(response.status, roster).toBe(200);
+      expect(rows.has("agent-new"), roster).toBe(true);
+    }
+  });
+
+  test("preparing idpPrincipal reads no roster and no row", async () => {
+    const table = (await import("harper")).databases.flair.Agent as any;
+    const search = table.search;
+    try {
+      table.search = () => { throw new Error("the roster must not be read"); };
+      expect(await post({ op: "prepare", for: "idpPrincipal", id: "agent-new" })).toEqual({
+        status: 200,
+        body: { op: "prepare", for: "idpPrincipal", id: "agent-new", protocol: 1, mode: null, version: null },
+      });
+      expect(lockAttempts).toBe(0);
+      expect(getCalls.has("agent-new")).toBe(false);
+    } finally {
+      table.search = search;
+    }
+  });
+
+  test("an existing row answers 409 agent_already_exists and stays unchanged", async () => {
+    installTransaction("commit");
+    const before = structuredClone(rows.get("agent-a"));
+    expect(await post({ ...idpPrincipal, id: "agent-a" })).toEqual({ status: 409, body: { error: "agent_already_exists" } });
+    expect(rows.get("agent-a")).toEqual(before);
+    expect(events).not.toContain("stage");
+  });
+
+  test("an extra key, a missing key, a bad kind or a refused identity writes nothing and takes no lock", async () => {
+    const { idpProvider: _omitted, ...missingKey } = idpPrincipal;
+    const refused: Array<[Record<string, unknown>, string]> = [
+      [{ ...idpPrincipal, publicKey: KEY }, "invalid_agent_command"],
+      [{ ...idpPrincipal, admin: false }, "invalid_agent_command"],
+      [{ ...idpPrincipal, role: "agent" }, "invalid_agent_command"],
+      [missingKey, "invalid_agent_command"],
+      [{ ...idpPrincipal, kind: 7 }, "invalid_agent_command"],
+      [{ ...idpPrincipal, kind: "surface" }, "invalid_agent_command"],
+      [{ ...idpPrincipal, idpProvider: 7 }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "a".repeat(65) }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "git:hub" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "git hub" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "git\u0001hub" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpProvider: "mcp-oauth" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: 7 }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: "" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: "a".repeat(256) }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: " octocat" }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: "octocat " }, "invalid_idp_identity"],
+      [{ ...idpPrincipal, idpSubject: "oct\u0001cat" }, "invalid_idp_identity"],
+    ];
+    for (const [command, code] of refused) {
+      expect(await post(command), JSON.stringify(command)).toEqual({ status: 400, body: { error: code } });
+    }
+    expect(lockAttempts).toBe(0);
+    expect(rows.has("agent-new")).toBe(false);
+  });
+
+  test("a row that appears after the basis read refuses the IdP create with stored_row_changed", async () => {
+    rows.delete("agent-new");
+    installTransaction("commit");
+    getRowHook = (id, call) => (id === "agent-new" && call > 1 ? { id: "agent-new", kind: "human" } : undefined);
+    expect(await post(idpPrincipal)).toEqual({ status: 409, body: { error: "stored_row_changed" } });
+    expect(rows.has("agent-new")).toBe(false);
+    expect(events).not.toContain("stage");
+  });
+
+  test("a caller without a credential and a non-administrator are refused the IdP create", async () => {
+    const run = async (authorization: string, user: any) => {
+      const resource: any = new AgentAdminMutation();
+      resource.getContext = () => ({
+        request: { headers: { get: (name: string) => (name.toLowerCase() === "authorization" ? authorization : "") } },
+        user,
+      });
+      const res: Response = await resource.post(idpPrincipal);
+      return { status: res.status, body: JSON.parse(await res.text()) };
+    };
+    expect(await run("", { username: "admin-user", role: { permission: { super_user: true } } })).toEqual({
+      status: 401,
+      body: { error: "authentication required" },
+    });
+    expect(await run("Basic YWRtaW46c2VjcmV0", { username: "bob", role: { permission: {} } })).toEqual({
+      status: 403,
+      body: { error: "forbidden" },
+    });
+    expect(lockAttempts).toBe(0);
+    expect(rows.has("agent-new")).toBe(false);
+  });
+
+  test("a store without a lock answers agent_lock_unavailable and writes no row", async () => {
+    tableStore = {};
+    installTransaction("commit");
+    expect(await post(idpPrincipal)).toEqual({ status: 503, body: { error: "agent_lock_unavailable" } });
+    expect(rows.has("agent-new")).toBe(false);
+  });
 
   test("ordinary execution refuses an empty roster without retry", async () => {
     rows.clear();
@@ -1476,4 +1616,169 @@ describe("preparation checks the hold signal after each read", () => {
       expect(entryReads).toHaveLength(1);
     }, 15_000);
   }
+});
+
+/** 2c-i — the machine-client create, its version and its pre-staging refusals. */
+describe("2c-i — the machine-client create (unit-isolated)", () => {
+  const KEY = "A".repeat(43);
+  const grant = { op: "insertAgent", id: "mcp-a", mode: "mcpClient", publicKey: KEY };
+
+  test("prepare mcpGrant answers the machine-client mode without reading the roster", async () => {
+    rosterThrows = true;
+    expect(await post({ op: "prepare", id: "mcp-a", for: "mcpGrant" })).toEqual({
+      status: 200,
+      body: { op: "prepare", for: "mcpGrant", id: "mcp-a", protocol: 1, mode: "mcpClient", version: null },
+    });
+  });
+
+  test("an mcpClient create writes the seed row with the server-set headless runtime", async () => {
+    installTransaction("commit");
+    const response = await post(grant);
+    expect(response.status).toBe(200);
+    expect(response.body.effect).toBe("inserted");
+    expect(response.body.version).toBe("1");
+    const row = rows.get("mcp-a");
+    expect(row.runtime).toBe("headless");
+    expect(Object.hasOwn(row, "role")).toBe(false);
+    expect(Object.keys(row).sort()).toEqual([
+      "admin", "createdAt", "defaultTrustTier", "displayName", "id", "kind", "name",
+      "originatorInstanceId", "publicKey", "runtime", "status", "type", "updatedAt",
+    ].sort());
+    expect(row.publicKey).toBe(KEY);
+  });
+
+  test("an mcpClient create applies no roster rule to an empty or a filled roster", async () => {
+    installTransaction("commit");
+    rows.clear();
+    expect((await post(grant)).status).toBe(200);
+    installTransaction("commit");
+    expect((await post({ ...grant, id: "mcp-b" })).status).toBe(200);
+  });
+
+  test("a version whose entry read is not the committed row is null, and the insert still confirms", async () => {
+    installTransaction("commit");
+    entryValueHook = (row: any) => (row.id === "mcp-a" ? { ...row, publicKey: "B".repeat(43) } : row);
+    const response = await post(grant);
+    expect(response.body.effect).toBe("inserted");
+    expect(response.body.version).toBeNull();
+  });
+
+  test("a version whose entry read fails is null, and the insert still confirms", async () => {
+    installTransaction("commit");
+    entryValueHook = (row: any) => {
+      if (row.id === "mcp-a") throw new Error("the entry could not be read");
+      return row;
+    };
+    const response = await post(grant);
+    expect(response.status).toBe(200);
+    expect(response.body.effect).toBe("inserted");
+    expect(response.body.version).toBeNull();
+    expect(agentWriteOutcomeUnknown("mcp-a")).toBe(false);
+  });
+
+  test("an ordinary create stores no runtime field", async () => {
+    installTransaction("commit");
+    expect((await post({ ...grant, id: "ordinary-a", mode: "ordinary" })).status).toBe(200);
+    expect(Object.hasOwn(rows.get("ordinary-a"), "runtime")).toBe(false);
+  });
+
+  test("an unknown create mode refuses 400 and writes nothing", async () => {
+    installTransaction("commit");
+    for (const mode of ["headless", "", null]) {
+      expect(await post({ ...grant, mode })).toEqual({ status: 400, body: { error: "invalid_agent_command" } });
+    }
+    expect(rows.has("mcp-a")).toBe(false);
+    expect(events).not.toContain("stage");
+  });
+
+  test("addPrincipal applies no roster rule to an empty roster", async () => {
+    rows.clear();
+    installTransaction("commit");
+    const response = await post({
+      op: "addPrincipal", id: "principal-a", kind: "human", name: "Principal A", admin: false,
+      defaultTrustTier: "unverified", runtime: null, publicKey: KEY,
+    });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body.effect).toBe("inserted");
+  });
+
+  test("an existing id refuses 409 and leaves the stored row unchanged", async () => {
+    const before = { id: "mcp-a", kind: "agent", status: "active", publicKey: KEY };
+    rows.set("mcp-a", { ...before });
+    installTransaction("commit");
+    expect(await post(grant)).toEqual({ status: 409, body: { error: "agent_already_exists" } });
+    expect(rows.get("mcp-a")).toEqual(before);
+    expect(events).not.toContain("stage");
+  });
+
+  test("a store with no lock answers agent_lock_unavailable before any write", async () => {
+    locklessStore = true;
+    installTransaction("commit");
+    const response = await post(grant);
+    expect(response).toEqual({ status: 503, body: { error: "agent_lock_unavailable" } });
+    expect(isKnownNoWrite("insertAgent", response.status, response.body.error)).toBe(true);
+    expect(rows.has("mcp-a")).toBe(false);
+    expect(events).not.toContain("stage");
+  });
+
+  test("an unreadable roster answers principal_roster_unreadable before any write", async () => {
+    rosterThrows = true;
+    installTransaction("commit");
+    const response = await post({ ...grant, mode: "ordinary" });
+    expect(response).toEqual({ status: 503, body: { error: "principal_roster_unreadable" } });
+    expect(isKnownNoWrite("insertAgent", response.status, response.body.error)).toBe(true);
+    expect(rows.has("mcp-a")).toBe(false);
+    expect(events).not.toContain("stage");
+  });
+});
+
+/** 2c-i R2: the removal's optional expected key, compared under the lock. */
+describe("2c-i — the removal's expected key", () => {
+  const KEY = "A".repeat(43);
+  const OTHER = "B".repeat(43);
+
+  test("a matching expected key deletes the row", async () => {
+    rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" });
+    installTransaction("commit");
+    expect(await post({ op: "remove", id: "agent-a", expectedVersion: "1", expectedPublicKey: KEY })).toEqual({
+      status: 200,
+      body: { op: "remove", effect: "deleted", deleted_hashes: ["agent-a"], skipped_hashes: [], stored: null },
+    });
+    expect(rows.has("agent-a")).toBe(false);
+  });
+
+  test("a different expected key refuses 409 stored_row_changed and deletes nothing", async () => {
+    rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" });
+    installTransaction("commit");
+    expect(await post({ op: "remove", id: "agent-a", expectedVersion: "1", expectedPublicKey: OTHER })).toEqual({
+      status: 409,
+      body: { error: "stored_row_changed" },
+    });
+    expect(rows.get("agent-a").publicKey).toBe(KEY);
+    expect(deleteCalls).toEqual([]);
+  });
+
+  test("a removal without an expected key deletes a row that has a key", async () => {
+    rows.set("agent-a", { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" });
+    installTransaction("commit");
+    expect((await post({ op: "remove", id: "agent-a", expectedVersion: "1" })).status).toBe(200);
+    expect(rows.has("agent-a")).toBe(false);
+  });
+
+  test("an expected key that is not a nonempty string, or that is sent with another command, refuses 400", async () => {
+    const row = { id: "agent-a", kind: "agent", status: "active", publicKey: KEY, updatedAt: "2000-01-01T00:00:00.000Z" };
+    rows.set("agent-a", { ...row });
+    installTransaction("commit");
+    for (const command of [
+      { op: "remove", expectedVersion: "1", expectedPublicKey: null },
+      { op: "remove", expectedVersion: "1", expectedPublicKey: 7 },
+      { op: "remove", expectedVersion: "1", expectedPublicKey: "" },
+      { op: "rotateKey", expectedVersion: "1", publicKey: OTHER, expectedPublicKey: KEY },
+      { op: "status", status: "deactivated", expectedPublicKey: KEY },
+    ]) {
+      expect(await post({ id: "agent-a", ...command }), JSON.stringify(command)).toEqual({ status: 400, body: { error: "invalid_agent_command" } });
+    }
+    expect(rows.get("agent-a")).toEqual(row);
+    expect(deleteCalls).toEqual([]);
+  });
 });

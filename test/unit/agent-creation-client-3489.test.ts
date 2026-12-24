@@ -10,7 +10,15 @@ import { LSOF_PATH, PS_PATH } from "../../src/lib/listener-table.js";
 import { spawn } from "node:child_process";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { nodeBin } from "../helpers/node-runtime.js";
-import { observedAnswer, prepareAgentCreation, prepareAgentRotation, rotateAgentKey } from "../../src/lib/agent-creation.js";
+import {
+  insertAgentViaAdminMutation,
+  insertIdpPrincipalViaAdminMutation,
+  observedAnswer,
+  prepareAgentCreation,
+  prepareAgentRotation,
+  removeAgentViaAdminMutation,
+  rotateAgentKey,
+} from "../../src/lib/agent-creation.js";
 import { afterEach, beforeEach, describe, expect, test, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +26,7 @@ import { join } from "node:path";
 import { program } from "../../src/cli.js";
 import {
   isKnownNoWrite,
+  isServerRefusalCode,
   isServerUpgradeAnswer,
   KNOWN_NO_WRITE,
   prepareRequestProblem,
@@ -53,7 +62,7 @@ describe("the closed prepare request this CLI sends (R2)", () => {
   });
 
   test("the implemented purposes are the closed shape", () => {
-    for (const purpose of ["bootstrap", "agentAdd", "addPrincipal", "rotateKey", "remove"]) {
+    for (const purpose of ["bootstrap", "agentAdd", "addPrincipal", "idpPrincipal", "rotateKey", "remove", "mcpGrant"]) {
       expect(prepareRequestProblem({ op: "prepare", id: "agent-a", for: purpose })).toBeNull();
     }
   });
@@ -98,6 +107,19 @@ describe("a prepare answer is validated against the purpose it answered", () => 
       { op: "prepare", id: "agent-a", for: "bootstrap" },
     );
     expect(verdict.verdict).toBe("invalid");
+  });
+
+  test("a grant's prepare answer names the machine-client mode and no version", () => {
+    const grantCommand = { op: "prepare", id: "mcp-a", for: "mcpGrant" } as const;
+    const ok = verifyAgentPrepareBody(
+      { op: "prepare", for: "mcpGrant", id: "mcp-a", protocol: 1, mode: "mcpClient", version: null },
+      grantCommand,
+    );
+    expect(ok).toEqual({ verdict: "prepared", mode: null, version: null });
+    for (const body of [{ mode: "ordinary" }, { mode: null }, { mode: "bootstrap" }, { version: "1" }]) {
+      const answer = { op: "prepare", for: "mcpGrant", id: "mcp-a", protocol: 1, mode: "mcpClient", version: null, ...body };
+      expect(verifyAgentPrepareBody(answer, grantCommand).verdict, JSON.stringify(body)).toBe("invalid");
+    }
   });
 
   test("addPrincipal answers no mode", () => {
@@ -232,6 +254,24 @@ describe("the creation success shapes", () => {  const now = new Date("2026-01-0
     expect(verifyAgentAdminMutationBody({ ...body, effect: "updated" }, command).ok).toBe(false);
   });
 
+  test("the machine-client mode alone carries the headless runtime, and requires it", () => {
+    const command = { op: "insertAgent", id: "mcp-a", mode: "mcpClient", publicKey: KEY } as const;
+    const stored = {
+      id: "mcp-a", name: "mcp-a", displayName: "mcp-a", type: "agent", kind: "agent",
+      status: "active", admin: false, defaultTrustTier: "unverified", publicKey: KEY,
+      runtime: "headless", createdAt: now, updatedAt: now, originatorInstanceId: null,
+    };
+    const body = { op: "insertAgent", effect: "inserted", inserted_hashes: ["mcp-a"], skipped_hashes: [], stored };
+    expect(verifyAgentAdminMutationBody(body, command).ok).toBe(true);
+    for (const bad of [{ runtime: undefined }, { runtime: "openclaw" }, { runtime: null }, { role: "agent" }]) {
+      const candidate: Record<string, unknown> = { ...stored, ...bad };
+      if (bad.runtime === undefined) delete candidate.runtime;
+      expect(verifyAgentAdminMutationBody({ ...body, stored: candidate }, command).ok, JSON.stringify(bad)).toBe(false);
+    }
+    const ordinary = { op: "insertAgent", id: "mcp-a", mode: "ordinary", publicKey: KEY } as const;
+    expect(verifyAgentAdminMutationBody(body, ordinary).ok, "another mode refuses the runtime").toBe(false);
+  });
+
   test("an insert whose stored key is not the requested key is not confirmed", () => {
     const command = { op: "insertAgent", id: "agent-a", mode: "ordinary", publicKey: KEY } as const;
     const body = {
@@ -306,6 +346,99 @@ describe("the creation success shapes", () => {  const now = new Date("2026-01-0
   });
 });
 
+describe("an IdP principal create over the administrator command", () => {
+  const now = new Date("2026-01-02T03:04:05.000Z").toISOString();
+  const command = { op: "insertIdpPrincipal", id: "agent-a", kind: "human", idpProvider: "github", idpSubject: "octocat" } as const;
+  const row = {
+    id: "agent-a", name: "agent-a", displayName: "agent-a", kind: "human", type: "human",
+    status: "active", publicKey: "idp:github:octocat", admin: false, defaultTrustTier: "endorsed",
+    createdAt: now, updatedAt: now, originatorInstanceId: null,
+  };
+  const body = {
+    op: "insertIdpPrincipal", effect: "inserted", inserted_hashes: ["agent-a"], skipped_hashes: [], stored: row,
+  };
+
+  test("the prepare answer names no mode and no version", () => {
+    const prepare = { op: "prepare", id: "agent-a", for: "idpPrincipal" } as const;
+    const answer = { op: "prepare", for: "idpPrincipal", id: "agent-a", protocol: 1, mode: null, version: null };
+    expect(verifyAgentPrepareBody(answer, prepare)).toEqual({ verdict: "prepared", mode: null, version: null });
+    expect(verifyAgentPrepareBody({ ...answer, mode: "ordinary" }, prepare).verdict).toBe("invalid");
+    expect(verifyAgentPrepareBody({ ...answer, version: "1" }, prepare).verdict).toBe("invalid");
+  });
+
+  test("the success body is the exact inserted row", () => {
+    expect(verifyAgentAdminMutationBody(body, command).ok).toBe(true);
+  });
+
+  test("each stored field changed once is not this command's row", () => {
+    const changes: Array<[string, unknown]> = [
+      ["id", "agent-b"], ["name", "other"], ["displayName", "other"], ["kind", "agent"], ["type", "agent"],
+      ["status", "deactivated"], ["publicKey", "idp:github:other"], ["admin", true],
+      ["defaultTrustTier", "unverified"], ["updatedAt", "2026-01-01"], ["createdAt", "2026-01-01"],
+    ];
+    for (const [field, value] of changes) {
+      const stored = { ...row, [field]: value };
+      expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(false);
+    }
+    // Home is any non-empty string: the server stamps its own instance id.
+    for (const bad of ["", 7]) {
+      expect(verifyAgentAdminMutationBody({ ...body, stored: { ...row, originatorInstanceId: bad } }, command).ok, `home ${String(bad)}`).toBe(false);
+    }
+    for (const extra of ["role", "runtime"]) {
+      expect(verifyAgentAdminMutationBody({ ...body, stored: { ...row, [extra]: null } }, command).ok, extra).toBe(false);
+    }
+    for (const field of Object.keys(row)) {
+      const stored: Record<string, unknown> = { ...row };
+      delete stored[field];
+      expect(verifyAgentAdminMutationBody({ ...body, stored }, command).ok, field).toBe(false);
+    }
+  });
+
+  test("the acknowledgement is exactly this id and this effect, with a stored row", () => {
+    for (const bad of [
+      { ...body, stored: undefined }, { ...body, stored: null }, { ...body, stored: [row] }, { ...body, stored: "agent-a" },
+      { ...body, inserted_hashes: ["agent-b"] }, { ...body, inserted_hashes: ["agent-a", "agent-a"] },
+      { ...body, skipped_hashes: ["agent-a"] }, { ...body, update_hashes: [] },
+      { ...body, effect: "updated" }, { ...body, op: "insertAgent" },
+    ]) {
+      expect(verifyAgentAdminMutationBody(bad, command).ok).toBe(false);
+    }
+  });
+
+  test("the refusals this client treats as no-write for insertIdpPrincipal are exactly these pairs", () => {
+    const pairs = KNOWN_NO_WRITE.filter((entry) => entry.verbs.includes("insertIdpPrincipal"))
+      .map((entry) => `${entry.status} ${entry.code}`).sort();
+    expect(pairs).toEqual([
+      "400 invalid_idp_identity", "401 authentication required", "403 forbidden", "409 agent_already_exists",
+      "409 stored_row_changed", "503 agent_lock_unavailable",
+    ]);
+    expect(isServerRefusalCode("invalid_idp_identity"), "the new code is in the diagnostic vocabulary").toBe(true);
+  });
+
+  test("the command sent is the closed five-key body, and its row is the stored row", async () => {
+    const restore = simulateProvableInstances();
+    const bodies: unknown[] = [];
+    const send = spyOn(globalThis, "fetch").mockImplementation((async (url: any, init?: RequestInit) => {
+      expect(String(url)).toBe("http://127.0.0.1:29926/AgentAdminMutation");
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json(body);
+    }) as typeof fetch);
+    try {
+      const outcome = await insertIdpPrincipalViaAdminMutation(
+        { httpUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925", adminUser: "admin", adminPass: "test" },
+        { id: "agent-a", kind: "human", idpProvider: "github", idpSubject: "octocat" },
+      );
+      expect(outcome).toEqual({ kind: "inserted", stored: row });
+      expect(bodies).toEqual([
+        { op: "insertIdpPrincipal", id: "agent-a", kind: "human", idpProvider: "github", idpSubject: "octocat" },
+      ]);
+    } finally {
+      send.mockRestore();
+      restore();
+    }
+  });
+});
+
 describe("the refusals that prove no write, and the upgrade answer (R2, R5)", () => {
   test("the no-write classifier scopes creation pairs by verb", () => {
     for (const op of ["prepare", "insertAgent", "addPrincipal"] as const) {
@@ -320,8 +453,12 @@ describe("the refusals that prove no write, and the upgrade answer (R2, R5)", ()
         expect(isKnownNoWrite(op, status + 1, code)).toBe(false);
         expect(isKnownNoWrite(op, 503, code)).toBe(false);
       }
-      for (const code of ["agent_busy", "agent_lock_unavailable", "agent_write_unavailable", "principal_roster_unreadable", "write_outcome_unknown"]) {
+      for (const code of ["agent_busy", "agent_write_unavailable", "write_outcome_unknown"]) {
         expect(isKnownNoWrite(op, 503, code)).toBe(false);
+      }
+      // R6: the two pre-staging lock/roster refusals are no-write for a create.
+      for (const code of ["agent_lock_unavailable", "principal_roster_unreadable"]) {
+        expect(isKnownNoWrite(op, 503, code)).toBe(op === "insertAgent");
       }
     }
   });
@@ -1019,4 +1156,79 @@ describe("flair agent rotate-key's exit path (A2)", () => {
       }
     }, 60_000);
   }
+});
+
+/** 2c-i: the machine-client insert and the key-bound removal as they leave the CLI. */
+describe("the machine-client insert and the key-bound removal", () => {
+  const now = new Date("2026-01-02T03:04:05.000Z").toISOString();
+  const target = { httpUrl: "http://127.0.0.1:29926", opsUrl: "http://127.0.0.1:29925", adminUser: "admin", adminPass: "test" };
+  const json = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+  test("the insert sends mode mcpClient and surfaces the answer's version", async () => {
+    const restore = simulateProvableInstances();
+    const sent: any[] = [];
+    const spy = spyOn(globalThis, "fetch").mockImplementation((async (input: any, init?: any) => {
+      sent.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+      return json(200, {
+        op: "insertAgent", effect: "inserted", inserted_hashes: ["mcp-a"], skipped_hashes: [], version: "17",
+        stored: {
+          id: "mcp-a", name: "mcp-a", displayName: "mcp-a", type: "agent", kind: "agent",
+          status: "active", admin: false, defaultTrustTier: "unverified", publicKey: "A".repeat(43),
+          runtime: "headless", createdAt: now, updatedAt: now, originatorInstanceId: null,
+        },
+      });
+    }) as typeof fetch);
+    try {
+      const outcome = await insertAgentViaAdminMutation(target, "mcp-a", "mcpClient", "A".repeat(43));
+      expect(outcome.kind).toBe("inserted");
+      expect(outcome.kind === "inserted" ? outcome.version : "missing").toBe("17");
+      expect(sent).toEqual([{
+        url: "http://127.0.0.1:29926/AgentAdminMutation",
+        body: { op: "insertAgent", id: "mcp-a", mode: "mcpClient", publicKey: "A".repeat(43) },
+      }]);
+    } finally {
+      spy.mockRestore();
+      restore();
+    }
+  });
+
+  test("a body without a string version still confirms the row, with no version to bind", async () => {
+    const restore = simulateProvableInstances();
+    const spy = spyOn(globalThis, "fetch").mockImplementation((async () => json(200, {
+      op: "insertAgent", effect: "inserted", inserted_hashes: ["mcp-a"], skipped_hashes: [],
+      stored: {
+        id: "mcp-a", name: "mcp-a", displayName: "mcp-a", type: "agent", kind: "agent",
+        status: "active", admin: false, defaultTrustTier: "unverified", publicKey: "A".repeat(43),
+        runtime: "headless", createdAt: now, updatedAt: now, originatorInstanceId: null,
+      },
+    })) as unknown as typeof fetch);
+    try {
+      const outcome = await insertAgentViaAdminMutation(target, "mcp-a", "mcpClient", "A".repeat(43));
+      expect(outcome.kind === "inserted" ? outcome.version : "missing").toBeNull();
+    } finally {
+      spy.mockRestore();
+      restore();
+    }
+  });
+
+  test("the removal carries the expected key only when one was read", async () => {
+    const restore = simulateProvableInstances();
+    const sent: any[] = [];
+    const spy = spyOn(globalThis, "fetch").mockImplementation((async (input: any, init?: any) => {
+      sent.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+      return json(200, { op: "remove", effect: "deleted", deleted_hashes: ["mcp-a"], skipped_hashes: [], stored: null });
+    }) as typeof fetch);
+    try {
+      expect(await removeAgentViaAdminMutation(target, "mcp-a", "9", "A".repeat(43))).toEqual({ kind: "deleted" });
+      expect(await removeAgentViaAdminMutation(target, "mcp-a", "9")).toEqual({ kind: "deleted" });
+      expect(sent.map((request) => request.body)).toEqual([
+        { op: "remove", id: "mcp-a", expectedVersion: "9", expectedPublicKey: "A".repeat(43) },
+        { op: "remove", id: "mcp-a", expectedVersion: "9" },
+      ]);
+    } finally {
+      spy.mockRestore();
+      restore();
+    }
+  });
 });
