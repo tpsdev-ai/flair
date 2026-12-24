@@ -93,7 +93,9 @@ on `main`, so a newer version supersedes a missed release.
 
 If Release auto-tag refused, resolve what it reports; do not tag by hand. If it did not
 run, a repository admin tags by hand (a ruleset restricts creating `v*` tags) once the
-checks it applies pass. The first command must print nothing:
+checks it applies pass. One of them is `Darwin-gated unit tests` in the CI run of the push
+to `main` for exactly this commit: the merge queue does not run the macOS tests. The first
+command must print nothing:
 
 ```bash
 git ls-remote --tags origin v0.11.0
