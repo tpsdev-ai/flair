@@ -586,6 +586,7 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
       pidfileDirectory: true,
     });
     expect(r.output).toContain(`⚠ PID file could not be read: ${pidPath} (EISDIR) — skipping`);
+    expect(r.output.split(`PID file could not be read: ${pidPath}`)).toHaveLength(2);
     expect(statSync(pidPath).isDirectory()).toBe(true);
     expect(r.output).not.toContain(`PID file: ${pidPath} (process`);
     expect(r.output).not.toContain("Stale PID file");
@@ -737,6 +738,30 @@ describe("flair#3324 — doctor reports the HTTP listener owner", () => {
     expect(r.output).toContain("Skipped removing PID file (could not be confirmed unchanged)");
     expect(r.output).not.toContain("Removed stale PID file");
     expect(existsSync(pidPath)).toBe(false);
+  }, 120_000);
+
+  test("step 5 reports an hdb.pid that became unreadable after step 1", async () => {
+    const pidPath = join(dataDir, "hdb.pid");
+    const dead = await exitedProcess();
+    let probes = 0;
+    const r = await runDoctor({
+      expected: { kind: "verified", pid: OWN },
+      sockets: [ownSocket],
+      connect: "refused",
+      healthy: true,
+      fix: true,
+      pidfileContent: `${dead}\n`,
+      onKillProbe: (pid) => {
+        if (pid !== dead) return;
+        probes++;
+        rmSync(pidPath);
+        mkdirSync(pidPath);
+      },
+    });
+    expect(probes).toBe(1);
+    expect(r.output.split(`PID file could not be read: ${pidPath} (EISDIR)`)).toHaveLength(2);
+    expect(r.output).not.toContain("Stale PID file");
+    expect(statSync(pidPath).isDirectory()).toBe(true);
   }, 120_000);
 
   test("unreadable hdb.pid reports no HTTP response and no listener found separately", async () => {

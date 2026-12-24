@@ -1659,7 +1659,7 @@ program
     const dataDir = defaultDataDir();
     const pidFile = join(dataDir, "hdb.pid");
     const step5PidRead = await readDoctorPidFile(pidFile);
-    if (step5PidRead.kind === "unreadable" && pidFile !== pidFile0) {
+    if (step5PidRead.kind === "unreadable" && !(pidStateUnknown && pidFile === pidFile0)) {
       console.log(`  ${render.icons.warn} PID file could not be read: ${render.wrap(render.c.dim, pidFile)} (${step5PidRead.code}) — skipping`);
     }
     const stalePid = step5PidRead.kind === "parsed" ? step5PidRead.pid : null;
