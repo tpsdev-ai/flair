@@ -210,11 +210,11 @@ export function isForbiddenOwnerMutation(
  * The refusal for a write that names a stored record owned by another
  * principal: 403 with a body that names only the table.
  *
- * One constructor for every place the rule is enforced — the auth middleware
- * for `/<Table>/<id>` routes, resources/owner-scoped-write-policy.ts for a
- * non-admin addressed write (POST/PUT/PATCH/DELETE to `/<Table>/<id>`) to an
- * owner-scoped table, resources/relay-ops.ts for a collection Message POST that
- * reuses a message id, and resources/Memory.ts. Carries no stored-row content.
+ * One constructor for these places: the auth middleware for `/<Table>/<id>`
+ * routes, resources/owner-scoped-write-policy.ts for a non-admin addressed
+ * write to an owner-scoped table, resources/relay-ops.ts for a collection
+ * Message POST that reuses a message id, and resources/Memory.ts for the row a
+ * PUT or PATCH reads under its lock. Carries no stored-row content.
  */
 export function ownerMutationRefusal(table: string): Response {
   return new Response(JSON.stringify({

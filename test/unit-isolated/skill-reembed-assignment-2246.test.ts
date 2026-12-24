@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import {
   databasesMock, harnessState, installMemoryHarperMock, resetHarnessState,
 } from "../helpers/memory-search-harness";
-import { nonSerializingLockDouble } from "../helpers/memory-lock-double";
+import { memoryLockDouble, nonSerializingLockDouble } from "../helpers/memory-lock-double";
 
 const versions = new Map<string, any>();
 const locks = new Set<string>();
@@ -131,11 +131,20 @@ test("concurrent identical seed upgrades append only one update", async () => {
   const created = await writer(SEED_SKILL_ROW_ID).put(skill(SEED_SKILL_ROW_ID, "admin"));
   expect(created.written).toBe(true);
   const body = { id: SEED_SKILL_ROW_ID, agentId: "admin", content: "upgraded text" };
-  const results = await Promise.all([
-    writer(body.id, { ...operator, request: { ...operator.request } }).put({ ...body }),
-    writer(body.id, { ...operator, request: { ...operator.request } }).put({ ...body }),
-  ]);
-  expect(results.map((r) => r.written).sort()).toEqual([false, true]);
+  // This case takes the serializing lock: the second PUT then reads the row the
+  // first one wrote, and its text is no change (flair#3524).
+  const memory = databasesMock.flair.Memory as any;
+  const unserialized = memory.primaryStore;
+  memory.primaryStore = memoryLockDouble();
+  try {
+    const results = await Promise.all([
+      writer(body.id, { ...operator, request: { ...operator.request } }).put({ ...body }),
+      writer(body.id, { ...operator, request: { ...operator.request } }).put({ ...body }),
+    ]);
+    expect(results.map((r) => r.written).sort()).toEqual([false, true]);
+  } finally {
+    memory.primaryStore = unserialized;
+  }
   expect(harnessState.memoryStore.size).toBe(1);
   expect(harnessState.memoryStore.get(body.id)?.content).toBe(body.content);
   expect([...versions.values()].map((v) => v.kind)).toEqual(["create", "update"]);

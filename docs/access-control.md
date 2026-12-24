@@ -332,8 +332,9 @@ A connection acts as its principal:
 
 - **Writes** go under the principal's id. A non-admin principal cannot write a
   memory owned by another agent
-  (`forbidden: cannot write memory owned by another agent`). The identity comes
-  from the login's mapping, never from tool arguments.
+  (`forbidden: cannot modify Memory owned by another principal`, or for a new
+  version `forbidden: cannot write memory owned by another agent`). The identity
+  comes from the login's mapping, never from tool arguments.
 - **Reads** cover the principal's own memories, of any visibility, and every
   other agent's memories on the instance that are not `private`. A non-admin
   principal does not get other agents' `private` memories. `flair grant` does

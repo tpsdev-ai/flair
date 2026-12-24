@@ -2772,8 +2772,8 @@ export class Memory extends (databases as any).flair.Memory {
     if (attributeAddressDenial) return attributeAddressDenial;
     // flair#3524: a POST of a reserved seed id writes over its stored row, so
     // its authority guard decides on that committed row, read here under the
-    // lock. Any other POST creates a row, without the stored row's authority
-    // fields.
+    // lock. Every other POST keeps its guard on the record Harper loaded for its
+    // address.
     const inPlaceTarget = writeTargetIds(this, content).find((id) => isReservedSeedId("Memory", id));
     const inPlace = inPlaceTarget === undefined ? null
       : await resolveStoredRow(null, "Memory", { id: String(inPlaceTarget) }, () => super.get(), {});
@@ -4024,8 +4024,13 @@ export class Memory extends (databases as any).flair.Memory {
         // transaction too.
         if (!locked && !composed && !c[CONCURRENT_WRITES]) keepStartTime(c);
         const preExisting = resolvedExisting.row;
-        // Authorize inside the transaction: the owner-field then authority guards
-        // decide on the row read above, as in patchLocked.
+        // Authorize inside the transaction: the ownership rule, then the
+        // owner-field and authority guards, decide on the row read above, as in
+        // patchLocked (flair#3524).
+        const auth = await resolveAgentAuth(ctx);
+        if (auth.kind === "agent" && !auth.isAdmin && isForbiddenOwnerMutation(preExisting, RECORD_TYPES.Memory.ownerField, auth.agentId)) {
+          return ownerMutationRefusal("Memory");
+        }
         const __ownerDenial = await guardOwnerFieldImmutable(this, () => preExisting, content, "agentId");
         if (__ownerDenial) return __ownerDenial;
         const authorityDenial = await guardAuthorityFields(() => preExisting, content, "Memory");
@@ -4034,9 +4039,7 @@ export class Memory extends (databases as any).flair.Memory {
         // write memories it owns, via resolveAgentAuth (gate annotation), not
         // context.user.username (the dormant-de-elevation fallback is "admin").
         // The _reindex admin path above bypasses this.
-        let auth: AgentAuthVerdict;
         {
-          auth = await resolveAgentAuth(ctx);
           // Anonymous HTTP must NOT write (non-rejecting gate → self-enforce here).
           if (auth.kind === "anonymous") {
             return UNAUTH();

@@ -43,10 +43,10 @@
  * `getExisting` thunk throws or rejects. Admin/internal callers return before
  * the thunk; unauthenticated callers receive 401 before it.
  *
- * Soul, and Memory's PUT and PATCH, first read through `resolveStoredRow` and
- * pass an already-resolved row to this guard. That resolver's
- * `stored_row_lookup_failed` (500) is a separate refusal for a read this guard
- * does not backstop.
+ * Soul, and Memory's PATCH and its PUT without `_reindex`, first read through
+ * `resolveStoredRow` and pass an already-resolved row to this guard. That
+ * resolver's `stored_row_lookup_failed` (500) is a separate refusal for a read
+ * this guard does not backstop.
  */
 import { resolveAgentAuth } from "./agent-auth.js";
 import { isForbiddenOwnerFieldChange, ownerCheckUnavailable } from "./record-owner-guard.js";

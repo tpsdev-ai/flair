@@ -150,6 +150,7 @@ for (const c of CASES) {
         expect(res.status).toBe(503);
       } else {
         expect(body.error).toBe("stored_row_lookup_failed");
+        expect(res.status).toBe(500);
       }
       expect(writes, `${c.cls}.${c.verb} reached the table despite the failed read`).toEqual([]);
     }, 30_000);

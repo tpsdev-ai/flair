@@ -72,7 +72,7 @@ for (const action of ["basement", "restore"]) {
       const before = { ...harnessState.memoryStore.get("memory") };
       const result = await archive(action, { request: { tpsAgent: "agent-b", tpsAgentIsAdmin: false } });
       expect(result.status).toBe(403);
-      expect((await result.json()).error).toContain("cannot write memory owned by another agent");
+      expect((await result.json()).error).toBe("forbidden: cannot modify Memory owned by another principal");
       expect(harnessState.memoryStore.get("memory")).toEqual(before);
     });
 

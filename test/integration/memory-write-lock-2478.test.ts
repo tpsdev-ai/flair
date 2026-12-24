@@ -599,6 +599,7 @@ describe("flair#3524 — a write's guards decide on the row it read under the lo
   };
   const verdictOf = (row: any) => Object.fromEntries(Object.keys(VERDICT).map((field) => [field, row[field] ?? null]));
   const OWNER_REFUSED = { status: 403, body: { error: "forbidden: the owner of a record cannot be changed" } };
+  const OTHERS_ROW = { status: 403, body: { error: "forbidden: cannot modify Memory owned by another principal" } };
   // Each point holds the request after Harper loaded the row its URL names and
   // before the verb reads the stored row: a PUT or a PATCH with the lock taken,
   // a POST before it takes the lock.
@@ -628,8 +629,8 @@ describe("flair#3524 — a write's guards decide on the row it read under the lo
     await assertReleased(point);
     return res;
   }
-  const seedOther = (id: string) => seedMemory(id, "the other agent's text", { agentId: other, visibility: "private" });
-  const identity = (row: any) => ({ agentId: row?.agentId, content: row?.content, visibility: row?.visibility, instanceToken: row?.instanceToken });
+  const seedOther = (id: string, extra: Record<string, unknown> = {}) =>
+    seedMemory(id, "the other agent's text", { agentId: other, visibility: "private", ...extra });
 
   it.each(["PUT", "PATCH"] as const)("a %s keeps a promotion verdict that was given while it waited", async (verb) => {
     for (const decided of [true, false]) {
@@ -646,48 +647,65 @@ describe("flair#3524 — a write's guards decide on the row it read under the lo
     }
   }, 120_000);
 
-  it("a PUT that creates a row is refused when another agent created that id while it waited", async () => {
-    const id = `wlk-created-${randomUUID()}`;
-    const body = { agentId: owner.id, content: "this agent's text", durability: "standard" };
-    let theirs: any;
-    const res = await sendAcross("PUT", id, body, async () => {
-      await seedOther(id);
-      theirs = identity(await readRow(id));
-    });
-    expect({ status: res.status, body: await res.json() }).toEqual(OWNER_REFUSED);
-    expect(theirs).toMatchObject({ agentId: other });
-    expect(identity(await readRow(id))).toEqual(theirs);
-
-    // Control: the same PUT creates its row when no other row appeared.
-    const free = `wlk-created-${randomUUID()}`;
-    const created = await sendAcross("PUT", free, body);
-    expect(created.status, await created.clone().text()).toBeLessThan(300);
-    expect(await readRow(free)).toMatchObject({ agentId: owner.id, content: "this agent's text" });
+  it.each(["PUT", "PATCH"] as const)("a %s that changes the text drops a verdict that was given while it waited", async (verb) => {
+    // The request's text is new to the row, or the text it had before the wait.
+    for (const before of ["the decided text", "the request's text"]) {
+      const id = `wlk-verdict-${randomUUID()}`;
+      await seedMemory(id, before, { promotionStatus: "pending" });
+      const res = await sendAcross(verb, id, { agentId: owner.id, content: "the request's text" }, () =>
+        opsCall({ operation: "update", database: "flair", table: "Memory", records: [{ id, content: "the decided text", ...VERDICT }] }));
+      expect(res.status, await res.clone().text()).toBeLessThan(300);
+      const now = await readRow(id);
+      expect({ content: now.content, verdict: verdictOf(now) }, `text before the wait: ${before}`)
+        .toEqual({ content: "the request's text", verdict: verdictOf({}) });
+    }
   }, 120_000);
 
   const removeRow = (id: string) => opsCall({ operation: "delete", database: "flair", table: "Memory", ids: [id] });
   /** Replace the stored row by one of the other agent. */
   const giveToOther = async (id: string) => { await removeRow(id); await seedOther(id); };
 
-  it("a PUT is refused when its row became another agent's while it waited", async () => {
-    const id = `wlk-replaced-${randomUUID()}`;
-    const body = { agentId: owner.id, content: "this agent's edit" };
-    await seedMemory(id, "this agent's text");
-    let theirs: any;
-    const res = await sendAcross("PUT", id, body, async () => {
-      await giveToOther(id);
-      theirs = identity(await readRow(id));
-    });
-    expect({ status: res.status, body: await res.json() }).toEqual(OWNER_REFUSED);
-    expect(theirs).toMatchObject({ agentId: other });
-    expect(identity(await readRow(id))).toEqual(theirs);
+  // What the PUT names besides its text, and the row the other agent stored.
+  it.each([
+    ["naming no owner", {}, {}],
+    ["naming its sender as owner", { agentId: owner.id }, {}],
+    ["naming no owner, over a skill its sender has a write grant for", {}, { tags: ["skill"], trigger: "when asked", durability: "persistent" }],
+    ["naming a visibility, over a short-lived memory", { visibility: "shared" }, { durability: "ephemeral" }],
+  ] as Array<[string, Record<string, unknown>, Record<string, unknown>]>)("a PUT %s gets the answer it gets without a wait", async (_name, named, stored) => {
+    const body = { content: "this agent's edit", ...named };
+    if (stored.tags) {
+      await opsCall({ operation: "upsert", database: "flair", table: "MemoryGrant", records: [
+        { id: `${other}:${owner.id}:write`, ownerId: other, granteeId: owner.id, scope: "write", createdAt: new Date().toISOString() },
+      ] });
+    }
+    // The other agent's row takes the place of this agent's row, or a free id.
+    for (const replaced of [true, false]) {
+      const id = `wlk-put-${randomUUID()}`;
+      if (replaced) await seedMemory(id, "this agent's text");
+      let theirs: any;
+      const waited = await sendAcross("PUT", id, body, async () => {
+        await removeRow(id);
+        await seedOther(id, { ...stored, ...(stored.tags ? { skillSubjectId: id } : {}) });
+        theirs = await readRow(id);
+      });
+      const answer = { status: waited.status, body: await waited.json() };
+      expect(answer, `replaced: ${replaced}`).toEqual(OTHERS_ROW);
+      expect(theirs).toMatchObject({ agentId: other, visibility: "private" });
+      expect(await readRow(id)).toEqual(theirs);
+      // The same PUT, sent after the change, does not wait.
+      const sent = await putPathAs(owner, `/Memory/${id}`, body);
+      expect({ status: sent.status, body: await sent.json() }).toEqual(answer);
+    }
+  }, 120_000);
 
-    // Control: the same request edits its own row when nothing changed.
-    const kept = `wlk-replaced-${randomUUID()}`;
-    await seedMemory(kept, "this agent's text");
-    const edited = await sendAcross("PUT", kept, body);
-    expect(edited.status, await edited.clone().text()).toBeLessThan(300);
-    expect(await readRow(kept)).toMatchObject({ agentId: owner.id, content: "this agent's edit" });
+  it("a PUT that waited writes its sender's own row and a free id", async () => {
+    for (const exists of [true, false]) {
+      const id = `wlk-put-${randomUUID()}`;
+      if (exists) await seedMemory(id, "this agent's text");
+      const res = await sendAcross("PUT", id, { agentId: owner.id, content: "this agent's edit", durability: "standard" });
+      expect(res.status, await res.clone().text()).toBeLessThan(300);
+      expect(await readRow(id)).toMatchObject({ agentId: owner.id, content: "this agent's edit" });
+    }
   }, 120_000);
 
   const REEMBED = { embedding: null, embeddingModel: null };
@@ -717,13 +735,24 @@ describe("flair#3524 — a write's guards decide on the row it read under the lo
     }
   }, 120_000);
 
-  it("a PATCH that names another owner is refused over a row created while it waited", async () => {
-    const id = `wlk-patched-${randomUUID()}`;
-    const body = { agentId: other, subject: "edited" };
-    const res = await sendAcross("PATCH", id, body, () => seedMemory(id, "this agent's text"));
+  it.each(["PUT", "PATCH"] as const)("a %s that names another owner is refused over its sender's row created while it waited", async (verb) => {
+    const id = `wlk-owner-${randomUUID()}`;
+    const body = { agentId: other, content: "this agent's edit" };
+    const res = await sendAcross(verb, id, body, () => seedMemory(id, "this agent's text"));
     expect({ status: res.status, body: await res.clone().json().catch(() => null) }).toEqual(OWNER_REFUSED);
-    // Control: over no row it is the 404 of a PATCH that would create one.
-    expect((await sendAcross("PATCH", `wlk-patched-${randomUUID()}`, body)).status).toBe(404);
+    // Control: over no row a PATCH would create one, and a PUT may not create another agent's.
+    const free = await sendAcross(verb, `wlk-owner-${randomUUID()}`, body);
+    expect({ status: free.status, body: await free.clone().json().catch(() => null) }).not.toEqual(OWNER_REFUSED);
+    expect(free.status).toBe(verb === "PUT" ? 403 : 404);
+  }, 120_000);
+
+  it("an administrator's PUT still writes over a row that became another agent's while it waited", async () => {
+    const id = `wlk-put-${randomUUID()}`;
+    await seedMemory(id, "this agent's text");
+    const body = { agentId: owner.id, content: "edited by the administrator" };
+    const res = await sendAcross("PUT", id, body, () => giveToOther(id), authHeader);
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    expect(await readRow(id)).toMatchObject(body);
   }, 120_000);
 
   it("an administrator's PATCH still writes a row that became another agent's while it waited", async () => {
@@ -756,6 +785,23 @@ describe("flair#3524 — a write's guards decide on the row it read under the lo
         expect({ status: res.status, error: JSON.parse(text).error }).toEqual({ status: 400, error: "invalid_visibility_for_durability" });
         expect(await readRow(id)).toMatchObject({ content: "a shared text", visibility: "shared" });
       }
+    }
+  }, 120_000);
+
+  it("a PUT of the reserved seed whose text was stored while it waited writes no new version", async () => {
+    const seed = SEED_SKILL_ROW_ID;
+    try {
+      for (const stored of [true, false]) {
+        await removeRow(seed);
+        await seedMemory(seed, "the first text", { tags: ["skill"], trigger: "when asked", durability: "persistent", skillSubjectId: seed });
+        const res = await sendAcross("PUT", seed, { agentId: owner.id, content: "the second text" }, stored
+          ? () => opsCall({ operation: "update", database: "flair", table: "Memory", records: [{ id: seed, content: "the second text" }] })
+          : undefined, authHeader);
+        expect(await res.json(), `stored meanwhile: ${stored}`).toMatchObject({ id: seed, written: !stored });
+        expect((await readRow(seed)).content).toBe("the second text");
+      }
+    } finally {
+      await removeRow(seed);
     }
   }, 120_000);
 
