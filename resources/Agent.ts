@@ -547,6 +547,13 @@ export class Agent extends (databases as any).flair.Agent {
     // (400) and nothing is written, so it needs no key.
     if (content == null || typeof content !== "object") return super.patch(content, query);
 
+    // A body id that is not a string or number, or that disagrees with the
+    // address the PATCH was sent to, names no row this write lands on: refused
+    // 400 before the key, as resolveStoredRow refuses it on PUT.
+    if (content.id != null && ((typeof content.id !== "string" && typeof content.id !== "number") || String(content.id) !== String(target))) {
+      return idTargetMismatchDenial(content.id, target);
+    }
+
     // The ordinary PATCH now decides and writes inside an owned transaction
     // under this id's key (resources/agent-verb-write.ts): the row and every
     // decision input taken from it are read again there, and the staged write
@@ -555,6 +562,15 @@ export class Agent extends (databases as any).flair.Agent {
     // does not cover is in the helper's header. A trusted internal call gets an
     // administrator's priority for the key, but not the fence exemption.
     const admin = auth.kind === "agent" && auth.isAdmin === true;
+    // A non-administrator never takes the key of an id that is not its own. A
+    // stored row of another principal is refused 403 above; without a row it
+    // would create one, which is refused here as the table guard refuses it.
+    // Over REST, allowCreate() refuses that case before this method runs.
+    if (auth.kind === "agent" && !admin && String(auth.agentId) !== String(target)) {
+      const kindDenial = guardDenial(() => requireAgentKindInput(content));
+      if (kindDenial) return kindDenial;
+      throw patchCreateRefusal("Agent", auth);
+    }
     const result = await writeAgentVerb<unknown>(
       {
         context: (this as any).getContext?.(),
@@ -565,12 +581,6 @@ export class Agent extends (databases as any).flair.Agent {
         establishes: admin && "status" in content,
       },
       async (fresh) => {
-        // A body id that is not a string or number, or that disagrees with the
-        // address the PATCH was sent to, names no row this write lands on:
-        // refused 400 as resolveStoredRow refuses it on PUT.
-        if (content.id != null && ((typeof content.id !== "string" && typeof content.id !== "number") || String(content.id) !== String(target))) {
-          return { kind: "refused" as const, response: idTargetMismatchDenial(content.id, target) };
-        }
         // Decide again ONLY the caller's own administrator status, and only
         // narrow: a caller admitted as an administrator from its own stored row,
         // writing its own row, must still be an active administrator on the

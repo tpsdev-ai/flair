@@ -1276,6 +1276,9 @@ jobs:
             "an empty PATCH body answers 204 and keeps the stored runtime and status" \
             "If-Match: a stale precondition stores nothing where the write checks it, and the PATCH applies where the header is ignored" \
             "a deletion or a new row that commits after the read under the key answers 409 and stands" \
+            "an earlier-started writer that stores the same values, or stores and deletes the row, after the read answers 409" \
+            "an administrator's PATCH of an id deleted before the read stores the row" \
+            "a non-administrator's PATCH of an absent id that is not its own never takes that id's lock" \
             "an earlier-started role removal that leaves the row's version unchanged answers 409 and stands" \
             "If-Match: *: a role removal that commits after the read under the key answers 409 and stands" \
             "an administrator deactivated while its own PATCH waits cannot write its status back, and its other fields are stored" \

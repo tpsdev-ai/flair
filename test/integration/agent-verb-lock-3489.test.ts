@@ -4,8 +4,9 @@
 //
 // Each of these checks has a case that fails when it is removed: the lock (both
 // orders), the commit guard (the outside writers), the fresh read, the second
-// own-authority decision, the create refusal on the fresh row, and the
-// comparison after settlement.
+// own-authority decision, and the create refusal on the fresh row. The
+// comparison after settlement is held in
+// test/unit-isolated/agent-verb-write-3489.test.ts.
 //
 // Build prerequisite: dist/resources/*.js (`bun run build`).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -44,7 +45,7 @@ function header(agent: TestAgent, method: string, path: string): string {
 
 /** Test-only resource: the fence, the stored version, the helper called directly, and two writers without the key. */
 const RESOURCE_SRC = `import { Resource, databases, server, transaction } from "harper";
-import { internalContext } from "./in-process.js";
+import { agentContext, internalContext } from "./in-process.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { writeAgentVerb } from "./agent-verb-write.js";
 import { existsSync, writeFileSync } from "node:fs";
@@ -85,8 +86,14 @@ export class AgentVerbHold3489 extends Resource {
       return result.response;
     }
     if (data.op === "internal") {
-      const result = await server.resources.get("Agent").Resource.patch(String(data.id), data.data, internalContext());
-      return { refused: result instanceof Response ? result.status : null };
+      // An in-process PATCH: a trusted internal call, or the agent named in \`as\`.
+      const context = data.as === undefined ? internalContext() : agentContext(String(data.as));
+      try {
+        const result = await server.resources.get("Agent").Resource.patch(String(data.id), data.data, context);
+        return result instanceof Response ? { refused: result.status, error: (await result.json()).error } : { refused: null };
+      } catch (error) {
+        return { refused: error.statusCode, error: error.message };
+      }
     }
     if (data.op === "version") {
       const entry = table.primaryStore.getEntry(String(data.id), { uncachedRead: true });
@@ -102,9 +109,13 @@ export class AgentVerbHold3489 extends Resource {
       return { stored: true };
     }
     // The earlier-started competing writer: its transaction takes its read
-    // time now, stages an update, and commits only when its go file appears.
+    // time now, stages an update (or, with \`record\`, stores and deletes that
+    // row), and commits only when its go file appears.
     await withOwnedTransaction(this.getContext(), async (ctx) => {
-      await table.update(String(data.id), data.fields, ctx);
+      if (data.record) {
+        await table.put(data.record, ctx);
+        await table.delete(String(data.id), ctx);
+      } else await table.update(String(data.id), data.fields, ctx);
       writeFileSync(process.env.FLAIR_TEST_HOLD_DIR + "/staged." + data.id, "staged");
       const deadline = Date.now() + 15000;
       while (!existsSync(process.env.FLAIR_TEST_HOLD_DIR + "/go." + data.id) && Date.now() < deadline) await sleep(10);
@@ -269,7 +280,9 @@ describe("both orders — one id, the ordinary PATCH and an administrator's stat
     armPoint(ARRIVED);
     const cmdPending = command(agent.id);
     expect(await waitFor(marker(`paused.${ARRIVED}`), 20_000), "the command never reached the key").not.toBeNull();
+    armPoint(ADMITTED);
     writeFileSync(marker(`go.${ARRIVED}`), "");
+    expect(await released(ARRIVED)).toBe("go");
     expect(await notAdmitted(ADMITTED, 400), "the command was admitted while the PATCH held the key").toBe(true);
     writeFileSync(marker(`go.${AFTER_READ}`), "");
     expect(await released(AFTER_READ)).toBe("go");
@@ -295,7 +308,9 @@ describe("both orders — one id, the ordinary PATCH and an administrator's stat
     armPoint(ARRIVED);
     const pending = patch(path, { runtime: "waited-runtime" }, agent);
     expect(await waitFor(marker(`paused.${ARRIVED}`), 20_000), "the PATCH never reached the key").not.toBeNull();
+    armPoint(ADMITTED);
     writeFileSync(marker(`go.${ARRIVED}`), "");
+    expect(await released(ARRIVED)).toBe("go");
     expect(await notAdmitted(ADMITTED, 400), "the PATCH was admitted during the command's hold").toBe(true);
     writeFileSync(marker(`go.${COMMAND_AFTER_READ}`), "");
     const cmd = await cmdPending;
@@ -415,6 +430,47 @@ describe("the guard at the staged commit — writers that do not take the key", 
       expect(await rowIn(agent.id), "what the other writer left stands").toEqual(before);
       expect(await run({ op: "fenced", id: agent.id })).toEqual({ fenced: false });
     }
+  }, 60_000);
+
+  test("an earlier-started writer that stores the same values, or stores and deletes the row, after the read answers 409", async () => {
+    const admin = mkAgent("verb-early-admin");
+    await seed(admin, { role: "admin", admin: true });
+    for (const present of [true, false]) {
+      const agent = mkAgent("verb-early");
+      if (present) await seed(agent);
+      const before = await rowIn(agent.id);
+      // Only the entry's version tells either change from the entry that was read.
+      const held = run({ op: "hold-update", id: agent.id, ...(present
+        ? { fields: { runtime: "stored-runtime" } }
+        : { record: { id: agent.id, name: agent.id, publicKey: agent.publicKey, createdAt: "2026-01-02T03:04:05.000Z" } }) });
+      expect(await waitFor(join(holdDir, `staged.${agent.id}`), 10_000), "the earlier writer never staged its write").not.toBeNull();
+      const basis = await run({ op: "version", id: agent.id });
+      clearPoint(AFTER_READ);
+      armPoint(AFTER_READ);
+      const pending = patch(`/Agent/${agent.id}`, { displayName: "ours" }, admin);
+      expect(await waitFor(marker(`paused.${AFTER_READ}`), 20_000), "the PATCH never paused under the key").not.toBeNull();
+      writeFileSync(join(holdDir, `go.${agent.id}`), "");
+      expect(await held).toEqual({ done: true });
+      expect(await rowIn(agent.id), "the values are the ones that were read").toEqual(before);
+      expect(await run({ op: "version", id: agent.id }), "the version is not").not.toEqual(basis);
+      writeFileSync(marker(`go.${AFTER_READ}`), "");
+      const res = await pending;
+      expect(res.status, `present ${present}: ${res.text.slice(0, 300)}`).toBe(409);
+      expect(JSON.parse(res.text)).toEqual({ error: "stored_row_changed" });
+      expect(await rowIn(agent.id), "nothing was stored").toEqual(before);
+    }
+  }, 60_000);
+
+  test("an administrator's PATCH of an id deleted before the read stores the row", async () => {
+    const admin = mkAgent("verb-again-admin");
+    await seed(admin, { role: "admin", admin: true });
+    const agent = mkAgent("verb-again");
+    await seed(agent);
+    await adminOp({ operation: "delete", database: "flair", table: "Agent", ids: [agent.id] });
+    expect((await run({ op: "version", id: agent.id })).version, "the deletion left an entry").not.toBeNull();
+    const res = await patch(`/Agent/${agent.id}`, { name: agent.id, runtime: "again" }, admin);
+    expect(res.status, res.text.slice(0, 300)).toBe(204);
+    expect(await rowIn(agent.id)).toMatchObject({ name: agent.id, runtime: "again" });
   }, 60_000);
 
   test("If-Match: *: a role removal that commits after the read under the key answers 409 and stands", async () => {
@@ -543,6 +599,11 @@ describe("the answers the ordinary PATCH adds", () => {
       const refused = await patch(`/Agent/${agent.id}`, { runtime: "fenced-runtime" }, agent);
       expect(refused.status).toBe(503);
       expect(JSON.parse(refused.text)).toEqual({ error: "write_outcome_unknown" });
+      const wrongId = await patch(`/Agent/${agent.id}`, { id: "someone-else" }, agent);
+      expect(wrongId.status, "a wrong body id is refused before the lock").toBe(400);
+      expect(await run({ op: "internal", id: agent.id, data: { status: "deactivated" } }), "a trusted internal status PATCH has no exemption")
+        .toEqual({ refused: 503, error: "write_outcome_unknown" });
+      expect((await rowIn(agent.id))?.status).toBe("active");
       const admin = mkAgent("verb-admin");
       await seed(admin, { role: "admin", admin: true });
       const other = await patch(`/Agent/${agent.id}`, { runtime: "fenced-runtime" }, admin);
@@ -553,6 +614,36 @@ describe("the answers the ordinary PATCH adds", () => {
       expect((await rowIn(agent.id))?.status, "the administrator's status was stored").toBe("deactivated");
     } finally {
       await run({ op: "clear", id: agent.id });
+    }
+  }, 60_000);
+
+  test("a non-administrator's PATCH of an absent id that is not its own never takes that id's lock", async () => {
+    const agent = mkAgent("verb-stranger");
+    await seed(agent);
+    const deleted = mkAgent("verb-absent-fenced");
+    await seed(deleted);
+    await adminOp({ operation: "delete", database: "flair", table: "Agent", ids: [deleted.id] });
+    const never = mkAgent("verb-absent-waited").id;
+    await run({ op: "mark", id: deleted.id });
+    clearPoint(ARRIVED);
+    armPoint(ARRIVED);
+    const waiting = command(never);
+    try {
+      expect(await waitFor(marker(`paused.${ARRIVED}`), 20_000), "the command never reached the key").not.toBeNull();
+      for (const id of [deleted.id, never]) {
+        // Over REST, allowCreate() answers before the handler; in process, the handler does.
+        const rest = await patch(`/Agent/${id}`, { runtime: "x" }, agent);
+        expect(rest.status, rest.text.slice(0, 200)).toBe(403);
+        expect(JSON.parse(rest.text).code).toBe("AccessViolation");
+        const inProcess = await run({ op: "internal", id, as: agent.id, data: { runtime: "x" } });
+        expect(inProcess.refused, JSON.stringify(inProcess)).toBe(404);
+        expect(inProcess.error).toContain("not found: PATCH updates an existing Agent row");
+        expect(await rowIn(id)).toBeNull();
+      }
+    } finally {
+      writeFileSync(marker(`go.${ARRIVED}`), "");
+      expect((await waiting).status, "the command found no row").toBe(404);
+      await run({ op: "clear", id: deleted.id });
     }
   }, 60_000);
 
@@ -655,19 +746,20 @@ describe("the answers the ordinary PATCH adds", () => {
   }, 30_000);
 
   test("a verb that stages two writes, or a write of another row, is refused and stores nothing", async () => {
-    for (const other of [false, true]) {
+    for (const pick of [(own: string) => [own, own], (_own: string, other: string) => [other], (own: string, other: string) => [own, other]]) {
       const agent = mkAgent("verb-stage");
       await seed(agent);
       const elsewhere = `${agent.id}-other`;
+      const rows = pick(agent.id, elsewhere);
       const res = await fetch(`${harper.httpURL}/AgentVerbHold3489`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: adminAuth() },
-        body: JSON.stringify({ op: "stage", id: agent.id, rows: other ? [elsewhere] : [agent.id, agent.id] }),
+        body: JSON.stringify({ op: "stage", id: agent.id, rows }),
         signal: AbortSignal.timeout(20_000),
       });
       const text = await res.text();
       expect(res.status, text.slice(0, 300)).toBe(500);
-      expect(text).toContain(`expected one staged Agent operation for id ${agent.id}, found ${other ? 0 : 2}`);
+      expect(text).toContain(`expected one staged Agent operation, for id ${agent.id}; found ${rows.length} (${rows.join(", ")})`);
       expect((await rowIn(agent.id))?.runtime, "nothing was stored").toBe("stored-runtime");
       expect(await rowIn(elsewhere), "no other row was stored").toBeNull();
     }
