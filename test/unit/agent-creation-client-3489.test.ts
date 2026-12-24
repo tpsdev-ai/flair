@@ -1026,6 +1026,13 @@ describe("the destination check says which of its four refusals applies", () => 
       { httpUrl: "http://127.0.0.2:9926", opsUrl: "http://127.0.0.2:9925", adminUser: "admin", adminPass: "test" }, "--admin-pass");
     expect(loopback).toEqual({ text: "local recovery requires 127.0.0.1 for both HTTP and operations.", guardRefusal: false });
   });
+
+  test("127.0.0.1 and localhost count as one host for the two endpoints, whichever names which", () => {
+    for (const [httpHost, opsHost] of [["127.0.0.1", "localhost"], ["localhost", "127.0.0.1"]]) {
+      const mixed = { httpUrl: `http://${httpHost}:9926`, opsUrl: `http://${opsHost}:9925`, adminUser: "admin", adminPass: "test" };
+      expect(creationDestinationProblem(mixed, PROVISIONED_ADMIN_SOURCE)).toBeNull();
+    }
+  });
 });
 
 describe("a request that was not sent names why, apart from what to do", () => {

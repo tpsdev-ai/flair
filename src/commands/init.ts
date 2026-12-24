@@ -700,10 +700,10 @@ export async function finishRemoteInit(
   // Agent writes.
   await preflightUsingFlairSkillViaRest(baseUrl, adminUser, adminPass, skillFetch);
 
-  // flair#2084 — record the provisioning source for this password once the
-  // cluster accepted it: a guard refusal that names a credential names it by
-  // the label adminPassSource selects. It is recorded even when a matching
-  // flag takes precedence.
+  // flair#3489 — record the provisioning source for this password once the
+  // cluster accepted it, so the credential guard counts it as operator-supplied:
+  // it may go to a remote https instance, and a notice on stderr names that
+  // instance's origin. It is recorded even when a matching flag takes precedence.
   if (provisioningLeg) recordProvisionedAdminPass(adminPass);
 
   if (provisioningLeg) {
