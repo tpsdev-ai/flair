@@ -35,7 +35,8 @@ const PROTECTED_PORTS = new Set([9925, 9926, 19925, 19926]);
 const OUTCOME_REMEDY =
   'inspect the principal\'s state, then send an authenticated POST /AgentAdminMutation {"op":"recheck","id":"<id>"} to the worker that answered';
 
-const RESOURCE_SRC = `import { Resource, databases } from "harper";
+const RESOURCE_SRC = `import { Resource, databases, transaction } from "harper";
+import { txnPausePoint } from "./txn-pause-point.js";
 import { agentWriteOutcomeUnknown, clearAgentWriteOutcomeFence, markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export class AgentWriteLock3489 extends Resource {
@@ -60,6 +61,18 @@ export class AgentWriteLock3489 extends Resource {
       const source = typeof table.getEntry === "function" ? table : table.primaryStore;
       const entry = typeof source?.getEntry === "function" ? source.getEntry(String(data.id), { uncachedRead: true }) : undefined;
       return { version: entry === undefined ? null : entry.version };
+    }
+    if (data.op === "older-update") {
+      // The operations API's own update sequence: one transaction, a read, then
+      // a patch. Held before it commits.
+      const context = {};
+      await transaction(context, async () => {
+        await databases.flair.Agent.get(String(data.id), context);
+        await databases.flair.Agent.patch({ id: String(data.id), name: "older-write" }, context);
+        const held = txnPausePoint("agent-test-older-update");
+        if (held) await held;
+      });
+      return { updated: true };
     }
     if (data.op === "fence") return { fenced: agentWriteOutcomeUnknown(String(data.id)) };
     if (data.op === "mark") { markAgentWriteOutcomeUnknown(String(data.id)); return { marked: true }; }
@@ -122,16 +135,26 @@ export function clearAgentWriteOutcomeFence() {}
 export function markAgentWriteOutcomeUnknown() {}
 `;
 
-/** A test-only build whose owned transaction rejects its result once, after the
+/** The fault build's pause point between an owned callback's return and its commit. */
+const BEFORE_OWNED_COMMIT = "agent-test-before-owned-commit";
+
+/** A test-only build whose owned transaction can be held once its callback
+ *  returned and before it commits, and can reject its result once, after the
  *  real transaction has committed the write. */
 const REJECT_SETTLEMENT_SRC = `
 import { withOwnedTransaction as real } from "./request-transaction.js";
+import { txnPausePoint } from "./txn-pause-point.js";
 import { existsSync, rmSync } from "node:fs";
 export * from "./request-transaction.js";
 // Armed per case by a marker file: the case that arms it gets its result
 // rejected once, after the transaction applied.
 export async function withOwnedTransaction(ctx, fn) {
-  const out = await real(ctx, fn);
+  const out = await real(ctx, async (c) => {
+    const result = await fn(c);
+    const held = txnPausePoint("${BEFORE_OWNED_COMMIT}");
+    if (held) await held;
+    return result;
+  });
   const marker = process.env.FLAIR_TEST_REJECT_SETTLEMENT_FILE;
   if (marker && existsSync(marker)) {
     rmSync(marker, { force: true });
@@ -1410,4 +1433,215 @@ describe("flair#3489 slice 2b-ii — rotateKey under the Agent lock", () => {
       expect(obs.admittedDuringHold, `aRotation=${aRotation}: B was not admitted during A's pause`).toBe(true);
     }
   }, 180_000);
+});
+
+interface RemovalExclusion {
+  readonly admittedDuringHold: boolean;
+  readonly a: { status: number; body: any };
+  readonly b: { status: number; body: any };
+  readonly row: any;
+}
+
+/**
+ * A status change and a removal of one id, in both orders. When A is the
+ * removal, B is the status change; otherwise A is the status change and B is a
+ * removal whose prepare ran before A, so B's version predates A's change.
+ * B's request arrives while A is held at its pause point.
+ */
+async function runRemovalExclusion(h: HarperInstance, dir: string, aRemoval: boolean): Promise<RemovalExclusion> {
+  const id = aRemoval ? "agent-s2b-rr-remove-first" : "agent-s2b-rr-status-first";
+  await seedAgentAt(h, id, { kind: "agent", status: "active", publicKey: seededKey(1) });
+  let preparedVersion: string | undefined;
+  if (!aRemoval) {
+    const prepared = await mutateAt(h, { op: "prepare", id, for: "remove" });
+    if (prepared.status !== 200 || typeof prepared.body?.version !== "string") {
+      throw new Error(`fixture: prepare answered ${prepared.status} ${JSON.stringify(prepared.body)}`);
+    }
+    preparedVersion = prepared.body.version;
+  }
+  const version = await rowVersionAt(h, id);
+  const point = aRemoval ? "agent-admin-mutation-remove-after-read" : STAGE_POINT["after-read"];
+  clearPoint(dir, point);
+  clearPoint(dir, LOCK_ARRIVED);
+  clearPoint(dir, LOCK_ADMITTED);
+  armPoint(dir, point);
+
+  const aCommand = aRemoval ? { op: "remove", id, expectedVersion: version } : { op: "status", id, status: "deactivated" };
+  const bCommand = aRemoval
+    ? { op: "status", id, status: "deactivated" }
+    : { op: "remove", id, expectedVersion: preparedVersion };
+  const aPending = mutateAt(h, aCommand);
+  if (!(await waitFor(markerPath(dir, `paused.${point}`), 20_000))) throw new Error("fixture: A never paused");
+
+  armPoint(dir, LOCK_ARRIVED);
+  const bPending = mutateAt(h, bCommand);
+  if (!(await waitFor(markerPath(dir, `paused.${LOCK_ARRIVED}`), 10_000))) throw new Error("fixture: B never reached the lock");
+
+  armPoint(dir, LOCK_ADMITTED);
+  writeFileSync(markerPath(dir, `go.${LOCK_ARRIVED}`), "");
+  if ((await waitForText(markerPath(dir, `released.${LOCK_ARRIVED}`), 10_000)) !== "go") throw new Error("fixture: B's arrival was not released");
+  const admittedDuringHold = await waitFor(markerPath(dir, `paused.${LOCK_ADMITTED}`), ADMISSION_WINDOW_MS);
+  if (admittedDuringHold) writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
+
+  writeFileSync(markerPath(dir, `go.${point}`), "");
+  const a = await aPending;
+  if (!admittedDuringHold) {
+    if (!(await waitFor(markerPath(dir, `paused.${LOCK_ADMITTED}`), 10_000))) throw new Error("fixture: B was never admitted after A's release");
+    writeFileSync(markerPath(dir, `go.${LOCK_ADMITTED}`), "");
+    if ((await waitForText(markerPath(dir, `released.${LOCK_ADMITTED}`), 10_000)) !== "go") throw new Error("fixture: B's admission was not released");
+  }
+  const b = await bPending;
+  return { admittedDuringHold, a, b, row: await storedAgentAt(h, id) };
+}
+
+describe("flair#3489 slice 2b-ii — remove under the Agent lock", () => {
+  test("a held id refuses the removal with agent_busy and deletes nothing", async () => {
+    const id = "agent-s2b-remove-busy";
+    await seedAgent(id, { kind: "agent", status: "active", publicKey: seededKey(1) });
+    const version = await rowVersionAt(main(), id);
+    const before = await storedAgent(id);
+    const point = STAGE_POINT["after-read"];
+    clearPoint(pauseDir, point);
+    armPoint(pauseDir, point);
+    const held = mutate({ op: "status", id, status: "deactivated" });
+    try {
+      if (!(await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000))) throw new Error("fixture: the holder never paused");
+      const refused = await mutate({ op: "remove", id, expectedVersion: version });
+      expect(refused.status, JSON.stringify(refused.body)).toBe(503);
+      expect(refused.body.error).toBe("agent_busy");
+      expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
+      expect(await rowVersionAt(main(), id), "the stored version is unchanged").toBe(version);
+    } finally {
+      writeFileSync(markerPath(pauseDir, `go.${point}`), "");
+    }
+    const holder = await held;
+    expect(holder.status, "the holder outlived its hold limit").toBe(503);
+  }, 90_000);
+
+  test("a status change then a removal prepared before it: B is not admitted during the sampled window of A's pause, answers 409 and leaves the row stored with A's status", async () => {
+    const obs = await runRemovalExclusion(main(), pauseDir, false);
+    expect(obs.admittedDuringHold, "B was admitted during A's pause").toBe(false);
+    expect(obs.a.status, JSON.stringify(obs.a.body)).toBe(200);
+    expect(obs.b.status, JSON.stringify(obs.b.body)).toBe(409);
+    expect(obs.b.body.error).toBe("stored_row_changed");
+    expect(obs.row.status, "A's status is stored").toBe("deactivated");
+  }, 90_000);
+
+  test("a removal then a status change of the same id: B is not admitted during the sampled window of A's pause, the row is deleted and the later status finds none", async () => {
+    const obs = await runRemovalExclusion(main(), pauseDir, true);
+    expect(obs.admittedDuringHold, "B was admitted during A's pause").toBe(false);
+    expect(obs.a.status, JSON.stringify(obs.a.body)).toBe(200);
+    expect(obs.a.body.effect).toBe("deleted");
+    expect(obs.b.status, JSON.stringify(obs.b.body)).toBe(404);
+    expect(obs.b.body.error).toBe("agent_not_found");
+    expect(obs.row, "the row is gone").toBeUndefined();
+  }, 90_000);
+
+  test("a removal with a wrong expectedVersion answers 409 and leaves the row unchanged", async () => {
+    const id = "agent-s2b-remove-stale";
+    const oldUpdatedAt = "2000-01-01T00:00:00.000Z";
+    await seedAgent(id, { kind: "agent", status: "active", publicKey: seededKey(1), updatedAt: oldUpdatedAt });
+    const version = await rowVersionAt(main(), id);
+    const before = await storedAgent(id);
+    const refused = await mutate({ op: "remove", id, expectedVersion: String(Number(version) + 1) });
+    expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+    expect(refused.body.error).toBe("stored_row_changed");
+    expect(await storedAgent(id), "the whole row is unchanged").toEqual(before);
+    expect(await rowVersionAt(main(), id), "the stored version is unchanged").toBe(version);
+  }, 60_000);
+
+  test("a removal of a fenced id is admitted (the administrator DELETE exemption)", async () => {
+    const id = "agent-s2b-remove-fenced";
+    await seedAgent(id, { kind: "agent", status: "active", publicKey: seededKey(1) });
+    const version = await rowVersionAt(main(), id);
+    expect(await run({ op: "mark", id })).toEqual({ marked: true });
+    const removed = await mutate({ op: "remove", id, expectedVersion: version });
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect(removed.body.effect).toBe("deleted");
+    expect(await storedAgent(id), "the row is gone").toBeUndefined();
+  }, 60_000);
+
+  test("negative control: with acquisition disabled, B is admitted during A's pause in both removal orders", async () => {
+    const h = freeHarper;
+    if (!h) throw new Error("fixture: the control instance did not start");
+    for (const aRemoval of [false, true]) {
+      const obs = await runRemovalExclusion(h, freePauseDir, aRemoval);
+      expect(obs.admittedDuringHold, `aRemoval=${aRemoval}: B was not admitted during A's pause`).toBe(true);
+    }
+  }, 180_000);
+
+  test("R6: a newer write committed while the removal is held leaves the row stored and the answer is not deleted", async () => {
+    // Held after the removal's last confirmation, with its delete staged and not
+    // committed, and released within the hold limit: Harper drops the delete.
+    const h = rejectHarper;
+    if (!h) throw new Error("fixture: the fault instance did not start");
+    const id = "agent-s2b-remove-gap";
+    await seedAgentAt(h, id, { kind: "agent", status: "active", publicKey: seededKey(1) });
+    const version = await rowVersionAt(h, id);
+    armPoint(rejectPauseDir, BEFORE_OWNED_COMMIT);
+    const pending = mutateAt(h, { op: "remove", id, expectedVersion: version });
+    try {
+      if (!(await waitFor(markerPath(rejectPauseDir, `paused.${BEFORE_OWNED_COMMIT}`), 20_000))) throw new Error("fixture: the removal never paused before its commit");
+      // A newer write to the same row through the operations API, which takes no
+      // Agent lock.
+      const written = await opsAt(h, { operation: "update", database: "flair", table: "Agent", records: [{ id, name: "newer-write" }] });
+      expect(written.status, JSON.stringify(written.body)).toBe(200);
+    } finally {
+      writeFileSync(markerPath(rejectPauseDir, `go.${BEFORE_OWNED_COMMIT}`), "");
+    }
+    const response = await pending;
+    expect(response.status, JSON.stringify(response.body)).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect((await storedAgentAt(h, id))?.name, "the newer row is still stored").toBe("newer-write");
+    expect((await testResourceAt(h, { op: "fence", id })).fenced, "the id is fenced").toBe(true);
+  }, 60_000);
+
+  test("R6: an update that started before the removal and commits after its last check leaves the row stored and the answer is not deleted", async () => {
+    const h = rejectHarper;
+    if (!h) throw new Error("fixture: the fault instance did not start");
+    const id = "agent-s2b-remove-older";
+    const older = "agent-test-older-update";
+    await seedAgentAt(h, id, { kind: "agent", status: "active", publicKey: seededKey(1) });
+    const version = await rowVersionAt(h, id);
+    armPoint(rejectPauseDir, older);
+    const update = testResourceAt(h, { op: "older-update", id });
+    if (!(await waitFor(markerPath(rejectPauseDir, `paused.${older}`), 20_000))) throw new Error("fixture: the older update never paused before its commit");
+    armPoint(rejectPauseDir, BEFORE_OWNED_COMMIT);
+    const pending = mutateAt(h, { op: "remove", id, expectedVersion: version });
+    try {
+      if (!(await waitFor(markerPath(rejectPauseDir, `paused.${BEFORE_OWNED_COMMIT}`), 20_000))) throw new Error("fixture: the removal never paused before its commit");
+      writeFileSync(markerPath(rejectPauseDir, `go.${older}`), "");
+      expect(await update).toEqual({ updated: true });
+      expect((await storedAgentAt(h, id))?.name, "the older update is committed").toBe("older-write");
+    } finally {
+      writeFileSync(markerPath(rejectPauseDir, `go.${older}`), "");
+      writeFileSync(markerPath(rejectPauseDir, `go.${BEFORE_OWNED_COMMIT}`), "");
+    }
+    const response = await pending;
+    expect(response.status, JSON.stringify(response.body)).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect((await storedAgentAt(h, id))?.name, "the updated row is still stored").toBe("older-write");
+    expect((await testResourceAt(h, { op: "fence", id })).fenced, "the id is fenced").toBe(true);
+  }, 60_000);
+
+  test("R6: a row created again between the removal's commit and its read-back is not answered deleted", async () => {
+    const id = "agent-s2b-remove-again";
+    await seedAgent(id, { kind: "agent", status: "active", publicKey: seededKey(1) });
+    const version = await rowVersionAt(main(), id);
+    const point = "agent-admin-mutation-remove-settled";
+    armPoint(pauseDir, point);
+    const pending = mutate({ op: "remove", id, expectedVersion: version });
+    try {
+      if (!(await waitFor(markerPath(pauseDir, `paused.${point}`), 20_000))) throw new Error("fixture: the removal never paused after its commit");
+      expect(await storedAgent(id), "the removal is committed").toBeUndefined();
+      await seedAgent(id, { kind: "agent", status: "active", publicKey: seededKey(2) });
+    } finally {
+      writeFileSync(markerPath(pauseDir, `go.${point}`), "");
+    }
+    const response = await pending;
+    expect(response.status, JSON.stringify(response.body)).toBe(503);
+    expect(response.body.error).toBe("write_outcome_unknown");
+    expect((await storedAgent(id))?.publicKey, "the row created again is still stored").toBe(seededKey(2));
+    expect((await run({ op: "fence", id })).fenced, "the id is fenced").toBe(true);
+  }, 60_000);
 });

@@ -1232,6 +1232,14 @@ jobs:
             "a rotation then a status change of the same id: B is not admitted during the sampled window of A's pause after its basis read, and both writes survive" \
             "a wrong expectedVersion answers 409 and leaves the row unchanged" \
             "a rotation whose prepare found no row answers 404 agent_not_found" \
+            "a held id refuses the removal with agent_busy and deletes nothing" \
+            "a status change then a removal prepared before it: B is not admitted during the sampled window of A's pause, answers 409 and leaves the row stored with A's status" \
+            "a removal then a status change of the same id: B is not admitted during the sampled window of A's pause, the row is deleted and the later status finds none" \
+            "a removal with a wrong expectedVersion answers 409 and leaves the row unchanged" \
+            "a removal of a fenced id is admitted (the administrator DELETE exemption)" \
+            "negative control: with acquisition disabled, B is admitted during A's pause in both removal orders" \
+            "R6: a newer write committed while the removal is held leaves the row stored and the answer is not deleted" \
+            "R6: a row created again between the removal's commit and its read-back is not answered deleted" \
             "negative control: with acquisition disabled, B is admitted during the sampled window of A's pause in both orders"
           node scripts/ci/check-agent-write-lane.mjs report "$creation_report" \
             "an empty instance answers bootstrap for agentAdd and no mode for addPrincipal" \
