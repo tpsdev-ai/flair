@@ -19,7 +19,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join, sep } from "node:path";
 import nacl from "tweetnacl";
 import * as render from "../render.js";
-import { defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
+import { boundServerText, defaultKeysDir, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions } from "../lib/auth-resolve.js";
 import {
   resolveAgentKeyPath,
   loadEd25519PrivateKeyFromFile,
@@ -61,9 +61,11 @@ import { isAgentKindInput } from "../lib/principal-kind.js";
 import { AgentKeyPathRefusal } from "../lib/key-dir.js";
 import { createAgentKeyFile, ensureAgentKeysDir, type KeyFileIdentity } from "../lib/agent-key-file.js";
 import { proveLocalInstancePair, type LocalInstancePairProof } from "../lib/local-instance-pair.js";
+import { resolveLocalDeleteInstance } from "../lib/local-delete-instance.js";
 import {
   insertAgentViaAdminMutation,
   prepareAgentCreation,
+  prepareAgentRemoval,
   recheckCommandFor,
   removeAgentViaAdminMutation,
   serverUpgradeRequiredText,
@@ -134,10 +136,10 @@ function b64url(bytes: Uint8Array): string {
 // server-side registration row exists to list — see MCPClientMetadata.ts's
 // own header), so `flair mcp list` reads local state by construction, not
 // by convenience. `flair mcp revoke`'s actual credential-kill IS server-side
-// (DELETE the backing Agent record via the admin-authenticated ops API,
-// requiring the server's ack), matching Sherlock's binding condition: local
-// key-file cleanup happens ONLY after that ack succeeds, never before, and
-// never at all if the server call fails.
+// (the server's administrator command removes the backing Agent record),
+// matching Sherlock's binding condition: local key files and the manifest
+// entry go ONLY after the server confirmed the deletion, or answered 404 on
+// the instance that publishes the entry's issuer. Any other answer keeps them.
 
 export interface McpClientManifestEntry {
   name: string;
@@ -823,6 +825,8 @@ export interface McpRevokeParams {
   name: string;
   manifestPath: string;
   opsPortOrUrl: number | string;
+  /** The proven served origin of the target instance. */
+  httpUrl: string;
   adminUser: string;
   adminPass: string;
   keepKeys?: boolean;
@@ -834,18 +838,62 @@ export interface McpRevokeDeps extends McpManifestFileDeps {
   writeManifestData?: (fd: number, data: string) => void;
 }
 
+export interface McpRevokeResult {
+  entry: McpClientManifestEntry;
+  /** `deleted`: the server confirmed the row's removal. `absent`: 404 on an
+   *  instance that publishes this entry's issuer, so local cleanup finished. */
+  outcome: "deleted" | "absent";
+  /** False when neither the public key file nor the entry carried a key to compare. */
+  keyCompared: boolean;
+  /** Key files the cleanup could not delete; empty with `keepKeys`. */
+  keyFilesLeft: string[];
+}
+
+/** An issuer's comparison form: a trailing slash does not tell two apart, a path does. */
+function canonicalIssuer(value: string): string {
+  try {
+    return new URL(value).href.replace(/\/+$/, "");
+  } catch {
+    return value.replace(/\/+$/, "");
+  }
+}
+
+/** The public key to compare, from the entry's key file, else its recorded key. */
+function expectedPublicKeyFor(entry: McpClientManifestEntry): string | undefined {
+  try {
+    const bytes = readFileSync(entry.pubKeyFile);
+    if (bytes.length === 32) return b64url(new Uint8Array(bytes));
+  } catch {
+    // Use the manifest's recorded key.
+  }
+  return entry.publicKey || undefined;
+}
+
+/** The issuer the proven local instance publishes in its own AS metadata, or null. A redirect is no answer. */
+async function servedIssuerOf(fetchImpl: typeof fetch, httpUrl: string): Promise<string | null> {
+  try {
+    const res = await fetchImpl(`${httpUrl}/.well-known/oauth-authorization-server`, {
+      headers: { Accept: "application/json" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { issuer?: unknown };
+    return typeof body?.issuer === "string" && body.issuer.length > 0 ? body.issuer : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Core, testable `flair mcp revoke` orchestration. SERVER-SIDE ack is
- * mandatory before any local mutation: the Agent record backing this
- * client's CIMD identity is DELETEd via the admin-authenticated ops API
- * first; only a 2xx response ("ack") triggers local key-file deletion and
- * manifest cleanup. A network error or non-2xx leaves everything local
- * untouched and throws — the caller (CLI action) reports a clear failure
- * and exits non-zero. This mirrors `agent remove`'s existing
- * delete-then-cleanup ordering.
+ * Core, testable `flair mcp revoke` orchestration. One `prepare` for `remove`,
+ * then one version-bound `remove`; the key files go only after the server
+ * confirms the deletion. A 404 finishes local cleanup only when the proven
+ * target publishes this entry's issuer; every other failure keeps the
+ * keys and the manifest entry.
  */
-export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDeps = {}): Promise<McpClientManifestEntry> {
-  const { name, manifestPath, opsPortOrUrl, adminUser, adminPass, keepKeys } = params;
+export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDeps = {}): Promise<McpRevokeResult> {
+  const { name, manifestPath, opsPortOrUrl, httpUrl, adminUser, adminPass, keepKeys } = params;
   const fetchImpl = deps.fetchImpl ?? fetch;
 
   checkManifestDir(dirname(manifestPath));
@@ -857,58 +905,136 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   }
 
   const opsUrl = typeof opsPortOrUrl === "number" ? `http://127.0.0.1:${opsPortOrUrl}/` : `${opsPortOrUrl.replace(/\/$/, "")}/`;
-  const authHeader = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+  const target = { httpUrl: httpUrl.replace(/\/+$/, ""), opsUrl, adminUser, adminPass };
+  const origin = new URL(target.httpUrl).origin;
+  const entryIssuer = canonicalIssuer(entry.issuer);
+  const id = entry.agentId;
+  const expectedPublicKey = expectedPublicKeyFor(entry);
+  const again = `Run \`flair mcp revoke ${name}\` again with the same options.`;
 
-  let delRes: Response;
-  try {
-    delRes = await fetchImpl(opsUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: authHeader },
-      body: JSON.stringify({ operation: "delete", database: "flair", table: "Agent", ids: [entry.agentId] }),
-    });
-  } catch (err: any) {
-    throw new Error(
-      `Server-side revoke failed: could not reach the operations API to delete Agent '${entry.agentId}' ` +
-        `(${err?.message ?? err}). Nothing was deleted locally — retry once the instance is reachable.`,
-    );
-  }
-  if (!delRes.ok) {
-    const text = await delRes.text().catch(() => "");
-    throw new Error(
-      `Server-side revoke failed (HTTP ${delRes.status}) deleting Agent '${entry.agentId}': ${text}. ` +
-        `Nothing was deleted locally.`,
-    );
-  }
-
-  // Server ack received — now safe to clean up locally.
-  const removedKeyPaths: string[] = [];
-  if (!keepKeys) {
-    const { unlinkSync } = await import("node:fs");
-    for (const p of [entry.keyFile, entry.pubKeyFile]) {
-      if (p && existsSync(p)) {
+  const finishLocalCleanup = (outcome: McpRevokeResult["outcome"]): McpRevokeResult => {
+    const removedKeyPaths: string[] = [];
+    const keyFilesLeft: string[] = [];
+    if (!keepKeys) {
+      for (const p of [entry.keyFile, entry.pubKeyFile]) {
+        if (!p || !existsSync(p)) continue;
         try {
           unlinkSync(p);
           removedKeyPaths.push(p);
-        } catch { /* best effort */ }
+        } catch {
+          keyFilesLeft.push(p);
+        }
       }
     }
-  }
-  try {
-    writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
-  } catch (err) {
-    const keyStatus = keepKeys
-      ? "Local key files were kept (--keep-keys)."
-      : removedKeyPaths.length > 0
-        ? `Removed local key files: ${removedKeyPaths.join(", ")}.`
-        : "No local key files were removed.";
-    const detail = err instanceof Error ? err.message : String(err);
+    try {
+      writeMcpClientManifest(manifestPath, manifest.filter((e) => e.name !== name), deps);
+    } catch (error) {
+      const keyStatus = keepKeys
+        ? "Local key files were kept (--keep-keys)."
+        : (removedKeyPaths.length > 0
+            ? `Removed local key files: ${removedKeyPaths.join(", ")}.`
+            : "No local key files were removed.") +
+          (keyFilesLeft.length > 0 ? ` Could not remove: ${keyFilesLeft.join(", ")}.` : "");
+      const detail = error instanceof Error ? error.message : String(error);
+      // The next run finds no row, so it finishes only where the issuer matches.
+      const otherIssuer = outcome === "deleted"
+        ? ` If that run cannot confirm ${entryIssuer} as this instance's issuer, remove the entry '${name}' from the manifest yourself.`
+        : "";
+      throw new Error(
+        `Agent '${id}' ${outcome === "deleted" ? "was deleted" : "does not exist"} on ${origin}. ` +
+          `Updating manifest ${manifestPath} failed (${detail}). ${keyStatus} ` +
+          `The manifest still needs updating: correct that, then run \`flair mcp revoke ${name}\` again with the same options.${otherIssuer}`,
+        { cause: error },
+      );
+    }
+    return { entry, outcome, keyCompared: expectedPublicKey !== undefined, keyFilesLeft };
+  };
+
+  // A 404 finishes local cleanup only for the instance that publishes this
+  // entry's issuer, read from the proven target's own metadata.
+  const finishAsAbsent = async (): Promise<McpRevokeResult> => {
+    const servedIssuer = await servedIssuerOf(fetchImpl, target.httpUrl);
+    if (servedIssuer === null) {
+      throw new Error(
+        `Agent '${id}' was not found on ${origin}, but that instance did not answer with OAuth metadata that names an issuer, ` +
+          `so this CLI cannot tell whether ${entryIssuer} is its own. The manifest entry and key files were kept. ` +
+          `Revoke against the instance that granted it (${entryIssuer}).`,
+      );
+    }
+    if (canonicalIssuer(servedIssuer) !== entryIssuer) {
+      throw new Error(
+        `Agent '${id}' was not found on ${origin}, but that instance publishes ${boundServerText(servedIssuer)} as its issuer, not ${entryIssuer}. ` +
+          `The manifest entry and key files were kept. Revoke against the instance that granted it (${entryIssuer}).`,
+      );
+    }
+    return finishLocalCleanup("absent");
+  };
+
+  /** A proven refusal of either request: it changed nothing. */
+  const refusal = ({ status, code }: { status: number; code: string }): Error =>
+    new Error(
+      `Server-side revoke refused (HTTP ${status} ${code}). Nothing was deleted on the server or locally. ` +
+        (status === 403 ? "This code refers to the calling administrator, not to this Agent. " : "") +
+        `This request did not delete the row. ${again}`,
+    );
+
+  const prepared = await prepareAgentRemoval(target, id);
+  if (prepared.kind === "upgrade_required") {
     throw new Error(
-      `The server acknowledged the delete request for Agent '${entry.agentId}' (HTTP ${delRes.status}). Updating manifest ${manifestPath} failed (${detail}). ${keyStatus} The manifest still needs updating.`,
-      { cause: err },
+      `${serverUpgradeRequiredText(target.httpUrl, "prepare", "revoke the machine client there")} ` +
+        "The client stays active there until the instance is upgraded and this revoke has run again; deleting its key files here only removes this copy. " +
+        `Before the upgrade, \`flair principal disable --ops-port ${new URL(opsUrl).port} ${id}\` deactivates its Agent: the instance's /mcp surface then refuses ` +
+        "the tool calls of a token whose subject is linked to that Agent. It does not withdraw the client's metadata document.",
+    );
+  }
+  if (prepared.kind === "not_sent") {
+    throw new Error(
+      `The revoke of Agent '${id}' was not sent (${prepared.remedy ?? prepared.refusal ?? "the request was not sent"}); ` +
+        "nothing was deleted on the server or locally.",
+    );
+  }
+  if (prepared.kind === "refused") {
+    if (prepared.code === "agent_not_found") return finishAsAbsent();
+    throw refusal(prepared);
+  }
+  if (prepared.kind !== "prepared") {
+    // An unconfirmed preparation changes nothing and sets no fence.
+    throw new Error(
+      `Could not confirm the revoke's preparation of Agent '${id}' (${prepared.observed}); nothing was deleted. ${again}`,
     );
   }
 
-  return entry;
+  const removal = await removeAgentViaAdminMutation(target, id, prepared.version, expectedPublicKey);
+  if (removal.kind === "refused") {
+    if (removal.code === "agent_not_found") return finishAsAbsent();
+    if (removal.code !== "stored_row_changed") throw refusal(removal);
+    // One code answers both a moved version and another public key.
+    throw new Error(
+      expectedPublicKey === undefined
+        ? `The row changed while this command ran; nothing was deleted. ${again}`
+        : `The row changed while this command ran, or it holds another public key than this client's (${expectedPublicKey}); nothing was deleted. ` +
+          `${again} If it is refused again, compare the stored key with \`FLAIR_URL=${target.httpUrl}/ flair agent show ${id} --json\`: ` +
+          "a row with another key is not the one this client was granted, or its key was replaced since.",
+    );
+  }
+  if (removal.kind === "not_sent") {
+    throw new Error(
+      `The revoke request was not sent (${removal.remedy ?? removal.refusal ?? "the request was not sent"}); ` +
+        "nothing was deleted on the server or locally.",
+    );
+  }
+  if (removal.kind !== "deleted") {
+    const recheck = removal.observed === "HTTP 503 write_outcome_unknown"
+      ? `\nInspect the principal's state, then recheck on the same worker: ${recheckCommandFor(id, recoveryHint(target.httpUrl, opsUrl), adminUser)}\n` +
+        "If the row is absent and fenced, inspect the outcome before restarting the worker."
+      : "";
+    throw new Error(
+      `The revoke of Agent '${id}' could not be confirmed (${removal.observed}); the row may or may not exist. ` +
+        `Key files and manifest entry were kept. Deleting this client's two key files at ${entry.keyFile} and ${entry.pubKeyFile} disables this copy; the Agent row is not removed by that. ${again}${recheck}`,
+    );
+  }
+
+  return finishLocalCleanup("deleted");
 }
 
 // ─── flair mcp enable / disable / status ────────────────────────────────────
@@ -1294,7 +1420,7 @@ export function register(program: Command): void {
   addAdminPassOptions(
     mcp
       .command("revoke <name>")
-      .description("Server-side revoke a granted machine client (deletes its backing Agent record), then clean up locally.")
+      .description("Server-side revoke a granted machine client through the server's administrator command (removes its Agent record), then clean up locally.")
       .option("--manifest <path>", "Path to the local machine-client manifest (else ~/.flair/mcp-clients.json)"),
     "Admin password (or set FLAIR_ADMIN_PASS)",
   )
@@ -1330,18 +1456,41 @@ export function register(program: Command): void {
       }
 
       const manifestPath: string = opts.manifest ?? defaultMcpClientManifestPath();
-      const opsPort = resolveOpsPort(opts);
+      const adminUser = resolveAdminUser(opts.adminUser);
+      // The administrator command needs the instance's served HTTP origin, so
+      // prove the HTTP/operations pair names one local instance before the
+      // first write.
+      const authorization = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
+      let instance: { opsUrl: string; baseUrl: string };
+      try {
+        instance = await resolveLocalDeleteInstance(opts, resolveOpsPort, authorization);
+      } catch (err: any) {
+        console.error(`Error: ${err.message}`);
+        process.exit(1);
+      }
 
       try {
-        await revokeMcpClient({
+        const result = await revokeMcpClient({
           name,
           manifestPath,
-          opsPortOrUrl: opsPort,
-          adminUser: resolveAdminUser(opts.adminUser),
+          opsPortOrUrl: Number(new URL(instance.opsUrl).port),
+          httpUrl: instance.baseUrl,
+          adminUser,
           adminPass,
           keepKeys: !!opts.keepKeys,
         });
-        console.log(`${render.icons.ok} Machine client '${name}' revoked (server-side Agent record deleted${opts.keepKeys ? "; local keys kept" : " and local keys removed"}).`);
+        const { entry, keyFilesLeft } = result;
+        const left = keyFilesLeft.length > 0 ? `could not remove ${keyFilesLeft.join(", ")}: delete them yourself` : "";
+        if (result.outcome === "absent") {
+          console.log(`Agent '${entry.agentId}' does not exist on ${instance.baseUrl}; nothing was deleted there. ${left ? `The manifest entry was removed; ${left}` : "Local cleanup finished"}.`);
+        } else {
+          const keys = opts.keepKeys ? "; local keys kept" : left ? `; ${left}` : " and local keys removed";
+          console.log(`${render.icons.ok} Machine client '${name}' revoked (server-side Agent record deleted${keys}).`);
+          console.log(`Memory and Soul rows stored under '${entry.agentId}' were not removed.`);
+          if (!result.keyCompared) {
+            console.log("The stored key could not be compared: neither the client's public key file nor its manifest entry held one.");
+          }
+        }
       } catch (err: any) {
         console.error(`${render.icons.error} ${err.message}`);
         process.exit(1);

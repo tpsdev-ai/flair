@@ -1053,6 +1053,22 @@ describe("the machine-client insert and the key-bound removal", () => {
     }
   });
 
+  test.each([
+    [404, "no_such_route"],
+    [400, "invalid_agent_command"],
+    [408, "request_timeout"],
+    [429, "too_many_requests"],
+  ])("a removal answered HTTP %d %s, outside the closed refusals, is not a proven refusal", async (status, code) => {
+    const restore = simulateProvableInstances();
+    const spy = spyOn(globalThis, "fetch").mockImplementation((async () => json(status, { error: code })) as unknown as typeof fetch);
+    try {
+      expect((await removeAgentViaAdminMutation(target, "mcp-a", "9")).kind).toBe("unconfirmed");
+    } finally {
+      spy.mockRestore();
+      restore();
+    }
+  });
+
   test("the removal carries the expected key only when one was read", async () => {
     const restore = simulateProvableInstances();
     const sent: any[] = [];

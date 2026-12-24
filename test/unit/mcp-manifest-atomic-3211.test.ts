@@ -39,8 +39,14 @@ function operations() {
   const committed = new Set<string>();
   const deleted: string[] = [];
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    if (String(_url).includes(".well-known/oauth-authorization-server")) {
+      return Response.json({ issuer: "https://flair.example.test" });
+    }
     const body = JSON.parse(String(init?.body));
     if (body.op === "prepare") {
+      if (body.for === "remove") {
+        return Response.json({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "1" });
+      }
       return Response.json({ op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "mcpClient", version: null });
     }
     if (body.op === "insertAgent") {
@@ -108,7 +114,7 @@ function expectNoTemp() {
 async function revokeEarlier(fetchImpl: typeof fetch) {
   expect(readMcpClientManifest(manifestPath).map(entry => entry.name)).toEqual(earlier);
   for (const name of earlier) {
-    expect((await revokeMcpClient(params(name), { fetchImpl })).name).toBe(name);
+    expect((await revokeMcpClient(params(name), { fetchImpl })).entry.name).toBe(name);
     expect(readMcpClientManifest(manifestPath).some(entry => entry.name === name)).toBe(false);
     expect(existsSync(join(keysDir, `${name}.key`))).toBe(false);
     expect(existsSync(join(keysDir, `${name}.pub`))).toBe(false);
@@ -478,31 +484,32 @@ describe("MCP manifest atomic replacement", () => {
     const seededManifest = join(seededDir, "mcp-clients.json");
     writeFileSync(seededManifest, ops.bytes, { mode: 0o600 });
     const currentUid = process.getuid!();
-    const lateRefusalFetch = (async (url: unknown, init?: RequestInit) => {
+    // The administrator command sends through globalThis.fetch, not through fetchImpl.
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
       const res = await ops.fetchImpl(url as RequestInfo | URL, init);
-      setManifestComponentOwnerForTests((p) => (p === seededDir || p === realpathSync.native(seededDir) ? currentUid + 1 : undefined));
+      if (JSON.parse(String(init?.body)).op === "remove") {
+        setManifestComponentOwnerForTests((p) => (p === seededDir || p === realpathSync.native(seededDir) ? currentUid + 1 : undefined));
+      }
       return res;
     }) as typeof fetch;
 
     let caught: unknown;
     try {
-      await revokeMcpClient({ ...params(earlier[0]), manifestPath: seededManifest }, { fetchImpl: lateRefusalFetch });
+      await revokeMcpClient({ ...params(earlier[0]), manifestPath: seededManifest }, { fetchImpl: ops.fetchImpl });
     } catch (err) {
       caught = err;
     }
     expect(caught).toBeInstanceOf(Error);
     const err = caught as Error & { cause?: unknown };
     const [entry] = JSON.parse(ops.bytes.toString()) as McpClientManifestEntry[];
-    expect(err.message).toContain(
-      `The server acknowledged the delete request for Agent '${entry.agentId}' (HTTP 200).`
-    );
+    expect(err.message).toStartWith(`Agent '${entry.agentId}' was deleted on http://127.0.0.1:8123. Updating manifest ${seededManifest} failed (`);
     expect(err.message).toContain(
       `Removed local key files: ${entry.keyFile}, ${entry.pubKeyFile}.`
     );
     expect(readdirSync(keysDir).sort()).toEqual(
       earlier.slice(1).flatMap(n => [`${n}.key`, `${n}.pub`]).sort()
     );
-    expect(err.message).toContain("The manifest still needs updating.");
+    expect(err.message).toContain(`The manifest still needs updating: correct that, then run \`flair mcp revoke ${entry.name}\` again with the same options.`);
     expect(err.cause).toBeInstanceOf(Error);
     expect((err.cause as Error).message).toContain("is not owned by the current user");
     expect(readFileSync(seededManifest)).toEqual(ops.bytes);
@@ -757,7 +764,7 @@ describe("MCP manifest atomic replacement", () => {
     }
   });
 
-  test("CLI mcp revoke uses custom --manifest and refuses a non-directory parent before ops calls (#3329)", async () => {
+  test("CLI mcp revoke uses custom --manifest and refuses a non-directory parent before any command to the server (#3329)", async () => {
     const fileParent = join(root, "regular-parent-cli-revoke");
     writeFileSync(fileParent, "occupied");
     const customManifest = join(fileParent, "mcp-clients.json");
@@ -778,9 +785,18 @@ describe("MCP manifest atomic replacement", () => {
             token_endpoint_auth_methods_supported: ["none"],
           });
         }
+        // The command proves its HTTP/operations pair with one configuration read.
+        if (JSON.parse(String(init?.body)).operation === "get_configuration") {
+          return Response.json({ http: { port: 8123 }, operationsApi: { network: { port: 19925 } } });
+        }
         opsCalls++;
         return Response.json({ deleted_hashes: [], skipped_hashes: [] });
       }) as typeof fetch;
+      setInstancePairOsReadsForTests({
+        listeners: () => ({ kind: "listeners" as const, pids: [4242] }),
+        birth: () => ({ kind: "birth" as const, id: "4242@100" }),
+        commandLine: () => "node /tmp/x/node_modules/harper/dist/bin/harper.js",
+      });
       console.error = (...args: unknown[]) => { stderrLines.push(args.map(String).join(" ")); };
       process.exit = ((code: number) => { throw new Error(`exit:${code}`); }) as typeof process.exit;
 
@@ -799,6 +815,7 @@ describe("MCP manifest atomic replacement", () => {
       expect(stderrLines.join("\n")).toContain("is not a directory");
       expect(opsCalls).toBe(0);
     } finally {
+      setInstancePairOsReadsForTests(null);
       globalThis.fetch = prevFetch;
       console.error = prevError;
       process.exit = prevExit;

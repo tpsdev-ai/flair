@@ -115,6 +115,14 @@ function mockOpsFetch(opts: {
   deleteResultBody?: unknown;
   deleteResultStatus?: number;
   networkErrorOnDelete?: boolean;
+  /** A typed prepare refusal `{status, code}` (2c-i revoke table). */
+  prepareRefusal?: { status: number; code: string };
+  /** A typed remove refusal `{status, code}` (2c-i revoke table). */
+  removeRefusal?: { status: number; code: string };
+  /** The issuer the instance's AS metadata document publishes. */
+  metadataIssuer?: string | null;
+  /** Serve no AS metadata at all. */
+  metadataUnreachable?: boolean;
   /** A typed refusal of the `prepare` command. */
   failPrepare?: { status: number; error: string };
   /** An answer of the `prepare` command that no Flair route wrote. */
@@ -128,16 +136,32 @@ function mockOpsFetch(opts: {
   const calls: any[] = [];
   const committed = new Set<string>();
   const fetchImpl = (async (_url: any, init?: RequestInit) => {
+    if (String(_url).includes(".well-known/oauth-authorization-server")) {
+      if (opts.metadataUnreachable) throw new TypeError("fetch failed: connection refused");
+      return new Response(JSON.stringify({ issuer: opts.metadataIssuer === null ? undefined : opts.metadataIssuer ?? ISSUER }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
     const body = JSON.parse(String(init?.body ?? "{}"));
     calls.push(body);
     // 2c-i: the grant reaches the Agent table through the administrator command.
     if (body.op === "prepare") {
+      if (opts.prepareRefusal !== undefined) {
+        return new Response(JSON.stringify({ error: opts.prepareRefusal.code }), {
+          status: opts.prepareRefusal.status, headers: { "Content-Type": "application/json" },
+        });
+      }
       if (opts.failPrepare !== undefined) {
         return new Response(JSON.stringify({ error: opts.failPrepare.error }), {
           status: opts.failPrepare.status, headers: { "Content-Type": "application/json" },
         });
       }
       if (opts.untypedPrepareStatus !== undefined) return new Response("Not found\n", { status: opts.untypedPrepareStatus });
+      if (body.for === "remove") {
+        return new Response(JSON.stringify({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "7" }), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
       return new Response(JSON.stringify({ op: "prepare", for: body.for, id: body.id, protocol: 1, mode: "mcpClient", version: null }), {
         status: 200, headers: { "Content-Type": "application/json" },
       });
@@ -174,6 +198,11 @@ function mockOpsFetch(opts: {
       return new Response(JSON.stringify(answer), { status: 200 });
     }
     if (body.op === "remove") {
+      if (opts.removeRefusal !== undefined) {
+        return new Response(JSON.stringify({ error: opts.removeRefusal.code }), {
+          status: opts.removeRefusal.status, headers: { "Content-Type": "application/json" },
+        });
+      }
       if (opts.networkErrorOnDelete) throw new TypeError("fetch failed: connection refused");
       if (opts.failDelete) return new Response("delete failed", { status: 500 });
       if (opts.deleteResultBody !== undefined) {
@@ -1393,9 +1422,9 @@ describe("flair mcp grant CLI — recovery advice wiring (flair#3077)", () => {
   });
 });
 
-// ─── revoke: server-ack requirement ─────────────────────────────────────────
+// ─── revoke: the 2c-i removal table ─────────────────────────────────────────
 
-describe("revokeMcpClient — server-ack requirement", () => {
+describe("revokeMcpClient — the 2c-i removal table", () => {
   async function granted(name: string, fetchImpl: typeof fetch): Promise<McpClientManifestEntry> {
     const { entry } = await grantMcpClient(
       { name, keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret" },
@@ -1403,58 +1432,311 @@ describe("revokeMcpClient — server-ack requirement", () => {
     );
     return entry;
   }
+  const params = (name: string, extra: Record<string, unknown> = {}) => ({
+    name, manifestPath, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123",
+    adminUser: "admin", adminPass: "s3cret", ...extra,
+  });
+  /** Leave the entry as one written before the key was recorded, with its public key file gone. */
+  function forgetKey(entry: McpClientManifestEntry): void {
+    const entries = readMcpClientManifest(manifestPath).map(({ publicKey: _omit, ...rest }) => rest);
+    writeFileSync(manifestPath, JSON.stringify(entries), { mode: 0o600 });
+    unlinkSync(entry.pubKeyFile);
+  }
 
-  test("happy path: server ack (2xx) → key files deleted, manifest entry removed", async () => {
-    const grantFetch = mockOpsFetch();
-    const entry = await granted("to-revoke", grantFetch.fetchImpl);
-    expect(existsSync(entry.keyFile)).toBe(true);
+  test("deleted: prepare then one version-bound remove carrying the key file's key; keys and entry go", async () => {
+    const entry = await granted("to-revoke", mockOpsFetch().fetchImpl);
+    const key = readFileSync(entry.pubKeyFile).toString("base64url");
 
     const { fetchImpl: revokeFetch, calls } = mockOpsFetch();
-    const revoked = await revokeMcpClient(
-      { name: "to-revoke", manifestPath, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
-      { fetchImpl: revokeFetch },
-    );
+    const revoked = await revokeMcpClient(params("to-revoke"), { fetchImpl: revokeFetch });
 
-    expect(revoked.name).toBe("to-revoke");
-    expect(calls).toEqual([{ operation: "delete", database: "flair", table: "Agent", ids: ["to-revoke"] }]);
+    expect(revoked.outcome).toBe("deleted");
+    expect(revoked.keyCompared).toBe(true);
+    expect(calls).toEqual([
+      { op: "prepare", id: "to-revoke", for: "remove" },
+      { op: "remove", id: "to-revoke", expectedVersion: "7", expectedPublicKey: key },
+    ]);
     expect(existsSync(entry.keyFile)).toBe(false);
     expect(existsSync(entry.pubKeyFile)).toBe(false);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
-  test("server 500 on delete → throws, local key file AND manifest entry survive untouched", async () => {
-    const grantFetch = mockOpsFetch();
-    const entry = await granted("survives", grantFetch.fetchImpl);
+  test("404 at prepare on the entry's own issuer: local cleanup finishes (exit 0)", async () => {
+    const entry = await granted("gone-at-prepare", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch({ prepareRefusal: { status: 404, code: "agent_not_found" } });
 
-    const { fetchImpl: revokeFetch } = mockOpsFetch({ failDelete: true });
-    await expect(
-      revokeMcpClient(
-        { name: "survives", manifestPath, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
-        { fetchImpl: revokeFetch },
-      ),
-    ).rejects.toThrow(/Server-side revoke failed \(HTTP 500\)/);
-
-    expect(existsSync(entry.keyFile)).toBe(true);
-    expect(existsSync(entry.pubKeyFile)).toBe(true);
-    const surviving = readMcpClientManifest(manifestPath);
-    expect(surviving).toHaveLength(1);
-    expect(surviving[0].name).toBe("survives");
+    const result = await revokeMcpClient(params("gone-at-prepare"), { fetchImpl: revokeFetch });
+    expect(result.outcome).toBe("absent");
+    expect(calls).toHaveLength(1);
+    expect(existsSync(entry.keyFile)).toBe(false);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
   });
 
-  test("network error reaching the ops API → throws, nothing deleted locally", async () => {
-    const grantFetch = mockOpsFetch();
-    const entry = await granted("net-fail", grantFetch.fetchImpl);
+  test("404 at remove on the entry's own issuer: local cleanup finishes (exit 0)", async () => {
+    const entry = await granted("gone-at-remove", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch } = mockOpsFetch({ removeRefusal: { status: 404, code: "agent_not_found" } });
 
-    const { fetchImpl: revokeFetch } = mockOpsFetch({ networkErrorOnDelete: true });
-    await expect(
-      revokeMcpClient(
-        { name: "net-fail", manifestPath, opsPortOrUrl: OPS_PORT, adminUser: "admin", adminPass: "s3cret" },
-        { fetchImpl: revokeFetch },
-      ),
-    ).rejects.toThrow(/could not reach the operations API/);
+    const result = await revokeMcpClient(params("gone-at-remove"), { fetchImpl: revokeFetch });
+    expect(result.outcome).toBe("absent");
+    expect(existsSync(entry.keyFile)).toBe(false);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
+  });
 
+  test("404 on another issuer: exit 1, the text names both origins, keys and entry kept", async () => {
+    const entry = await granted("other-issuer", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch } = mockOpsFetch({
+      prepareRefusal: { status: 404, code: "agent_not_found" },
+      metadataIssuer: "https://another.example.test",
+    });
+
+    const thrown = await revokeMcpClient(params("other-issuer"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain("http://127.0.0.1:8123");
+    expect((thrown as Error).message).toContain(ISSUER);
+    expect((thrown as Error).message).toContain("https://another.example.test");
     expect(existsSync(entry.keyFile)).toBe(true);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test("404 with no AS metadata answer: exit 1, keys and entry kept, both origins named", async () => {
+    const entry = await granted("no-metadata", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch } = mockOpsFetch({
+      prepareRefusal: { status: 404, code: "agent_not_found" }, metadataUnreachable: true,
+    });
+
+    const thrown = await revokeMcpClient(params("no-metadata"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    expect((thrown as Error).message).toContain("did not answer with OAuth metadata that names an issuer");
+    expect((thrown as Error).message).toContain("http://127.0.0.1:8123");
+    expect((thrown as Error).message).toContain(ISSUER);
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test.each([
+    { answer: "an issuer that differs only by a path", respond: () => Response.json({ issuer: `${ISSUER}/other` }), says: `publishes ${ISSUER}/other as its issuer` },
+    { answer: "an error that carries the entry's issuer", respond: () => Response.json({ issuer: ISSUER }, { status: 503 }), says: "did not answer with OAuth metadata that names an issuer" },
+    { answer: "an issuer that is not a string", respond: () => Response.json({ issuer: [ISSUER] }), says: "did not answer with OAuth metadata that names an issuer" },
+    { answer: "an empty issuer", respond: () => Response.json({ issuer: "" }), says: "did not answer with OAuth metadata that names an issuer" },
+  ])("404 where the metadata answer is $answer: keys and entry kept", async ({ respond, says }) => {
+    const entry = await granted("odd-metadata", mockOpsFetch().fetchImpl);
+    mockOpsFetch({ prepareRefusal: { status: 404, code: "agent_not_found" } });
+
+    const thrown = await revokeMcpClient(params("odd-metadata"), { fetchImpl: (async () => respond()) as unknown as typeof fetch }).catch((e: Error) => e);
+    expect((thrown as Error).message).toContain(says);
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test("404 where the metadata request is redirected to the issuer's own document: keys and entry kept", async () => {
+    const entry = await granted("redirected", mockOpsFetch().fetchImpl);
+    mockOpsFetch({ prepareRefusal: { status: 404, code: "agent_not_found" } });
+    const issuer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ issuer: ISSUER }) });
+    const redirecting = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.redirect(`http://127.0.0.1:${issuer.port}/`, 302) });
+    const realFetch = savedGlobalFetch!;
+    try {
+      const thrown = await revokeMcpClient(params("redirected"), {
+        fetchImpl: ((_url: unknown, init?: RequestInit) => realFetch(`http://127.0.0.1:${redirecting.port}/`, init)) as typeof fetch,
+      }).catch((e: Error) => e);
+      expect((thrown as Error).message).toContain("did not answer with OAuth metadata that names an issuer");
+      expect(existsSync(entry.keyFile)).toBe(true);
+      expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+    } finally {
+      redirecting.stop(true);
+      issuer.stop(true);
+    }
+  });
+
+  test("404 with --keep-keys: the manifest entry goes and the key files stay (R9)", async () => {
+    const entry = await granted("keep-on-404", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch } = mockOpsFetch({ removeRefusal: { status: 404, code: "agent_not_found" } });
+
+    const result = await revokeMcpClient(params("keep-on-404", { keepKeys: true }), { fetchImpl: revokeFetch });
+    expect(result.outcome).toBe("absent");
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(existsSync(entry.pubKeyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
+  });
+
+  test("409 stored_row_changed: exit 1, keys and entry kept, run the command again", async () => {
+    const entry = await granted("row-moved", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch({ removeRefusal: { status: 409, code: "stored_row_changed" } });
+
+    const thrown = await revokeMcpClient(params("row-moved"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    const key = readFileSync(entry.pubKeyFile).toString("base64url");
+    expect((thrown as Error).message).toBe(
+      `The row changed while this command ran, or it holds another public key than this client's (${key}); nothing was deleted. ` +
+        "Run `flair mcp revoke row-moved` again with the same options. If it is refused again, compare the stored key with " +
+        "`FLAIR_URL=http://127.0.0.1:8123/ flair agent show row-moved --json`: a row with another key is not the one this client was granted, or its key was replaced since.",
+    );
+    expect(calls).toHaveLength(2);
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test("409 with no key to compare names only the row's change", async () => {
+    const entry = await granted("row-moved-no-key", mockOpsFetch().fetchImpl);
+    forgetKey(entry);
+    const { fetchImpl: revokeFetch } = mockOpsFetch({ removeRefusal: { status: 409, code: "stored_row_changed" } });
+
+    const thrown = await revokeMcpClient(params("row-moved-no-key"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    expect((thrown as Error).message).toBe(
+      "The row changed while this command ran; nothing was deleted. Run `flair mcp revoke row-moved-no-key` again with the same options.",
+    );
+    expect(existsSync(entry.keyFile)).toBe(true);
+  });
+
+  test.each([
+    { step: "prepare", status: 403, code: "surface_principal_dormant", caller: true },
+    { step: "prepare", status: 401, code: "authentication required", caller: false },
+    { step: "remove", status: 403, code: "forbidden", caller: true },
+    { step: "remove", status: 401, code: "authentication required", caller: false },
+  ])("a $status $code at $step keeps everything; only a 403 names the caller", async ({ step, status, code, caller }) => {
+    const entry = await granted("caller-refused", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch({ [step === "prepare" ? "prepareRefusal" : "removeRefusal"]: { status, code } });
+
+    const thrown = await revokeMcpClient(params("caller-refused"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    expect((thrown as Error).message).toBe(
+      `Server-side revoke refused (HTTP ${status} ${code}). Nothing was deleted on the server or locally. ` +
+        (caller ? "This code refers to the calling administrator, not to this Agent. " : "") +
+        "This request did not delete the row. Run `flair mcp revoke caller-refused` again with the same options.",
+    );
+    expect(calls).toHaveLength(step === "prepare" ? 1 : 2);
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test.each(["prepare", "remove"])("a 404 with another code at %s is not an absent row: keys and entry kept", async (step) => {
+    const entry = await granted("other-404", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch } = mockOpsFetch({
+      [step === "prepare" ? "prepareRefusal" : "removeRefusal"]: { status: 404, code: "no_such_route" },
+    });
+
+    const thrown = await revokeMcpClient(params("other-404"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    expect((thrown as Error).message).toContain("HTTP 404, unrecognized code");
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test.each(["prepare", "remove"])("a %s that is not sent deletes nothing", async (step) => {
+    const entry = await granted("not-sent", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch();
+    const foreign = () => resetCommandInstanceGuards({ io: foreignLoopbackIo(), env: {} });
+    if (step === "prepare") foreign();
+    else {
+      const inner = globalThis.fetch;
+      // The served port is a foreign process's once the preparation was answered.
+      globalThis.fetch = (async (url: any, init?: RequestInit) => { const res = await inner(url, init); foreign(); return res; }) as typeof fetch;
+    }
+
+    const thrown = await revokeMcpClient(params("not-sent"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    expect((thrown as Error).message).toStartWith(step === "prepare" ? "The revoke of Agent 'not-sent' was not sent (" : "The revoke request was not sent (");
+    expect((thrown as Error).message).toContain("Run this command where it can see Harper's own listener");
+    expect((thrown as Error).message).toEndWith("nothing was deleted on the server or locally.");
+    expect(calls.map((c) => c.op)).toEqual(step === "prepare" ? [] : ["prepare"]);
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test("unconfirmed remove (write_outcome_unknown): exit 1, keys and entry kept, recheck after an unknown outcome", async () => {
+    const entry = await granted("maybe-gone", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch } = mockOpsFetch({ removeRefusal: { status: 503, code: "write_outcome_unknown" } });
+
+    const thrown = await revokeMcpClient(params("maybe-gone"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    expect((thrown as Error).message).toContain("The revoke of Agent 'maybe-gone' could not be confirmed (HTTP 503 write_outcome_unknown)");
+    expect((thrown as Error).message).toContain("Key files and manifest entry were kept.");
+    expect((thrown as Error).message).toContain("flair principal recheck --ops-port 19925");
+    expect((thrown as Error).message).toContain("inspect the outcome before restarting the worker");
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test("a lost answer (the connection closes) keeps the keys, the entry and says the row may or may not exist", async () => {
+    const entry = await granted("lost-answer", mockOpsFetch().fetchImpl);
+    const closed = (async (_url: any, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (body.op === "prepare") {
+        return Response.json({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "7" });
+      }
+      throw new TypeError("fetch failed: the connection closed");
+    }) as typeof fetch;
+
+    globalThis.fetch = closed;
+    const thrown = await revokeMcpClient(params("lost-answer"), { fetchImpl: closed }).catch((e: Error) => e);
+    expect((thrown as Error).message).toContain("could not be confirmed (transport error");
+    expect((thrown as Error).message).toContain("the row may or may not exist");
+    expect((thrown as Error).message).toContain("Key files and manifest entry were kept.");
+    expect((thrown as Error).message).not.toContain("recheck");
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test("an unconfirmed preparation changed nothing and set no fence: no recheck", async () => {
+    const entry = await granted("prep-unknown", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch } = mockOpsFetch({ failPrepare: { status: 500, error: "write_outcome_unknown" } });
+
+    const thrown = await revokeMcpClient(params("prep-unknown"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    expect((thrown as Error).message).toContain("Could not confirm the revoke's preparation of Agent 'prep-unknown'");
+    expect((thrown as Error).message).toContain("nothing was deleted");
+    expect((thrown as Error).message).not.toContain("recheck");
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test("an older server's prepare answer sends nothing further and says the client stays active", async () => {
+    const entry = await granted("old-server", mockOpsFetch().fetchImpl);
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch({ prepareRefusal: { status: 400, code: "invalid_agent_command" } });
+
+    const thrown = await revokeMcpClient(params("old-server"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    expect((thrown as Error).message).toContain("did not accept the AgentAdminMutation prepare command");
+    expect((thrown as Error).message).toContain("The client stays active there until the instance is upgraded and this revoke has run again");
+    expect((thrown as Error).message).toContain("`flair principal disable --ops-port 19925 old-server` deactivates its Agent");
+    expect((thrown as Error).message).toContain("a token whose subject is linked to that Agent");
+    expect(calls).toHaveLength(1);
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test("an entry whose key file is gone compares the key it recorded", async () => {
+    const entry = await granted("recorded-key", mockOpsFetch().fetchImpl);
+    const recorded = readFileSync(entry.pubKeyFile).toString("base64url");
+    unlinkSync(entry.pubKeyFile);
+
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch();
+    const result = await revokeMcpClient(params("recorded-key"), { fetchImpl: revokeFetch });
+
+    expect(result.keyCompared).toBe(true);
+    expect(calls[1]).toEqual({ op: "remove", id: "recorded-key", expectedVersion: "7", expectedPublicKey: recorded });
+  });
+
+  test.each([31, 33])("a damaged key file of %d bytes is not compared; the recorded key is", async (length) => {
+    const entry = await granted("damaged-key", mockOpsFetch().fetchImpl);
+    const recorded = readFileSync(entry.pubKeyFile).toString("base64url");
+    writeFileSync(entry.pubKeyFile, Buffer.alloc(length, 7));
+
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch();
+    await revokeMcpClient(params("damaged-key"), { fetchImpl: revokeFetch });
+    expect(calls[1].expectedPublicKey).toBe(recorded);
+  });
+
+  test("the key file's key is the one compared when the entry records another", async () => {
+    const entry = await granted("rotated", mockOpsFetch().fetchImpl);
+    writeFileSync(entry.pubKeyFile, Buffer.alloc(32, 7));
+
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch();
+    await revokeMcpClient(params("rotated"), { fetchImpl: revokeFetch });
+    expect(calls[1].expectedPublicKey).toBe(Buffer.alloc(32, 7).toString("base64url"));
+  });
+
+  test("an entry without a recorded key whose file is gone still revokes and says the key could not be compared", async () => {
+    const entry = await granted("no-key-source", mockOpsFetch().fetchImpl);
+    forgetKey(entry);
+
+    const { fetchImpl: revokeFetch, calls } = mockOpsFetch();
+    const result = await revokeMcpClient(params("no-key-source"), { fetchImpl: revokeFetch });
+
+    expect(result.keyCompared).toBe(false);
+    expect(calls[1]).toEqual({ op: "remove", id: "no-key-source", expectedVersion: "7" });
+    expect(result.outcome).toBe("deleted");
   });
 
   test("unknown name → McpClientNotFoundError, no network call at all", async () => {
@@ -1469,20 +1751,189 @@ describe("revokeMcpClient — server-ack requirement", () => {
     expect(called).toBe(false);
   });
 
-  test("--keep-keys (keepKeys: true): server ack still required, but local key files are preserved", async () => {
-    const grantFetch = mockOpsFetch();
-    const entry = await granted("keep-me", grantFetch.fetchImpl);
+  test("--keep-keys on a confirmed delete: the entry goes and the key files stay", async () => {
+    const entry = await granted("keep-me", mockOpsFetch().fetchImpl);
 
     const { fetchImpl: revokeFetch } = mockOpsFetch();
-    await revokeMcpClient(
-      { name: "keep-me", manifestPath, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "s3cret", keepKeys: true },
-      { fetchImpl: revokeFetch },
-    );
+    await revokeMcpClient(params("keep-me", { keepKeys: true }), { fetchImpl: revokeFetch });
 
     expect(existsSync(entry.keyFile)).toBe(true);
-    // Manifest entry is still removed — it's no longer a "granted" client,
-    // even though the raw key bytes were left on disk at the caller's request.
     expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
+  });
+
+  test.each([
+    { outcome: "deleted", keepKeys: false, undeletable: true, says: "Agent 'half-done' was deleted on http://127.0.0.1:8123." },
+    { outcome: "absent", keepKeys: false, undeletable: false, says: "Agent 'half-done' does not exist on http://127.0.0.1:8123." },
+    { outcome: "absent", keepKeys: true, undeletable: false, says: "Agent 'half-done' does not exist on http://127.0.0.1:8123." },
+  ])("a manifest write that fails after $outcome (keepKeys: $keepKeys, undeletable: $undeletable) says what is left, and a second run finishes", async ({ outcome, keepKeys, undeletable, says }) => {
+    const entry = await granted("half-done", mockOpsFetch().fetchImpl);
+    const absent = { prepareRefusal: { status: 404, code: "agent_not_found" } };
+    if (undeletable) { unlinkSync(entry.keyFile); mkdirSync(entry.keyFile); }
+    const { fetchImpl } = mockOpsFetch(outcome === "absent" ? absent : {});
+
+    const thrown = await revokeMcpClient(params("half-done", { keepKeys }), {
+      fetchImpl, writeManifestData: () => { throw new Error("manifest disk is full"); },
+    }).catch((e: Error) => e);
+    const keys = keepKeys
+      ? "Local key files were kept (--keep-keys)."
+      : undeletable
+        ? `Removed local key files: ${entry.pubKeyFile}. Could not remove: ${entry.keyFile}.`
+        : `Removed local key files: ${entry.keyFile}, ${entry.pubKeyFile}.`;
+    expect((thrown as Error).message).toBe(
+      `${says} Updating manifest ${manifestPath} failed (manifest disk is full). ${keys} ` +
+        "The manifest still needs updating: correct that, then run `flair mcp revoke half-done` again with the same options." +
+        (outcome === "deleted" ? ` If that run cannot confirm ${ISSUER} as this instance's issuer, remove the entry 'half-done' from the manifest yourself.` : ""),
+    );
+    expect(existsSync(entry.pubKeyFile)).toBe(keepKeys);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+
+    const { fetchImpl: second } = mockOpsFetch(absent);
+    expect(await revokeMcpClient(params("half-done", { keepKeys }), { fetchImpl: second })).toMatchObject({
+      outcome: "absent", keyFilesLeft: undeletable ? [entry.keyFile] : [],
+    });
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
+  });
+
+  test("a manifest write that fails with no key file left to remove says that none was removed", async () => {
+    const entry = await granted("no-files", mockOpsFetch().fetchImpl);
+    unlinkSync(entry.keyFile);
+    unlinkSync(entry.pubKeyFile);
+    const { fetchImpl } = mockOpsFetch();
+    const thrown = await revokeMcpClient(params("no-files"), {
+      fetchImpl, writeManifestData: () => { throw new Error("manifest disk is full"); },
+    }).catch((e: Error) => e);
+    expect((thrown as Error).message).toContain("(manifest disk is full). No local key files were removed. The manifest");
+  });
+
+  /** Drive the real `flair mcp revoke` action over a mocked guard + server. */
+  async function runRevokeCli(
+    name: string,
+    args: string[],
+    server: typeof fetch,
+    servedPort = "8123",
+  ): Promise<{ code: number; out: string; err: string }> {
+    const previousFetch = globalThis.fetch;
+    const previousExit = process.exit;
+    const previousError = console.error;
+    const previousLog = console.log;
+    const out: string[] = [];
+    const err: string[] = [];
+    let code = 0;
+    try {
+      globalThis.fetch = (async (url: any, init?: RequestInit) => {
+        const href = String(url);
+        if (href.includes("/.well-known/oauth-authorization-server")) {
+          return new Response(JSON.stringify({
+            issuer: ISSUER, token_endpoint: `${ISSUER}/oauth/mcp/token`,
+            client_id_metadata_document_supported: true, token_endpoint_auth_methods_supported: ["none"],
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        if (body?.operation === "get_configuration") {
+          return new Response(JSON.stringify({ http: { port: servedPort }, operationsApi: { network: { port: String(OPS_PORT) } } }), {
+            status: 200, headers: { "Content-Type": "application/json" },
+          });
+        }
+        return server(url, init);
+      }) as typeof fetch;
+      process.exit = ((c: number) => { code = c; throw new Error(`exit ${c}`); }) as typeof process.exit;
+      console.error = (...parts: unknown[]) => { err.push(parts.join(" ")); };
+      console.log = (...parts: unknown[]) => { out.push(parts.join(" ")); };
+      setInstancePairOsReadsForTests({
+        listeners: (_port: number) => ({ kind: "listeners" as const, pids: [4242] }),
+        birth: (_pid: number) => ({ kind: "birth" as const, id: "4242@100" }),
+        commandLine: (_pid: number) => "node /tmp/x/node_modules/harper/dist/bin/harper.js",
+      });
+      const program = new Command();
+      register(program);
+      try {
+        await program.parseAsync(["node", "flair", "mcp", "revoke", name, ...args]);
+      } catch (e) {
+        if (!(e instanceof Error) || !e.message.startsWith("exit ")) throw e;
+      }
+      return { code, out: out.join("\n"), err: err.join("\n") };
+    } finally {
+      globalThis.fetch = previousFetch;
+      process.exit = previousExit;
+      console.error = previousError;
+      console.log = previousLog;
+      setInstancePairOsReadsForTests(null);
+    }
+  }
+
+  test("the command exits 0 after a confirmed delete and says the Memory and Soul rows were not removed", async () => {
+    const entry = await granted("cli-deleted", mockOpsFetch().fetchImpl);
+    const { fetchImpl: server } = mockOpsFetch();
+    const run = await runRevokeCli("cli-deleted", [
+      "--issuer", ISSUER, "--manifest", manifestPath, "--admin-pass", "fixture", "--ops-port", String(OPS_PORT),
+    ], server);
+    expect(run.code).toBe(0);
+    expect(run.out).toEndWith(
+      "Machine client 'cli-deleted' revoked (server-side Agent record deleted and local keys removed).\n" +
+        "Memory and Soul rows stored under 'cli-deleted' were not removed.",
+    );
+    expect(existsSync(entry.keyFile)).toBe(false);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
+  });
+
+  const cliArgs = () => ["--issuer", ISSUER, "--manifest", manifestPath, "--admin-pass", "fixture", "--ops-port", String(OPS_PORT)];
+  const absentServer = () => mockOpsFetch({ prepareRefusal: { status: 404, code: "agent_not_found" } }).fetchImpl;
+
+  test("the command exits 0 for an absent row and prints only that nothing was deleted there", async () => {
+    const entry = await granted("cli-absent", mockOpsFetch().fetchImpl);
+    forgetKey(entry);
+    const run = await runRevokeCli("cli-absent", cliArgs(), absentServer());
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toBe("Agent 'cli-absent' does not exist on http://127.0.0.1:8123; nothing was deleted there. Local cleanup finished.");
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(0);
+  });
+
+  test("the command names a key file it could not delete, after a deletion and for an absent row", async () => {
+    for (const outcome of ["deleted", "absent"]) {
+      const entry = await granted(`cli-left-${outcome}`, mockOpsFetch().fetchImpl);
+      unlinkSync(entry.keyFile);
+      mkdirSync(entry.keyFile);
+      const run = await runRevokeCli(entry.name, cliArgs(), outcome === "deleted" ? mockOpsFetch().fetchImpl : absentServer());
+      expect(run.code, run.err).toBe(0);
+      expect(run.out).toContain(outcome === "deleted"
+        ? `(server-side Agent record deleted; could not remove ${entry.keyFile}: delete them yourself).`
+        : `nothing was deleted there. The manifest entry was removed; could not remove ${entry.keyFile}: delete them yourself.`);
+    }
+  });
+
+  test("the command with --keep-keys, and no key to compare, says both", async () => {
+    const entry = await granted("cli-keep", mockOpsFetch().fetchImpl);
+    forgetKey(entry);
+    const run = await runRevokeCli("cli-keep", [...cliArgs(), "--keep-keys"], mockOpsFetch().fetchImpl);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain("(server-side Agent record deleted; local keys kept).");
+    expect(run.out).toEndWith("The stored key could not be compared: neither the client's public key file nor its manifest entry held one.");
+    expect(existsSync(entry.keyFile)).toBe(true);
+  });
+
+  test("a --port that the operations port's instance does not serve refuses before any command, with keys and entry kept", async () => {
+    const entry = await granted("cli-wrong-port", mockOpsFetch().fetchImpl);
+    const { fetchImpl: server, calls } = mockOpsFetch();
+    const run = await runRevokeCli("cli-wrong-port", [...cliArgs(), "--port", "8123"], server, "9999");
+    expect(run.code).toBe(1);
+    expect(run.err).toContain("--port 8123 does not match --ops-port 19925's HTTP endpoint 9999; refusing deletion.");
+    expect(run.err.split("\n")).toHaveLength(1);
+    expect(calls).toEqual([]);
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
+  });
+
+  test("the command exits 1 with the row-changed text when the server refuses 409", async () => {
+    const entry = await granted("cli-moved", mockOpsFetch().fetchImpl);
+    const { fetchImpl: server } = mockOpsFetch({ removeRefusal: { status: 409, code: "stored_row_changed" } });
+    const run = await runRevokeCli("cli-moved", [
+      "--issuer", ISSUER, "--manifest", manifestPath, "--admin-pass", "fixture", "--ops-port", String(OPS_PORT),
+    ], server);
+    expect(run.code).toBe(1);
+    expect(run.err).toContain("The row changed while this command ran, or it holds another public key than this client's (");
+    expect(run.err).toContain("Run `flair mcp revoke cli-moved` again");
+    expect(existsSync(entry.keyFile)).toBe(true);
+    expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
   });
 });
 
