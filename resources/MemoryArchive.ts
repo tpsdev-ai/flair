@@ -20,8 +20,8 @@
  * explicit.
  *
  * Scope: reads use Memory.get()'s read policy; non-admin callers may archive
- * or restore only their own memories (Memory.put()'s ownership gate,
- * stampAttribution), while administrators may act on another agent's memory.
+ * or restore only their own memories (Memory.put() refuses a stored row that
+ * is not theirs), while administrators may act on another agent's memory.
  * Anonymous HTTP is refused by allowCreate() before post() runs, with the
  * status Harper returns for a denied allowCreate() (403 for SkillScan's same
  * allowVerified() gate in test/integration/gate4-authgate.test.ts).
@@ -220,9 +220,9 @@ export class MemoryArchive extends Resource {
         const c = lockedTransactionContext(tx);
         const merged = await rereadAndMerge(id, c, persistedBasis, archived, auth.agentId);
         if (merged instanceof Response) return merged;
-        // Memory.put()'s write body, joined to this transaction: its ownership
-        // gate (stampAttribution) applies, so a non-admin caller cannot flip
-        // another agent's memory (403).
+        // Memory.put()'s write body, joined to this transaction: it checks the
+        // stored row's owner, so a non-admin caller cannot flip another agent's
+        // memory (403).
         const receipt = await putMemoryWithLock(held, tx, { id: targetId, content: merged, confirmFields: ARCHIVE_FIELDS });
         // The write carries every field of the row read above, and the
         // confirmation compares only some of them: any change of the row since

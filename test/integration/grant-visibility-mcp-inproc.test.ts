@@ -8,9 +8,10 @@
  * visibility, and the MCP tools offer a grantee no successor write with a
  * visibility of its own: memory_update writes the owner's row (default) or a
  * successor attributed to the owner (preserveHistory). On an owner's SHARED
- * row, which the grantee can read, both modes are refused by Memory's
- * attribution check. On an owner's PRIVATE row both are refused earlier:
- * memory_update's own read of the row (resources/mcp-tools.ts memoryUpdate)
+ * row, which the grantee can read, both modes are refused: the default by
+ * Memory.put()'s check of the stored row's owner, preserveHistory by
+ * Memory.post()'s attribution check. On an owner's PRIVATE row both are
+ * refused earlier: memory_update's own read of the row (resources/mcp-tools.ts memoryUpdate)
  * finds nothing the grantee can read and answers not found. skill_store and
  * memory_store write only the caller's own rows. These cases pin that the
  * owner's rows and their visibility are unchanged by a grantee's MCP calls.
@@ -110,7 +111,7 @@ afterAll(async () => {
 }, HARPER_STOP_BUDGET_MS);
 
 describe("MCP tools: a grantee's calls leave the owner's rows and their visibility unchanged", () => {
-  test("memory_update (default and preserveHistory) on the owner's shared memory and skill is refused for the grantee by the attribution check", async () => {
+  test("memory_update (default and preserveHistory) on the owner's shared memory and skill is refused for the grantee", async () => {
     const mem = await tool(OWNER, "memory_store", { content: "gvm owner memory", durability: "persistent", visibility: "shared" });
     expect(mem.ok, JSON.stringify(mem).slice(0, 300)).toBe(true);
     const sk = await tool(OWNER, "skill_store", { content: "gvm owner procedure", trigger: "when gvm" });
