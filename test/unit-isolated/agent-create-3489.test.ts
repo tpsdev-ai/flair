@@ -205,17 +205,20 @@ describe("a row that appears at the commit", () => {
 
 describe("a row that was stored and deleted again before the commit", () => {
   for (const store of ["agent", "also"] as const) {
-    test(`a deletion newer than this write under the ${store} id: neither row is written`, async () => {
-      restoreTransaction = installRowCreateTransaction((_record, rows) => {
-        if (rows === tables[store].rows) return { value: null, version: 3 };
+    // The double commits this write with version 2.
+    for (const [when, version] of [["newer than", 3], ["with the same version as", 2]] as const) {
+      test(`a deletion ${when} this write under the ${store} id: neither row is written`, async () => {
+        restoreTransaction = installRowCreateTransaction((_record, rows) => {
+          if (rows === tables[store].rows) return { value: null, version };
+        });
+        expect(await call()).toEqual({
+          kind: "not_created",
+          reason: `a row was stored or deleted under '${store === "agent" ? AGENT.id : ALSO.id}' before the commit`,
+        });
+        expect(tables.agentRows.size + tables.alsoRows.size).toBe(0);
+        expect(agentWriteOutcomeUnknown(AGENT.id)).toBe(false);
       });
-      expect(await call()).toEqual({
-        kind: "not_created",
-        reason: `a row was stored or deleted under '${store === "agent" ? AGENT.id : ALSO.id}' before the commit`,
-      });
-      expect(tables.agentRows.size + tables.alsoRows.size).toBe(0);
-      expect(agentWriteOutcomeUnknown(AGENT.id)).toBe(false);
-    });
+    }
 
     test(`a deletion older than this write under the ${store} id does not stop the create`, async () => {
       restoreTransaction = installRowCreateTransaction((_record, rows) => {

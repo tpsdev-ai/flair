@@ -91,7 +91,7 @@ export async function createAgentWithRow(agent: CreateTableRow, also: CreateTabl
           // A row stored under either id between staging and the commit is
           // refused here, before Harper applies this pair. The arguments are this
           // write's version and the entry stored at that moment. A deleted row
-          // leaves an entry with no value: Harper drops a write older than that
+          // leaves an entry with no value: Harper drops a write not newer than that
           // deletion without an error, and the other row would land alone. A
           // write newer than the deletion is stored, so it is let through. Which
           // of the two holds is known only here: the version is the start of this
