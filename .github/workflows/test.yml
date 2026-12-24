@@ -527,8 +527,9 @@ jobs:
   #
   # flair#3559: where this job runs.
   #   pull_request — unless `launchd-lane-changes` read the diff and answered
-  #     `main`: no changed file names macOS. A helper that stopped before it had
-  #     an answer leaves the output empty, so this job runs.
+  #     `main`: none of the rules in `scripts/ci/mac-tests-scope.mjs` matched. A
+  #     helper that stopped before it had an answer leaves the output empty, so
+  #     this job runs.
   #   merge_group — never. A pull request that names macOS passed this job on
   #     its own head before it could enter the queue.
   #   push to main — always, also when `queue-verdict` lets the push skip the

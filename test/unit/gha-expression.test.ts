@@ -63,7 +63,7 @@ describe("functions", () => {
     expect(evaluate("fromJSON('[\"22\", \"24\", \"26\"]')", ctx)).toEqual(["22", "24", "26"]);
   });
 
-  test("status functions read the needed jobs' results", () => {
+  test("success() and failure() read the needed jobs' results, cancelled() reads the run", () => {
     expect(evaluate("always()", ctx)).toBe(true);
     expect(evaluate("success()", ctx)).toBe(true);
     expect(evaluate("failure()", ctx)).toBe(false);

@@ -3,7 +3,8 @@
        "extends": [
              "github>tpsdev-ai/flair//.github/renovate-preset"
        ],
-       "description": "Flair-specific Renovate overrides extending the shared org preset. Only repo-exception rules live here.",
+       "description": "Flair-specific Renovate overrides extending the shared org preset. Only repo-exception rules live here. updateNotScheduled: outside the schedule of the preset, open update pull requests are not rebuilt; each rebuild is a full CI run. The harper group is excepted: it is kept current.",
+       "updateNotScheduled": false,
        "customManagers": [
              {
                    "customType": "regex",
@@ -49,7 +50,8 @@
                          "harper-fabric-embeddings",
                          "@harperfast/oauth"
                    ],
-                   "groupName": "harper"
+                   "groupName": "harper",
+                   "updateNotScheduled": true
              }
        ]
 }

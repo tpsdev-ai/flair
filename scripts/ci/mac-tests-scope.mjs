@@ -128,8 +128,9 @@ function main() {
   const base = process.env.MAC_TESTS_BASE || `origin/${process.env.GITHUB_BASE_REF || "main"}`;
   const diff = readDiff(base);
   const decision = decide({ headBranch: process.env.GITHUB_HEAD_REF ?? "", diff });
-  // JSON keeps the reason on one line: it can carry a file name of the pull request.
-  console.log(`mac-tests-scope: ${decision}${diff.ok ? "" : `, the diff was not read: ${JSON.stringify(diff.reason)}`}`);
+  // The reason can carry a file name of the pull request. JSON keeps it on one
+  // line, and without a `#` the runner finds no `##[command]` in it.
+  console.log(`mac-tests-scope: ${decision}${diff.ok ? "" : `, the diff was not read: ${JSON.stringify(diff.reason).replaceAll("#", "\\u0023")}`}`);
   if (!writeOutput(decision)) process.exitCode = 1;
 }
 
