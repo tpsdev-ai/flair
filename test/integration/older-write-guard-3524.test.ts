@@ -774,7 +774,7 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
         await grantWrite();
         const [old, target] = [await seedMemory(), await seedMemory({ agentId: other.id })];
         const replaced = { ...old, instanceToken: randomUUID() };
-        // The second run of two is refused before it reads the memory to close.
+        // The second run of two is refused at its first check, after it read the memory to close.
         const points = [AT_COMMIT, "memory-put"].slice(0, changes.length);
         const answer = await withLaterWrite(AT_COMMIT, put(putBody(target, { summary: "edited", supersedes: old.id })), async () => {
           for (const [index, change] of changes.entries()) {
@@ -794,6 +794,57 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
         expect(repeats(target.id)).toEqual(changes.map((_, index) => index + 2));
       }, 60_000);
     }
+
+    const token = randomUUID();
+    const remove = (id: string) => ops({ operation: "delete", database: "flair", table: "Memory", ids: [id] });
+    for (const { fate, points = [AT_COMMIT], between, seed = {}, body = {} } of [
+      { fate: "is replaced", points: ["memory-put", staged.PUT], between: { instanceToken: token } },
+      { fate: "moves to the caller", between: { agentId: other.id } },
+      { fate: "moves to a third agent", between: { agentId: operator.id } },
+      { fate: "is replaced by a private one, while the PUT names shared", between: { instanceToken: token, visibility: "private" }, body: { visibility: "shared" } },
+      { fate: "is deleted", between: null },
+      { fate: "is deleted, while the caller's memory already names it", between: null, seed: { supersedes: true } },
+    ] as { fate: string; points?: string[]; between: Record<string, unknown> | null; seed?: { supersedes?: true }; body?: Record<string, unknown> }[]) {
+      for (const at of points) {
+        test(`PUT over a memory of the caller, whose first run is refused at ${at}: a memory to close that ${fate} before the second run is not closed, and the answer is 409`, async () => {
+          await grantWrite();
+          const old = await seedMemory();
+          const target = await seedMemory({ agentId: other.id, ...(seed.supersedes ? { supersedes: old.id } : {}) });
+          const answer = await withLaterWrite(at, put(putBody(target, { summary: "edited", supersedes: old.id, ...body })), async () => {
+            await update("Memory", { id: target.id, contentHash: "changed" });
+            arm("memory-put-pre");
+            release(at);
+            await paused("memory-put-pre");
+            await (between ? update("Memory", { id: old.id, ...between }) : remove(old.id));
+            release("memory-put-pre");
+          }, 0);
+          expect(answer).toMatchObject(changed);
+          const after = await storedMemory(old.id);
+          if (between) expect({ ...after, validTo: after?.validTo ?? null }).toMatchObject({ ...old, ...between, validTo: null });
+          else expect(after).toBeNull();
+          expect(await storedMemory(target.id)).toMatchObject({ summary: "stored", contentHash: "changed" });
+          expect((await successors(old.id)).map((row) => row.id)).toEqual(seed.supersedes ? [target.id] : []);
+          expect(repeats(target.id)).toEqual([2]);
+        }, 60_000);
+      }
+    }
+
+    test("PUT over a memory of the caller: a memory to close that is replaced after the second run read it is not closed, and the answer is 409", async () => {
+      await grantWrite();
+      const [old, target] = [await seedMemory(), await seedMemory({ agentId: other.id })];
+      const answer = await withLaterWrite(AT_COMMIT, put(putBody(target, { summary: "edited", supersedes: old.id })), async () => {
+        await update("Memory", { id: target.id, contentHash: "changed" });
+        arm("memory-put");
+        release(AT_COMMIT);
+        await paused("memory-put");
+        await update("Memory", { id: old.id, instanceToken: token });
+        release("memory-put");
+      }, 0);
+      expect(answer).toMatchObject(changed);
+      expect(await storedMemory(old.id)).toMatchObject({ instanceToken: token });
+      expect((await storedMemory(old.id))?.validTo ?? null).toBeNull();
+      expect((await storedMemory(target.id))?.summary).toBe("stored");
+    }, 60_000);
 
     test("PUT over a memory of the caller: a later write on it is kept, and the close and the PUT are stored once", async () => {
       await grantWrite();

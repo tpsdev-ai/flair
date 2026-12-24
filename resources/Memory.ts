@@ -413,7 +413,6 @@ async function repeatChangedWrite<T>(
 ): Promise<MemoryLockOutcome<T>> {
   const sendsText = typeof pristine?.content === "string";
   let outcome = await run(content);
-  let closes: any;
   for (let attempt = 2; attempt <= MEMORY_WRITE_RUNS; attempt++) {
     const refused = outcome.kind === "done" ? (outcome.value as any)?.[CHANGED_ROW] : undefined;
     if (!refused?.changed) return outcome;
@@ -422,9 +421,8 @@ async function repeatChangedWrite<T>(
     const ownChanged = refused.own && String(refused.changed.id) === String(refused.own.id);
     // The request's own text would replace a changed one: no other run.
     if (sendsText && ownChanged && now.content !== refused.own.content) return outcome;
-    closes = ownChanged ? refused.closes ?? closes : refused.changed;
     console.warn("[Memory] %s %s: a stored row changed before the commit; run %d", verb, id, attempt);
-    outcome = await run(replayWriteBody(pristine), { own: refused.own, sendsText, closes });
+    outcome = await run(replayWriteBody(pristine), { own: refused.own, sendsText, closes: refused.closes });
   }
   return outcome;
 }
@@ -1483,6 +1481,9 @@ async function hasWriteGrant(granteeId: string, ownerId: string, ctx?: unknown):
  * missing target refuses (supersedesTargetMissing) — except a reference that is
  * unchanged from the stored row's own `supersedes` (a re-PUT of a successor
  * whose predecessor was since deleted), which is kept and closes nothing.
+ * A further run of the same PUT passes the target its run before read (`before`):
+ * any other row refuses here (flair#3524). `granted` is the row read for a close
+ * through a write grant.
  * For a non-admin agent's ordinary Memory write, the close carries the owner the read saw;
  * a change visible at the close's committed re-read stops it from landing over
  * that change: closeSupersededRecord (the owner's own close) retries from the
@@ -1526,7 +1527,8 @@ async function validateAndAuthorizeSupersedes(
   ctx: any,
   stored: Record<string, any> | null,
   requestedVisibility: unknown,
-): Promise<{ denial: Response | null; close: SupersedeClose | null }> {
+  before?: any,
+): Promise<{ denial: Response | null; close: SupersedeClose | null; granted?: any }> {
   const refuse = (denial: Response) => ({ denial, close: null });
   if (content.supersedes === null) {
     delete content.supersedes;
@@ -1548,6 +1550,7 @@ async function validateAndAuthorizeSupersedes(
   } catch (err) {
     return refuse(supersedesTargetUnreadable(err));
   }
+  if (before && !sameMemory(target, before)) return refuse(storedRowChangedRefusal("Memory"));
   if (!target) {
     if (stored?.supersedes === content.supersedes) return { denial: null, close: null };
     return refuse(supersedesTargetMissing());
@@ -1573,7 +1576,7 @@ async function validateAndAuthorizeSupersedes(
     }
     // flair#2333 (H10): the close re-checks this grant against committed state
     // before it lands, so the grantee id travels with the close plan.
-    return { denial: null, close: { id: content.supersedes, ownerId: target.agentId, granteeId: auth.agentId } };
+    return { denial: null, close: { id: content.supersedes, ownerId: target.agentId, granteeId: auth.agentId }, granted: target };
   }
   return { denial: null, close: { id: content.supersedes, ownerId: target.agentId } };
 }
@@ -4109,11 +4112,12 @@ export class Memory extends (databases as any).flair.Memory {
     // that is aborted, another run would store this row without the caller's
     // other writes.
     const refuseChanged = (own: any, changed: any): Response =>
-      composed ? storedRowChangedRefusal("Memory") : changedRowRefusal(own, changed, putGrantedClosed);
+      composed ? storedRowChangedRefusal("Memory") : changedRowRefusal(own, changed, grantedRead);
     let putResult: any;
     // flair#2467: the post-redaction text fields this write stages, for the response.
     let putStaged: StoredMemoryText = {};
     let putGrantedClosed: Record<string, any> | null = null;
+    let grantedRead: any;
     let readRow: any = null;
     const journal = new MemoryWriteJournal();
     try {
@@ -4322,8 +4326,9 @@ export class Memory extends (databases as any).flair.Memory {
         // write() and update() both send PUT: default update() addresses the
         // existing id, while its preserveHistory option supplies a new id and
         // `supersedes`).
-        const supersede = await validateAndAuthorizeSupersedes(content, auth, ctx, preExisting, requestedVisibility);
+        const supersede = await validateAndAuthorizeSupersedes(content, auth, ctx, preExisting, requestedVisibility, held?.basis?.closes);
         if (supersede.denial) return supersede.denial;
+        grantedRead = supersede.granted;
         if (content.supersedes && !content.validFrom) {
           content.validFrom = content.createdAt;
         }
