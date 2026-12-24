@@ -711,12 +711,20 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       : `key file(s) were kept: ${leftBehind.join("; ")}`;
   };
 
+  let privateKeyWritten = false;
   try {
     createAgentKeyFile(privPath, Buffer.from(seed), trackKeyFile);
+    privateKeyWritten = true;
     createAgentKeyFile(pubPath, Buffer.from(kp.publicKey), trackKeyFile);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`${message}; ${removed()}`, { cause: error });
+    // The error itself speaks for the file that failed, also when that one could
+    // not be removed. Added here: what was kept, or the private key before it.
+    const leftBehind = cleanupCreatedKeyFiles();
+    const rest = leftBehind.length > 0
+      ? `; key file(s) were kept: ${leftBehind.join("; ")}`
+      : privateKeyWritten ? `; no key file is left at ${privPath}` : "";
+    throw new Error(`${message}${rest}`, { cause: error });
   }
 
   const insert = await insertAgentViaAdminMutation(target, name, "mcpClient", pubKeyB64url);

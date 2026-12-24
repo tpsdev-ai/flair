@@ -546,11 +546,31 @@ describe("grantMcpClient — key files", () => {
       return writeSync(fd, bytes);
     } });
     const { fetchImpl, calls } = mockOpsFetch();
-    await expect(grantMcpClient(
+    const failure = await grantMcpClient(
       { name: "partial", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
       { fetchImpl },
-    )).rejects.toThrow("injected partial write; its key files were removed");
+    ).then(() => null, (error) => error as Error);
+    expect(failure?.message).toBe(
+      failAt === 1 ? "injected partial write" : `injected partial write; no key file is left at ${join(keysDir, "partial.key")}`,
+    );
     expect(readdirSync(keysDir)).toEqual([]);
+    expect(calls.some(call => call.op === "insertAgent")).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")("a keys directory moved away while the first key is written: the message says that the key was not unlinked, and claims no removal", async () => {
+    const privPath = join(keysDir, "moved.key");
+    const elsewhere = join(dir, "keys-moved-away");
+    setAgentKeyFileTestHooks({ afterPublish: () => {
+      renameSync(keysDir, elsewhere);
+      mkdirSync(keysDir, { mode: 0o700 });
+    } });
+    const { fetchImpl, calls } = mockOpsFetch();
+    const failure = await grantMcpClient(
+      { name: "moved", keysDir, manifestPath, issuer: ISSUER, opsPortOrUrl: OPS_PORT, httpUrl: "http://127.0.0.1:8123", adminUser: "admin", adminPass: "fixture" },
+      { fetchImpl },
+    ).then(() => null, (error) => error as Error);
+    expect(failure?.message).toEndWith(`cleanup did not unlink ${privPath}. Retry once the directory is stable`);
+    expect(existsSync(join(elsewhere, "moved.key"))).toBe(true);
     expect(calls.some(call => call.op === "insertAgent")).toBe(false);
   });
 
