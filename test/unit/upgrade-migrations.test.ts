@@ -27,7 +27,7 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -280,4 +280,26 @@ describe("flair#1439 — fail-closed: a throwing migration never crashes the upg
     expect(result!.applied[0]!.results[0]!.wrote).toBe(false);
     expect(result!.applied[0]!.results[0]!.message).toContain("kaboom");
   });
+});
+
+test("a settings link to a missing file: the hook migration failed and wrote nothing, and the doctor check still runs", () => {
+  const settings = hookSettingsPath(isoHome, "claude-code");
+  const missing = join(isoHome, "missing.json");
+  mkdirSync(join(isoHome, ".claude"));
+  symlinkSync(missing, settings);
+  writeFileSync(join(isoHome, ".claude.json"), JSON.stringify({
+    mcpServers: { flair: { command: "npx", env: { FLAIR_AGENT_ID: "local", FLAIR_URL: "http://127.0.0.1:19999" } } },
+  }));
+
+  const { applied, allOk } = applyUpgradeMigrations("0.49.0", "0.50.0", migCtx(isoHome, ["claude-code"]));
+
+  expect(applied.flatMap((a) => a.results)).toEqual([{
+    id: "session-start-hook@0.50.0/claude-code",
+    message: `cannot resolve ${settings} to a target: it is a link to ${missing}, and no file can be reached there; create that file or remove the link`,
+    ok: false,
+    wrote: false,
+  }]);
+  expect(allOk).toBe(false);
+  expect(existsSync(missing)).toBe(false);
+  expect(sessionStartHookMissing(runDoctorChecks(doctorCtx(isoHome, ["claude-code"])))).toBe(true);
 });

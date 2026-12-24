@@ -29,7 +29,7 @@ mock.module("../../src/lib/mcp-spec.ts", () => ({
   unpinnedSpecWarning: () => "this CLI cannot read its own version",
 }));
 
-const { installHook, hookSettingsPath } = await import("../../src/hook-install.ts");
+const { installContinuityHooks, installHook, hookSettingsPath } = await import("../../src/hook-install.ts");
 const { fixSessionStartHook, fixContinuityCaptureHooks } = await import("../../src/doctor-client.ts");
 
 const AGENT = "refbot";
@@ -60,7 +60,15 @@ describe("fixture (9): an unreadable running version refuses, nothing written", 
 
     expect(res.message).toContain("REFUSING");
     expect(res.message).toContain("FIRST install");
+    expect(res.ok).toBe(false);
     expect(existsSync(settingsPath())).toBe(false); // nothing created
+  });
+
+  it("installContinuityHooks on a FRESH home → refusal by name, nothing created", () => {
+    const res = installContinuityHooks({ homeDir: isoHome, harness: "claude-code", agentId: AGENT, flairUrl: URL });
+    expect(res.message).toContain("REFUSING");
+    expect(res.ok).toBe(false);
+    expect(existsSync(settingsPath())).toBe(false);
   });
 
   it("installHook over a pinned entry → refusal, bytes byte-identical (no unpinned fallback)", () => {

@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, it } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { resolve, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   actionRecallHookStatus,
   captureHookStatus,
@@ -44,6 +44,21 @@ for (const feature of ["capture", "action-recall"] as const) {
     writeFileSync(path, JSON.stringify(config, null, 2));
     return { options, install, path, config };
   }
+
+  it(`${feature} install names the missing file behind a settings link, for real and as a dry run`, () => {
+    const runtime = feature === "capture" ? createCaptureRuntime(home) : createActionRecallRuntime(home);
+    const path = hookSettingsPath(home, "claude-code");
+    mkdirSync(dirname(path), { recursive: true });
+    const missing = join(home, "missing.json");
+    symlinkSync(missing, path);
+    for (const dryRun of [false, true]) {
+      const options = { homeDir: home, harness: "claude-code" as const, agentId: "me", flairUrl: "http://localhost:19926", runtime, dryRun };
+      const result = feature === "capture" ? installCaptureHooks(options) : installActionRecall(options);
+      expect(result.message).toContain(`cannot resolve ${path} to a target: it is a link to ${missing}, and no file can be reached there; create that file or remove the link`);
+      expect(result.ok).toBe(false);
+      expect(existsSync(missing)).toBe(false);
+    }
+  }, 30_000);
 
   it(`${feature} status reports all trailing-space entries while writers preserve their serialized bytes`, () => {
     const { options, install, path, config } = fixture();

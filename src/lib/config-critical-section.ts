@@ -100,6 +100,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   statfsSync,
@@ -466,6 +467,39 @@ function targetTypeOf(st: Stats): ConfigEntryType {
 
 // ── observation ─────────────────────────────────────────────────────────────
 
+/** `realpathSync`, repeated up to five times while it reports ENOENT. On Linux,
+ *  Bun reports ENOENT when another process renames a new file over the target
+ *  during the call (seen on Bun 1.4.5; not seen on Node 22). A dangling symlink
+ *  fails every time, so it still throws. */
+function resolveEntry(configPath: string): string {
+  for (let tries = 1; ; tries++) {
+    try {
+      return realpathSync(configPath);
+    } catch (err) {
+      if (tries >= 5 || (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+  }
+}
+
+/** What is wrong with a link that does not resolve; null for anything else.
+ *  For a missing file it says what to do. Any other error (no permission, a
+ *  loop of links) is given as it is, because the file may exist. */
+export function brokenLinkReason(path: string): string | null {
+  let target: string;
+  try {
+    target = readlinkSync(path);
+  } catch {
+    return null; // not a link
+  }
+  try {
+    statSync(path);
+    return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return `it is a link to ${target}: ${msg(err)}`;
+    return `it is a link to ${target}, and no file can be reached there; create that file or remove the link`;
+  }
+}
+
 type ObserveResult =
   | { ok: true; value: ConfigObservation; reason?: undefined }
   | { ok: false; value?: undefined; reason: string };
@@ -515,9 +549,9 @@ export function observeConfig(configPath: string): ObserveResult {
   // symlink / EACCES / ELOOP / ENOTDIR here is a resolution ERROR → hold.
   let targetPath: string;
   try {
-    targetPath = realpathSync(configPath);
+    targetPath = resolveEntry(configPath);
   } catch (err) {
-    return { ok: false, reason: `cannot resolve ${configPath} to a target: ${msg(err)}` };
+    return { ok: false, reason: `cannot resolve ${configPath} to a target: ${brokenLinkReason(configPath) ?? msg(err)}` };
   }
   let targetStat: Stats;
   try {

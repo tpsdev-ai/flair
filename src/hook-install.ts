@@ -100,7 +100,7 @@ import { parseInstallerHookForm, parseUnpinnedInstallerHookForm } from "./lib/se
 export { parseInstallerHookForm, type InstallerHookForm } from "./lib/session-start-hook-form.js";
 import { FLAIR_MCP_PACKAGE, flairCliVersion, mcpServerSpec } from "./lib/mcp-spec.js";
 import { decidePinWrite, type PinWriteDecision } from "./lib/pin-write-guard.js";
-import { observeConfig, withConfigCriticalSection, type ConfigSectionOptions } from "./lib/config-critical-section.js";
+import { brokenLinkReason, observeConfig, withConfigCriticalSection, type ConfigSectionOptions } from "./lib/config-critical-section.js";
 import {
   backupBytesTo,
   encodeConfig,
@@ -317,7 +317,13 @@ function installSourceRefusal(config: any, path: string): string | null {
 // ── settings.json read (fail-closed) ────────────────────────────────────────
 
 function readSettingsFile(path: string): ReadSettingsResult {
-  if (!existsSync(path)) return { exists: false, parsed: {}, parseError: null };
+  if (!existsSync(path)) {
+    // A broken link is not "no file": the writers stop at it, so a dry run and
+    // the re-pin's first look must not call it empty.
+    const broken = brokenLinkReason(path);
+    if (broken) return { exists: true, parsed: null, parseError: `cannot resolve ${path} to a target: ${broken}` };
+    return { exists: false, parsed: {}, parseError: null };
+  }
   let raw: string;
   try {
     raw = readFileSync(path, "utf-8");
@@ -470,22 +476,20 @@ export function installHook(opts: InstallHookOptions): HookMutationResult {
   // (flair#1778 2c-i-b). Everything from here is ONE critical section.
   mkdirSync(dirname(path), { recursive: true });
 
+  // Set once `decide` has found a file it may edit.
   let delta: HookDelta | null = null;
-  let parseRefused = false;
-  let sourceRefused = false;
 
   const result = withConfigCriticalSection(
     path,
     (bytes) => {
       const read = parseSettingsBytes(bytes, path);
       if (read.parseError) {
-        parseRefused = true;
         return {
           hold: `${read.parseError} — refusing to modify a file we can't safely parse. Original left untouched at ${path}.`,
         };
       }
       const refusal = installSourceRefusal(read.parsed, path);
-      if (refusal) { sourceRefused = true; return { hold: refusal }; }
+      if (refusal) return { hold: refusal };
       const { action, before, after, newConfig } = computeInstallDelta(read.parsed ?? {}, agentId, flairUrl, harness);
       delta = { action, path, harness, before, after };
       if (action === "noop") {
@@ -512,7 +516,11 @@ export function installHook(opts: InstallHookOptions): HookMutationResult {
         existingText: guardedPinSpan(existingCommand),
         runningVersion: flairCliVersion(),
       });
-      if (decision.action !== "write") return { hold: decision.line! };
+      if (decision.action !== "write") {
+        // A refusal (this CLI cannot read its own version) keeps nothing on purpose.
+        if (decision.action === "refuse") delta = null;
+        return { hold: decision.line! };
+      }
       return { write: encodeConfig(newConfig) };
     },
     {
@@ -536,7 +544,10 @@ export function installHook(opts: InstallHookOptions): HookMutationResult {
     return { ok: true, path, harness, dryRun, message: result.message, backupPath, delta };
   }
   if (result.status === "held") {
-    return { ok: !parseRefused && !sourceRefused, path, harness, dryRun, message: result.message, backupPath, delta: parseRefused || sourceRefused ? null : delta };
+    // With a delta, the pin guard decided to keep the entry: that is a success.
+    // Without one, `decide` refused or never ran (the path did not resolve, or
+    // the file changed in between): nothing was written, so a failure.
+    return { ok: delta !== null, path, harness, dryRun, message: result.message, backupPath, delta };
   }
   return { ok: false, path, harness, dryRun, message: result.message, backupPath, delta: null };
 }
@@ -549,7 +560,8 @@ export interface HookRepinResult {
    *  "skip" = nothing Flair may re-pin here (no hook); "hold" = a hook we will
    *  not touch (a shape outside the installer's, duplicate assignments, duplicate
    *  matching entries, unsupported metadata) — visible through A1's hold seam.
-   *  `ok:false` is a fail-closed parse or backup error, never a silent pass. */
+   *  `ok:false` is a fail-closed parse or backup error, or a file that could not
+   *  be resolved or changed in between, never a silent pass. */
   action: "update" | "noop" | "skip" | "hold";
   message: string;
   backupPath: string | null;
@@ -896,9 +908,9 @@ export function repinSessionStartHook(
     case "held":
       // decide returned a hold/skip (the recorded outcome) — OR the primitive
       // held on its own before decide ran (an observation change, an unreadable
-      // destination), in which case there is no recorded outcome to use. A parse
-      // or shape refusal stays a failure (`ok: false`).
-      return { ok: oc?.ok ?? true, path, harness, action: oc?.action ?? "skip", message: oc?.message ?? result.message, backupPath: result.backupPath ?? null };
+      // destination): there is no recorded outcome, nothing was written, and that
+      // is a failure. A parse or shape refusal stays a failure (`ok: false`).
+      return { ok: oc?.ok ?? false, path, harness, action: oc?.action ?? "skip", message: oc?.message ?? result.message, backupPath: result.backupPath ?? null };
     default:
       // "refused" — a lock / backup / atomicReplace refusal: NOTHING was written.
       // Never report the pre-write "update"; report a failure with the
@@ -955,13 +967,11 @@ export function uninstallHook(opts: UninstallHookOptions): HookMutationResult {
   }
 
   let delta: HookDelta | null = null;
-  let refused = false;
   const result = withConfigCriticalSection(
     path,
     (bytes) => {
       const read = parseSettingsBytes(bytes, path);
       if (read.parseError) {
-        refused = true;
         return {
           hold: `${read.parseError} — refusing to modify a file we can't safely parse. Original left untouched at ${path}.`,
         };
@@ -982,7 +992,8 @@ export function uninstallHook(opts: UninstallHookOptions): HookMutationResult {
     return { ok: true, path, harness, dryRun, message: result.message, backupPath, delta };
   }
   if (result.status === "held") {
-    return { ok: !refused, path, harness, dryRun, message: result.message, backupPath, delta: refused ? null : delta };
+    // Every hold here means the hook was not removed and may still be there.
+    return { ok: false, path, harness, dryRun, message: result.message, backupPath, delta: null };
   }
   return { ok: false, path, harness, dryRun, message: result.message, backupPath, delta: null };
 }
@@ -1684,21 +1695,23 @@ export function installContinuityHooks(opts: InstallHookOptions): ContinuityMuta
   // Parent creation stays OUTSIDE the primitive; the whole mutation is ONE
   // critical section.
   mkdirSync(dirname(path), { recursive: true });
+  // Set once `decide` has found a file it may edit.
   let actions: ContinuityMutationResult["actions"] = null;
-  let refused = false;
   const result = withConfigCriticalSection(
     path,
     (bytes) => {
       const read = parseSettingsBytes(bytes, path);
       if (read.parseError) {
-        refused = true;
         return {
           hold: `${read.parseError} — refusing to modify a file we can't safely parse. Original left untouched at ${path}.`,
         };
       }
       const res = computeContinuityHookInstall(read.parsed ?? {}, agentId, flairUrl);
       actions = res.actions;
-      if (res.decision) return { hold: res.decision.line! };
+      if (res.decision) {
+        if (res.decision.action === "refuse") actions = null;
+        return { hold: res.decision.line! };
+      }
       if (!res.changed) return { noop: `continuity capture hooks already current in ${path}` };
       return { write: encodeConfig(res.newConfig) };
     },
@@ -1717,7 +1730,9 @@ export function installContinuityHooks(opts: InstallHookOptions): ContinuityMuta
     return { ok: true, path, harness, dryRun, message: result.message, backupPath, actions };
   }
   if (result.status === "held") {
-    return { ok: !refused, path, harness, dryRun, message: result.message, backupPath, actions: refused ? null : actions };
+    // As in installHook: with actions the pin guard kept the entry; without them
+    // `decide` refused or never ran, and nothing was written.
+    return { ok: actions !== null, path, harness, dryRun, message: result.message, backupPath, actions };
   }
   return { ok: false, path, harness, dryRun, message: result.message, backupPath, actions: null };
 }
@@ -1757,13 +1772,11 @@ export function uninstallContinuityHooks(opts: UninstallHookOptions): Continuity
     };
   }
   let actions: ContinuityMutationResult["actions"] = null;
-  let refused = false;
   const result = withConfigCriticalSection(
     path,
     (bytes) => {
       const read = parseSettingsBytes(bytes, path);
       if (read.parseError) {
-        refused = true;
         return {
           hold: `${read.parseError} — refusing to modify a file we can't safely parse. Original left untouched at ${path}.`,
         };
@@ -1788,7 +1801,8 @@ export function uninstallContinuityHooks(opts: UninstallHookOptions): Continuity
     return { ok: true, path, harness, dryRun, message: result.message, backupPath, actions };
   }
   if (result.status === "held") {
-    return { ok: !refused, path, harness, dryRun, message: result.message, backupPath, actions: refused ? null : actions };
+    // Every hold here means the hooks were not removed and may still be there.
+    return { ok: false, path, harness, dryRun, message: result.message, backupPath, actions: null };
   }
   return { ok: false, path, harness, dryRun, message: result.message, backupPath, actions: null };
 }

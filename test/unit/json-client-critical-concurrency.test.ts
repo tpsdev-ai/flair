@@ -20,7 +20,8 @@
  * A harness-level rendezvous sits BEFORE the production writer (the
  * hook-critical-concurrency.test.ts shape) so the SAME child runs against a
  * baseline whose writers do not call the primitive's seams: it reads the
- * config, arms, waits for `go`, then invokes the production writer. The
+ * config, arms, waits for `go`, then invokes the production writer at the
+ * moment that `go` names. The
  * baseline config carries a large unrelated key so the production read window
  * is wide enough for the two writers to overlap.
  *
@@ -30,7 +31,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -72,14 +73,16 @@ function harnessSource(): string {
     "  const go = dir + '/go';",
     "  const deadline = Date.now() + 15000;",
     "  while (!existsSync(go) && Date.now() < deadline) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); }",
+    "  // The two sleeps can end further apart than a writer needs to finish.",
+    "  const start = Number(readFileSync(go, 'utf-8'));",
+    "  while (Date.now() < start) {}",
     "}",
-    "let ok;",
-    "if (mode === 'wire') {",
-    "  ok = wireClaudeCode({ FLAIR_AGENT_ID: 'racebot', FLAIR_URL: 'http://127.0.0.1:19926', FLAIR_CLIENT: 'claude-code' }).ok;",
-    "} else {",
-    "  ok = installHook({ homeDir, harness: 'claude-code', agentId: 'hookbot', flairUrl: 'http://127.0.0.1:19926' }).ok;",
-    "}",
-    "process.exit(ok ? 0 : 1);",
+    "const result = mode === 'wire'",
+    "  ? wireClaudeCode({ FLAIR_AGENT_ID: 'racebot', FLAIR_URL: 'http://127.0.0.1:19926', FLAIR_CLIENT: 'claude-code' })",
+    "  : installHook({ homeDir, harness: 'claude-code', agentId: 'hookbot', flairUrl: 'http://127.0.0.1:19926' });",
+    "// A lost edit is explained by the writer's own line, not by its exit code.",
+    "console.log(result.message);",
+    "process.exitCode = result.ok ? 0 : 1;",
   ].join("\n");
 }
 
@@ -110,6 +113,9 @@ async function waitForArms(n: number, ms: number): Promise<boolean> {
 
 /** One race; returns whether BOTH disjoint edits survived. */
 async function raceOnce(): Promise<{ survived: boolean; detail: string }> {
+  // A `go` or `.arm` file from the run before would let the writers start
+  // without waiting for each other.
+  for (const name of readdirSync(barrierDir)) rmSync(join(barrierDir, name));
   // Baseline: a large unrelated key so the read window is wide; empty
   // mcpServers so the JSON writer's edit (add mcpServers.flair) is real.
   const big = "x".repeat(2 * 1024 * 1024);
@@ -124,7 +130,9 @@ async function raceOnce(): Promise<{ survived: boolean; detail: string }> {
   const a = runHarness(harnessPath, "wire");
   const b = runHarness(harnessPath, "hook");
   const armed = await waitForArms(2, 8000);
-  writeFileSync(join(barrierDir, "go"), "1");
+  // Renamed into place, so that no writer reads it half written.
+  writeFileSync(join(barrierDir, "go.tmp"), String(Date.now() + 100));
+  renameSync(join(barrierDir, "go.tmp"), join(barrierDir, "go"));
   const ra = await a.done;
   const rb = await b.done;
 

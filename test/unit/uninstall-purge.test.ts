@@ -9,7 +9,7 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync, symlinkSync, lstatSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
@@ -272,6 +272,30 @@ describe("purgeFlairInstall completeness (flair#853)", () => {
     expect(existsSync(codexBak)).toBe(false);
     expect(JSON.parse(readFileSync(claudeSettings, "utf-8")).theme).toBe("dark");
     expect(JSON.parse(readFileSync(codexSettings, "utf-8")).model).toBe("gpt");
+  });
+
+  test("a settings link to a missing file is left as a failure, and the rest is removed", () => {
+    const missing = join(isoHome, "missing.json");
+    const links = [hookSettingsPath(isoHome, "claude-code"), hookSettingsPath(isoHome, "codex")];
+    for (const link of links) {
+      mkdirSync(dirname(link));
+      symlinkSync(missing, link);
+    }
+    mkdirSync(join(isoHome, ".flair", "keys"), { recursive: true });
+    expect(wireClaudeCode(ENV).ok).toBe(true);
+
+    const result = purgeFlairInstall({ homeDir: isoHome, skipSchedulerUnload: true, omitNpmLeftover: true });
+
+    expect(purgeHadFailures(result)).toBe(true);
+    const report = formatPurgeReport(result).lines.join("\n");
+    for (const link of links) {
+      const reason = `cannot resolve ${link} to a target: it is a link to ${missing}, and no file can be reached there; create that file or remove the link`;
+      expect(result.leftovers).toContainEqual({ path: link, kind: "failed", reason });
+      expect(report).toContain(reason);
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    }
+    expect(existsSync(join(isoHome, ".flair"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(isoHome, ".claude.json"), "utf-8")).mcpServers?.flair).toBeUndefined();
   });
 
   test("claims fully purged only when nothing remains", () => {

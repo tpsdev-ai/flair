@@ -25,7 +25,7 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -359,6 +359,31 @@ describe("flair#1439 — REGRESSION LOCK: consent→write composition actually w
     expect(existsSync(join(isoHome, ".codex", "hooks.json"))).toBe(true);
     expect(readFileSync(join(isoHome, ".codex", "hooks.json"), "utf-8")).toContain(SESSION_START_HOOK_MARKER);
     expect(outcome.run.results.find((r) => r.id === "session-start-hook")?.status).toBe("pass");
+  });
+
+  test("--install-hooks with a settings link to a missing file: a failed write, not a written hook, and the run goes on", () => {
+    write0490ClaudeCodeMcp(isoHome, "local");
+    const settings = hookSettingsPath(isoHome, "claude-code");
+    const missing = join(isoHome, "missing.json");
+    mkdirSync(join(isoHome, ".claude"));
+    symlinkSync(missing, settings);
+    const ctx = ctxFor(["claude-code"]);
+    const outcome = applyUpgradeHookConsent({
+      homeDir: isoHome,
+      ctx,
+      run: runDoctorChecks(ctx),
+      installHooksFlag: true,
+      interactive: false,
+    });
+    expect(outcome.consent).toBe("install");
+    expect(outcome.writes).toEqual([{
+      harness: "claude-code",
+      ok: false,
+      message: `cannot resolve ${settings} to a target: it is a link to ${missing}, and no file can be reached there; create that file or remove the link`,
+    }]);
+    expect(outcome.written).toEqual([]);
+    expect(existsSync(missing)).toBe(false);
+    expect(outcome.run.results.find((r) => r.id === "session-start-hook")?.status).toBe("fail");
   });
 
   test("dual-harness: composed prompt names every harness a yes will write; silence writes neither file", () => {
