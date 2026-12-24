@@ -4,11 +4,13 @@ import { resolveAgentAuth, allowVerified } from "./agent-auth.js";
 import { guardOwnerFieldImmutable, ownerCheckUnavailable } from "./owner-field-guard.js";
 import { deleteOwnedRow } from "./owner-delete-recheck.js";
 import { txnPausePoint } from "./txn-pause-point.js";
-import { withOwnedTransaction } from "./request-transaction.js";
+import { withOwnedTransaction, withSharedWriteTransaction } from "./request-transaction.js";
+import { principalPolicyResponse, requirePrincipalPolicy } from "./principal-policy.js";
 import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { makeReadScope, makeScopedSearch, stampAttribution, UNAUTH } from "./record-type-kit.js";
 import { isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
 import { IDP_MAPPING_ADMIN_ONLY, IDP_MAPPING_IDENTITY_FIELDS, IDP_MAPPING_REFUSAL_MESSAGE, isIdpMappingChange } from "../src/lib/idp-mapping-rule.js";
+import { credentialMapsPrincipal, credentialPrincipalId } from "../src/lib/credential-status-rule.js";
 import { credentialCollectionQueryAllowed, credentialQueryRefusal, withoutTokenHashes } from "./credential-collection-query.js";
 
 const batchWriteTransactions = new WeakSet<object>();
@@ -40,6 +42,46 @@ function nonAdminWriteRefusal(stored: any, next: any, callerId: string): Respons
   if (stored && isForbiddenOwnerMutation(stored, "principalId", callerId)) return ownerMutationRefusal("Credential");
   if (isIdpMappingChange(stored, next)) return idpMappingRefusal();
   return null;
+}
+
+/** 409 for a write decided on a stored row that then changed. */
+function storedRowChanged(message: string): Response {
+  return new Response(JSON.stringify({ error: "stored_row_changed", message }), {
+    status: 409, headers: { "content-type": "application/json" },
+  });
+}
+
+/**
+ * Run `write`, which stores `next`. When `next` maps a principal, that
+ * principal's stored kind is checked in the writing transaction before the
+ * write, and read again from committed state after the write is staged. A
+ * change after that second read is not seen. `next` is the row as this write
+ * alone would leave it: a concurrent write to the same credential is not
+ * covered by this check. Refusals are thrown.
+ */
+async function writeCheckingPrincipalKind(self: any, next: any, write: () => Promise<any>) {
+  if (!credentialMapsPrincipal(next)) return write();
+  const principalId = credentialPrincipalId(next)!;
+  const isStored = async (layer: string, context: any) => {
+    const policy = await requirePrincipalPolicy(principalId, (id) => (databases as any).flair.Agent.get(id, context), { missing: "allow", layer });
+    if (!policy.ok) throw principalPolicyResponse(policy.refusal);
+    return policy.record !== null;
+  };
+  return withSharedWriteTransaction(self.getContext?.(), async (shared) => {
+    const wasStored = await isStored("credential-target", shared);
+    const result = await write();
+    const staged = txnPausePoint("credential-target-staged");
+    if (staged) await staged;
+    try {
+      if (!(await isStored("credential-target-confirm", {})) && wasStored) {
+        throw storedRowChanged("the principal's stored record was removed during the write, so nothing was stored; name a stored principal and retry");
+      }
+    } catch (err) {
+      shared.transaction?.abort?.();
+      throw err;
+    }
+    return result;
+  });
 }
 
 /** A write body the resource treats as one record: a non-null object that is not an array. */
@@ -88,9 +130,7 @@ export class Credential extends (databases as any).flair.Credential {
         }
         const fields = ["status", "kind", ...IDP_MAPPING_IDENTITY_FIELDS];
         if (!!committed !== !!stored || fields.some((field) => !isDeepStrictEqual(committed?.[field], stored?.[field]))) {
-          throw new Response(JSON.stringify({ error: "stored_row_changed", message: "the stored record changed; retry the write" }), {
-            status: 409, headers: { "content-type": "application/json" },
-          });
+          throw storedRowChanged("the stored record changed; retry the write");
         }
       }
       // A change committed after the confirmation read and before the commit is not seen.
@@ -164,7 +204,7 @@ export class Credential extends (databases as any).flair.Credential {
     content.createdAt = content.createdAt || now;
     content.updatedAt = now;
 
-    return super.post(content);
+    return writeCheckingPrincipalKind(this, content, () => super.post(content));
   }
 
   async search(query?: any) {
@@ -251,11 +291,15 @@ export class Credential extends (databases as any).flair.Credential {
       } catch (err) {
         return ownerCheckUnavailable(err);
       }
-      const refusal = nonAdminWriteRefusal(stored, { ...(stored ?? {}), ...content }, auth.agentId);
+      const next = { ...(stored ?? {}), ...content };
+      const refusal = nonAdminWriteRefusal(stored, next, auth.agentId);
       if (refusal) return refusal;
-      return this.writeAgainstStoredRow(stored, content, () => super.patch(content, query));
+      // Without a stored row there is no link to check: super.patch() refuses to create one for a non-admin.
+      return this.writeAgainstStoredRow(stored, content, () =>
+        stored ? writeCheckingPrincipalKind(this, next, () => super.patch(content, query)) : super.patch(content, query));
     }
-    return super.patch(content, query);
+    const next = { ...((await super.get()) ?? {}), ...content };
+    return writeCheckingPrincipalKind(this, next, () => super.patch(content, query));
   }
 
   async put(content: any) {
@@ -305,10 +349,11 @@ export class Credential extends (databases as any).flair.Credential {
       }
       const refusal = nonAdminWriteRefusal(stored, content, auth.agentId);
       if (refusal) throw refusal;
-      return this.writeAgainstStoredRow(stored, content, () => super.put(content));
+      return this.writeAgainstStoredRow(stored, content, () =>
+        writeCheckingPrincipalKind(this, content, () => super.put(content)));
     }
 
-    return super.put(content);
+    return writeCheckingPrincipalKind(this, content, () => super.put(content));
   }
 
   async delete(_: any) {

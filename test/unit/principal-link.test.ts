@@ -89,7 +89,8 @@ function mappingStub(opts: {
       if (opts.answerNotAList) return Response.json({ ok: true });
       if (agentReads === opts.agentBodyAt?.n) return Response.json(opts.agentBodyAt.body);
       if (!principals.has(body.search_value)) return Response.json([]);
-      return Response.json([{ id: opts.mismatchAgentId ? "someone-else" : body.search_value }]);
+      const row = body.get_attributes?.includes("*") ? principals.get(body.search_value) : {};
+      return Response.json([{ ...row, id: opts.mismatchAgentId ? "someone-else" : body.search_value }]);
     }
     if (body.operation === "search_by_conditions" && body.table === "Credential") {
       credReads += 1;
@@ -920,6 +921,28 @@ describe("flair#2222 — the pre-write re-validation bound", () => {
       ]);
       expect(st.principals.get("self")).toMatchObject({ id: "self", admin: false, publicKey: "idp:github:octocat" });
       expect(st.rows.get(result.credentialId)).toMatchObject({ principalId: "self", status: "active" });
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test("an unsupported stored kind found after the Agent was created refuses the Credential write", async () => {
+    const st = mappingStub({ expectedUrl: HOSTED_OPS, principals: [], credentials: [] });
+    const stub = installIdpPrincipalCommandStub({
+      httpUrl: HOSTED,
+      adminPass: ADMIN.adminPass,
+      answer: (command) => {
+        if (command.op === "prepare") return Response.json(idpPrincipalPrepareBody("self"));
+        st.principals.set("self", { id: "self", kind: "surface" });
+        return Response.json(idpPrincipalCreatedBody(command as any));
+      },
+    });
+    try {
+      const error = await provisionIdpIdentityMapping(provisionParams, { fetchImpl: st.fetchImpl }).catch(e => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toContain("surface_principal_dormant");
+      expect(error.message).toContain("Agent 'self' was created; no rollback was attempted.");
+      expect(st.writes()).toEqual([]);
     } finally {
       stub.restore();
     }

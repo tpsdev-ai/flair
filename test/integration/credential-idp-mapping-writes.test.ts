@@ -77,6 +77,9 @@ function mkAgent(id: string): TestAgent {
 const W = mkAgent(`idpw-writer-${sfx}`);
 const V = mkAgent(`idpw-other-${sfx}`);
 const ADM = mkAgent(`idpw-admin-${sfx}`);
+// The server cannot read F as the principal a write names, nor confirm C.
+const F = mkAgent(`idpw-target-fault-${sfx}`);
+const C = mkAgent(`idpw-confirm-fault-${sfx}`);
 
 const WRITE_POINT = "credential-row-write";
 let pauseDir: string;
@@ -120,7 +123,7 @@ function ed25519Header(agent: TestAgent, method: string, path: string): string {
   return `TPS-Ed25519 ${agent.id}:${ts}:${nonce}:${Buffer.from(sig).toString("base64")}`;
 }
 
-async function signed(agent: TestAgent, method: string, path: string, body?: unknown): Promise<{ status: number; text: string }> {
+async function signed(agent: TestAgent, method: string, path: string, body?: unknown): Promise<{ status: number; text: string; retryAfter: string | null }> {
   const res = await fetch(`${harper.httpURL}${path}`, {
     method,
     headers: {
@@ -130,7 +133,7 @@ async function signed(agent: TestAgent, method: string, path: string, body?: unk
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(30_000),
   });
-  return { status: res.status, text: await res.text() };
+  return { status: res.status, text: await res.text(), retryAfter: res.headers.get("retry-after") };
 }
 
 async function readCredential(id: string): Promise<any> {
@@ -284,6 +287,7 @@ beforeAll(async () => {
     serverEnv: {
       FLAIR_ENABLE_TEST_FAULT_INJECTION: "1",
       FLAIR_TEST_PAUSE_DIR: pauseDir,
+      FLAIR_TEST_PRINCIPAL_POLICY_READ_FAIL: `credential-target:${F.id},credential-target-confirm:${C.id}`,
       FLAIR_MCP_OAUTH: "true",
       FLAIR_MCP_ISSUER: MCP_ISSUER,
       FLAIR_MCP_JIT_PROVISION: "",
@@ -308,6 +312,7 @@ beforeAll(async () => {
     records: [
       { id: W.id, name: W.id, kind: "agent", type: "agent", role: "agent", status: "active", publicKey: W.publicKey, createdAt: now, updatedAt: now },
       { id: V.id, name: V.id, kind: "agent", type: "agent", role: "agent", status: "active", publicKey: V.publicKey, createdAt: now, updatedAt: now },
+      ...[F, C].map(({ id, publicKey }) => ({ id, name: id, kind: "agent", type: "agent", role: "agent", status: "active", publicKey, createdAt: now, updatedAt: now })),
       { id: ADM.id, name: ADM.id, kind: "agent", type: "agent", role: "admin", admin: true, status: "active", publicKey: ADM.publicKey, createdAt: now, updatedAt: now },
     ],
   });
@@ -742,4 +747,157 @@ describe("Credential transaction boundaries", () => {
       expect(await mcpActsAs(initial.idpSubject)).toBeNull();
     }, 60_000);
   }
+});
+
+describe("a Credential write checks the stored kind of the principal it maps", () => {
+  type Kind = string | null | undefined;
+  type Reply = Awaited<ReturnType<typeof signed>>;
+  const newId = () => `idpw-kind-${randomUUID()}`;
+
+  /** Store a principal through the operations API; an undefined kind stores no kind field. */
+  async function storePrincipal(id: string, kind: Kind): Promise<string> {
+    await ops({
+      operation: "upsert", database: "flair", table: "Agent",
+      records: [{ id, name: id, status: "active", publicKey: "pending", createdAt: new Date().toISOString(), ...(kind === undefined ? {} : { kind }) }],
+    });
+    return id;
+  }
+  function expectAnswer(res: Reply, status: number, code: string): void {
+    expect(res.status, res.text).toBe(status);
+    expect(JSON.parse(res.text).error).toBe(code);
+    expect(res.retryAfter).toBe(status === 503 ? "5" : null);
+  }
+  const write = (agent: TestAgent, method: string, id: string, body: object) =>
+    signed(agent, method, method === "POST" ? "/Credential" : `/Credential/${id}`, method === "PATCH" ? body : { id, ...body });
+
+  for (const c of [
+    { name: "C-post", method: "POST", refused: "surface", code: "surface_principal_dormant", supported: "human",
+      seed: null, body: (p: string) => ({ principalId: p, kind: "idp", idpProvider: "mcp-oauth", idpSubject: p }) },
+    { name: "C-put", method: "PUT", refused: "surface", code: "surface_principal_dormant", supported: "agent",
+      seed: () => ({ principalId: W.id, kind: "ed25519", status: "revoked" }), body: (p: string) => ({ principalId: p, kind: "ed25519" }) },
+    { name: "C-reactivate", method: "PATCH", refused: null, code: "principal_policy_invalid", supported: undefined,
+      seed: (p: string) => ({ principalId: p, kind: "bearer-token", status: "revoked" }), body: () => ({ status: "active" }) },
+    { name: "C-move", method: "PATCH", refused: "surface", code: "surface_principal_dormant", supported: "human",
+      seed: () => ({ principalId: W.id, kind: "bearer-token" }), body: (p: string) => ({ principalId: p }) },
+  ]) {
+    test(`${c.name}: an admin ${c.method} refuses kind ${c.refused} and stores kind ${c.supported}`, async () => {
+      for (const kind of [c.refused, c.supported] as Kind[]) {
+        const id = newId();
+        const target = await storePrincipal(newId(), kind);
+        if (c.seed) await seedCredential({ id, ...c.seed(target) });
+        const before = await readCredential(id);
+        const res = await write(ADM, c.method, id, c.body(target));
+        if (kind === c.refused) {
+          expectAnswer(res, 403, c.code);
+          expect(await readCredential(id)).toEqual(before);
+        } else {
+          expect([200, 201, 204], res.text).toContain(res.status);
+          expect(await readCredential(id)).toMatchObject({ principalId: target, status: "active" });
+        }
+      }
+    }, 60_000);
+  }
+
+  for (const method of ["POST", "PUT", "PATCH"]) {
+    test(`C-owner: an owner ${method} is refused when its principal's record cannot be read`, async () => {
+      for (const owner of [F, W]) {
+        const id = newId();
+        if (method !== "POST") await seedCredential({ id, principalId: owner.id, kind: "bearer-token", label: "before" });
+        const before = await readCredential(id);
+        const res = await write(owner, method, id, { kind: "bearer-token", label: "after" });
+        if (owner === F) {
+          expectAnswer(res, 503, "principal_policy_unavailable");
+          expect(await readCredential(id)).toEqual(before);
+        } else {
+          expect([200, 201, 204], res.text).toContain(res.status);
+          expect(await readCredential(id)).toMatchObject({ principalId: owner.id, label: "after" });
+        }
+      }
+    }, 60_000);
+  }
+
+  test("C-missing: an owner PATCH of a credential that is not stored answers the same for every kind of the named principal", async () => {
+    const targets = [
+      W.id, F.id, newId(), await storePrincipal(newId(), "human"), await storePrincipal(newId(), "surface"), await storePrincipal(newId(), null),
+    ];
+    const answers = new Set<string>();
+    for (const principalId of targets) {
+      const id = newId();
+      const res = await signed(W, "PATCH", `/Credential/${id}`, { principalId, kind: "bearer-token", status: "active" });
+      answers.add(`${res.status} ${res.text.replaceAll(id, "<id>").replaceAll(principalId, "<principal>")}`);
+      expect(await readCredential(id)).toBeNull();
+    }
+    expect([...answers]).toHaveLength(1);
+    expect([...answers][0]).toStartWith("404 ");
+  }, 60_000);
+
+  test("C-batch: a collection PUT stores no element when its second element is refused", async () => {
+    for (const second of ["surface", "human"]) {
+      const targets = [await storePrincipal(newId(), "human"), await storePrincipal(newId(), second)];
+      const rows = targets.map((principalId) => ({ id: newId(), principalId, kind: "webauthn" }));
+      const res = await signed(ADM, "PUT", "/Credential/", rows);
+      if (second === "surface") expectAnswer(res, 403, "surface_principal_dormant");
+      else expect([200, 201, 204], res.text).toContain(res.status);
+      for (const row of rows) {
+        const stored = await readCredential(row.id);
+        if (second === "surface") expect(stored).toBeNull();
+        else expect(stored).toMatchObject({ ...row, status: "active" });
+      }
+    }
+  }, 60_000);
+
+  for (const [name, method, first, change, status, code] of [
+    ["C-confirm", "POST", "human", "surface", 403, "surface_principal_dormant"],
+    ["C-confirm", "PUT", "human", "surface", 403, "surface_principal_dormant"],
+    ["C-confirm", "PATCH", "human", "surface", 403, "surface_principal_dormant"],
+    ["C-removed", "POST", "human", "no record", 409, "stored_row_changed"],
+    ["C-appears", "POST", "no record", "surface", 403, "surface_principal_dormant"],
+  ] as const) {
+    test(`${name}: ${method} refuses a principal that goes from ${first} to ${change} after staging, and stores the row when it stays`, async () => {
+      for (const changes of [true, false]) {
+        const id = newId();
+        const target = newId();
+        if (first !== "no record") await storePrincipal(target, first);
+        if (method !== "POST") await seedCredential({ id, principalId: W.id, kind: "bearer-token" });
+        const before = await readCredential(id);
+        const res = await withPausedCredentialWrite(
+          () => write(ADM, method, id, { principalId: target, kind: "bearer-token" }),
+          async () => {
+            if (!changes) return;
+            if (change === "no record") await ops({ operation: "delete", database: "flair", table: "Agent", ids: [target] });
+            else await storePrincipal(target, change);
+          },
+          "credential-target-staged",
+        ) as Reply;
+        if (changes) {
+          expectAnswer(res, status, code);
+          expect(await readCredential(id)).toEqual(before);
+        } else {
+          expect([200, 201, 204], res.text).toContain(res.status);
+          expect(await readCredential(id)).toMatchObject({ principalId: target, status: "active" });
+        }
+      }
+    }, 60_000);
+  }
+
+  test("C-read: a failed confirmation read refuses an admin POST and an owner PATCH, and stores nothing", async () => {
+    for (const [writer, method] of [[ADM, "POST"], [C, "PATCH"]] as const) {
+      const id = newId();
+      if (method === "PATCH") await seedCredential({ id, principalId: C.id, kind: "bearer-token" });
+      const before = await readCredential(id);
+      expectAnswer(await write(writer, method, id, { principalId: C.id, kind: "bearer-token", label: "after" }), 503, "principal_policy_unavailable");
+      expect(await readCredential(id)).toEqual(before);
+    }
+  }, 60_000);
+
+  test("C-cleanup: an owner still revokes, reads and deletes a credential when its principal's record cannot be read", async () => {
+    const id = newId();
+    await seedCredential({ id, principalId: F.id, kind: "bearer-token" });
+    expectAnswer(await write(F, "PATCH", id, { label: "after" }), 503, "principal_policy_unavailable");
+    expect([200, 204]).toContain((await write(F, "PATCH", id, { status: "revoked" })).status);
+    expect((await readCredential(id)).status).toBe("revoked");
+    expect((await signed(F, "GET", `/Credential/${id}`)).status).toBe(200);
+    expect([200, 204]).toContain((await signed(F, "DELETE", `/Credential/${id}`)).status);
+    expect(await readCredential(id)).toBeNull();
+  }, 60_000);
 });

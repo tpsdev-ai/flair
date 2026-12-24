@@ -44,7 +44,14 @@ class Table {
   }
 }
 
-mock.module("harper", () => ({ databases: { flair: { Credential: Table } } }));
+const Agent = {
+  async get(id: string, context: any) {
+    expect(ctx.transaction).toBe(owned);
+    events.push(`${context === ctx ? "kind" : "kind-confirm"}:${id}`);
+    return { id, kind: "agent" };
+  },
+};
+mock.module("harper", () => ({ databases: { flair: { Credential: Table, Agent } } }));
 mock.module("../../resources/agent-auth.js", () => ({
   resolveAgentAuth: async () => ({ kind: "agent", agentId: "owner", isAdmin: false }),
   allowVerified: () => true,
@@ -130,7 +137,8 @@ describe("Credential committed-row confirmation", () => {
       expect(writes).toHaveLength(1);
       expect(writes[0]).toMatchObject({ label: "owner label" });
       expect(events).toEqual([
-        "credential-row-write", `confirm:${initial.id}`, "credential-row-write-confirmed", `write:${initial.id}`,
+        "credential-row-write", `confirm:${initial.id}`, "credential-row-write-confirmed",
+        "kind:owner", `write:${initial.id}`, "credential-target-staged", "kind-confirm:owner",
       ]);
     });
   }

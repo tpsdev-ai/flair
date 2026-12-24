@@ -149,7 +149,7 @@ import yaml from "js-yaml";
 import { resolveHome } from "./home.js";
 import { writeConfirmed } from "./instance-identity-row.js";
 import { invalidAgentIdMessage, isValidAgentId } from "./agent-id-rule.js";
-import { invalidAgentKindMessage, isAgentKindInput } from "./principal-kind.js";
+import { invalidAgentKindMessage, isAgentKindInput, storedAgentKindRefusal } from "./principal-kind.js";
 import { idpIdentityProblem } from "./idp-identity.js";
 import {
   creationRecheckText,
@@ -1457,6 +1457,8 @@ export async function provisionIdpIdentityMapping(
   params: IdentityMappingParams,
   deps: { fetchImpl?: typeof fetch; now?: () => string } = {},
 ): Promise<IdentityMappingResult> {
+  // One copy, so the principal checked below is the one written.
+  params = { ...params };
   const target = identityMappingOpsUrl(params);
   const opsUrl = target.url;
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -1481,7 +1483,7 @@ export async function provisionIdpIdentityMapping(
   const principalKind = suppliedKind ?? "human";
 
   // Ensure the principal Agent exists.
-  const agentQuery = mappingReadQuery("Agent", { id: params.principal });
+  const agentQuery = mappingReadQuery("Agent", { id: params.principal }, true);
   const findRes = await fetchImpl(opsUrl, {
     method: "POST",
     headers: opsHeaders(authHeader),
@@ -1514,6 +1516,7 @@ export async function provisionIdpIdentityMapping(
   if (foundAgents.length === 0 && params.principalMustExist) {
     throw new Error(principalMissingMessage(params.principal));
   }
+  assertStoredKindSupported(foundAgents, params.principal);
   let principalCreated = false;
   const findCredentialsForSubject = (): Promise<any[]> =>
     readIdpCredentialsForSubject(fetchImpl, opsUrl, authHeader, params.idpSubject);
@@ -1600,7 +1603,7 @@ export async function provisionIdpIdentityMapping(
   // ops-API operation is the strongest atomicity this surface can express, and
   // ordering the survivor first means even a partially-applied batch can never
   // leave the subject with ZERO resolvable credentials (the fail-open denial).
-  await assertMappingUnchanged(fetchImpl, opsUrl, authHeader, preflight, principalCreated);
+  await assertMappingUnchanged(fetchImpl, opsUrl, authHeader, preflight, principalCreated, true);
   // The mapping's times are read immediately before sending the mapping
   // upsert, not at the start of the run.
   const writtenAt = clock();
@@ -1750,8 +1753,9 @@ type MappingReadQuery = {
   get_attributes: string[];
 };
 
-function mappingReadQuery(table: MappingReadQuery["table"], equals: Record<string, string>): MappingReadQuery {
-  const fields = table === "Agent" ? ["id"] :
+/** `fullAgentRow` asks for `["*"]`: a named projection answers null for a field the row does not have. */
+function mappingReadQuery(table: MappingReadQuery["table"], equals: Record<string, string>, fullAgentRow = false): MappingReadQuery {
+  const fields = table === "Agent" ? [fullAgentRow ? "*" : "id"] :
     ["id", "kind", "principalId", "idpProvider", "idpSubject", "status", "label", "createdAt"];
   if (table === "Agent") {
     return { operation: "search_by_value", database: "flair", table,
@@ -1800,7 +1804,9 @@ async function opsRecordList(
     if (row === null || typeof row !== "object" || Array.isArray(row)) refuse("invalid-row-shape");
     if (!isNonEmptyString(row.id)) refuse("missing-or-invalid-id");
     for (const [field, value] of predicate) {
-      if (!query.get_attributes.includes(field)) refuse(`predicate-attribute-not-requested:${field}`);
+      const requested = query.get_attributes.includes(field) ||
+        (query.table === "Agent" && field === "id" && query.get_attributes.includes("*"));
+      if (!requested) refuse(`predicate-attribute-not-requested:${field}`);
       if (!Object.hasOwn(row, field) || row[field] !== value) refuse(`query-mismatch:${field}`);
     }
     if (ids.has(row.id)) refuse("duplicate-row-id");
@@ -1939,8 +1945,20 @@ function mappingChangedMessage(principal: string, idpSubject: string, principalC
   );
 }
 
+/** Refuse a stored principal whose kind is not supported; a row without a `kind` field is supported. */
+function assertStoredKindSupported(agents: any[], principal: string, principalCreated = false): void {
+  const refusal = agents.length === 0 ? null : storedAgentKindRefusal(agents[0].kind);
+  if (refusal === null) return;
+  throw new Error(
+    `Identity mapping: ${refusal} — the stored kind of principal '${principal}' is not supported, so no Credential write was made. ` +
+    (principalCreated ? `Agent '${principal}' was created; no rollback was attempted. ` : "") +
+    `Name an "agent" or "human" principal, or have an operator correct the stored record, then re-run the command.`,
+  );
+}
+
 /**
- * Re-read the state a preflight validated and refuse if it moved.
+ * Re-read the state a preflight validated and refuse if it moved. With
+ * `checkStoredKind`, also refuse a principal whose stored kind is not supported.
  *
  * A failed read propagates: an unreadable table is not an unchanged one, and
  * this stands in front of a write. Called immediately before each write in
@@ -1953,11 +1971,13 @@ async function assertMappingUnchanged(
   authHeader: string,
   preflight: MappingPreflight,
   principalCreated = false,
+  checkStoredKind = false,
 ): Promise<void> {
-  const agents = await opsReadRows(fetchImpl, opsUrl, authHeader, mappingReadQuery("Agent", { id: preflight.principal }));
+  const agents = await opsReadRows(fetchImpl, opsUrl, authHeader, mappingReadQuery("Agent", { id: preflight.principal }, checkStoredKind));
   if ((agents.length > 0) !== preflight.principalPresent) {
     throw new Error(mappingChangedMessage(preflight.principal, preflight.idpSubject, principalCreated));
   }
+  if (checkStoredKind) assertStoredKindSupported(agents, preflight.principal, principalCreated);
   const rows = await readIdpCredentialsForSubject(fetchImpl, opsUrl, authHeader, preflight.idpSubject);
   if (canonicalSubjectRows(rows) !== preflight.subjectRows) {
     throw new Error(mappingChangedMessage(preflight.principal, preflight.idpSubject, principalCreated));
