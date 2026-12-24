@@ -21,6 +21,7 @@ import { resolveAgentAuth, allowVerified } from "./agent-auth.js";
 import { makeAuthGate, makeScopedSearch, FORBIDDEN, UNAUTH, NOT_FOUND } from "./record-type-kit.js";
 import { localInstanceId } from "./instance-identity.js";
 import { refuseRewrittenAgentId } from "./path-id-rewrite.js";
+import { wholePathId } from "./path-id.js";
 import {
   relaySend,
   relayInbox,
@@ -73,6 +74,9 @@ const messageScopedSearch = makeScopedSearch(async (agentId: string) => ({
 }));
 
 export class Message extends (databases as any).flair.Message {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead() {
     return messageAuthGate.call(this);
   }

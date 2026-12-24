@@ -4,6 +4,7 @@ import { guardOwnerFieldImmutable } from "./owner-field-guard.js";
 import { deleteOwnedRow } from "./owner-delete-recheck.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import { makeByIdReadGate, makeScopedSearch, type RecordTypeReadScope } from "./record-type-kit.js";
+import { wholePathId } from "./path-id.js";
 
 // A grant is readable by either party: owner OR grantee. One scope object feeds
 // both the shared by-id gate and the scoped search, so the collection scope is
@@ -42,6 +43,9 @@ const NOT_FOUND = () =>
  * Internal calls (e.g. Memory.search's grant lookup) and admins pass unfiltered.
  */
 export class MemoryGrant extends (databases as any).flair.MemoryGrant {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   private _auth() {
     return resolveAgentAuth((this as any).getContext?.());
   }

@@ -1412,7 +1412,7 @@ const UNRESOLVED_SITES = new Map<string, { detail: string; reason: string }>([
   ["resources/record-type-kit.ts:514:26", { detail: "unresolvable refusal argument: FORBIDDEN.msg", reason: "FORBIDDEN receives the forwarded forbiddenMessage parameter; literal wrapper-call arguments are checked separately" }],
   ["resources/record-type-kit.ts:519:26", { detail: "unresolvable refusal argument: FORBIDDEN.msg", reason: "FORBIDDEN receives the forwarded forbiddenMessage parameter; literal wrapper-call arguments are checked separately" }],
   ["resources/record-type-kit.ts:527:26", { detail: "unresolvable refusal argument: FORBIDDEN.msg", reason: "FORBIDDEN receives the forwarded forbiddenMessage parameter; literal wrapper-call arguments are checked separately" }],
-  ["resources/Soul.ts:70:10", { detail: "unresolvable refusal body", reason: "patchConflict forwards its error parameter; literal call arguments are checked separately" }],
+  ["resources/Soul.ts:71:10", { detail: "unresolvable refusal body", reason: "patchConflict forwards its error parameter; literal call arguments are checked separately" }],
   ["resources/record-owner-guard.ts:255:10", { detail: "unresolvable Response status", reason: "status has a conditional initializer rather than a literal" }],
   ["resources/record-type-kit.ts:76:3", { detail: "unresolvable refusal body", reason: "FORBIDDEN forwards msg; literal call arguments are checked separately" }],
   ["resources/request-target.ts:75:10", { detail: "unresolvable refusal body", reason: "the HEAD/body conditional uses null and a body identifier; the request-target refusal remains unresolved" }],

@@ -12,6 +12,7 @@ import { isPrincipalDeactivated } from "../src/lib/principal-status.js";
 import { classifyPrincipalRecord, refusePrincipal } from "./principal-policy.js";
 import { patchCreateRefusal } from "./table-patch-policy.js";
 import { writeAgentVerb, type AgentVerbWriteOptions } from "./agent-verb-write.js";
+import { wholePathId } from "./path-id.js";
 
 /**
  * A shallow copy of a supplied record, taken before the handler's first await,
@@ -172,6 +173,9 @@ function adminVerbOptions(context: any, id: string | number, establishes: boolea
  *   - subjects: soul-level subject interests
  */
 export class Agent extends (databases as any).flair.Agent {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   // Self-authorize now that the global gate is non-rejecting. Verified agents read
   // the principal table for discovery. An agent that is not an administrator
   // updates only its OWN record, with PATCH (the patch handler enforces

@@ -35,6 +35,16 @@ Flair is a Harper application. Two things become HTTP paths:
    resource's `allowCreate()` check runs first and can refuse it; otherwise the
    collection `POST` guard answers 403 for a verified agent, 401 without a valid
    credential, and refuses a caller it cannot resolve.
+
+   The text after `/<TypeName>/` is the row id, dots included:
+   `/Soul/<agentId>:style.json` names the row `<agentId>:style.json`, not the row
+   `<agentId>:style` as JSON. Ask for a format with the `Accept` header, and for
+   one column of a row with `?select(<column>)` where the table supports it:
+   `/Credential` and `/Presence` ignore it, and for a non-admin agent `/Memory`
+   and `/MemoryUsage` ignore it too, while `/Message` answers 404. `Memory` is
+   the exception to the rule about dots:
+   `/Memory/<id>.<column>` addresses the row `<id>` on every method, and a write
+   to it is refused.
 2. **`export class Foo extends Resource`** in `resources/` — Harper mounts the
    class name as `/Foo`. Custom verbs are whatever the class implements
    (`post()` for actions, `get()` for reads).

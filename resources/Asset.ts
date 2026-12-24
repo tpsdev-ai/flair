@@ -12,6 +12,7 @@ import {
   stampAttribution,
 } from "./record-type-kit.js";
 import { RECORD_TYPES } from "./record-types.js";
+import { wholePathId } from "./path-id.js";
 
 // Kit parameters read FROM RECORD_TYPES.Asset (single source of truth), same
 // composition MemoryCandidate.ts uses.
@@ -56,6 +57,9 @@ const assetAuthGate = makeAuthGate();
  * or is owned by the writer.
  */
 export class Asset extends (databases as any).flair.Asset {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead() { return assetAuthGate.call(this); }
 
   async get(target?: any) {

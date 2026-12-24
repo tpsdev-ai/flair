@@ -164,8 +164,8 @@ export function resolveGuardedRecord(pathname: string): { table: string; ownerFi
  * The guarded record for a resource and record id already resolved by Harper's
  * own routing (resources/harper-routing.ts). Null when the resource is not a
  * guarded table, or there is no record id. This is the form
- * the middleware uses at request time, where the id has had Harper's
- * content-type-suffix and property rules applied.
+ * the middleware uses at request time, where the id is the one the table
+ * class's `parsePath` returned (path-id.ts).
  */
 export function resolveGuardedRecordById(
   resource: string,

@@ -30,6 +30,7 @@ import { txnPausePoint } from "./txn-pause-point.js";
 import { stripInlinePointerFields } from "./host-source-visibility.js";
 import { applyPromotionBinding } from "./promotion-binding.js";
 import { markMemoryWriteOutcomeUnknown, memoryLockRefusal, memoryBusyResponse, memoryLockUnavailableResponse, withMemoryWriteLock, withMemoryWriteLockOnce, writeOutcomeUnknownResponse, type MemoryLockOutcome } from "./memory-write-lock.js";
+import { wholePathId } from "./path-id.js";
 
 /** The per-id Memory write-lock store (flair#2478). */
 function memoryLockStore(): unknown {
@@ -50,6 +51,9 @@ function promotionBoundEvent(event: any): any {
 }
 
 export class FeedMemories extends Resource {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   // Self-authorize via the Ed25519 agent verify (the auth reshape removes the
   // gate's admin elevation).
   async allowCreate(): Promise<boolean> {

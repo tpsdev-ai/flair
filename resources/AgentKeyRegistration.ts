@@ -12,8 +12,12 @@
  */
 import { databases } from "harper";
 import { allowAdmin } from "./agent-auth.js";
+import { wholePathId } from "./path-id.js";
 
 export class AgentKeyRegistration extends (databases as any).flair.AgentKeyRegistration {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead(): Promise<boolean> {
     return allowAdmin((this as any).getContext?.());
   }

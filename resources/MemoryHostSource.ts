@@ -30,6 +30,7 @@
 import { databases } from "harper";
 import { resolveAgentAuth } from "./agent-auth.js";
 import { resolveAuthGate, FORBIDDEN, UNAUTH, NOT_FOUND } from "./record-type-kit.js";
+import { wholePathId } from "./path-id.js";
 
 /** The admin-only read gate: internal calls and admin agents pass; every
  *  non-admin agent is denied. Wired as a genuine prototype method. */
@@ -39,6 +40,9 @@ async function adminOnlyReadGate(this: any): Promise<boolean> {
 }
 
 export class MemoryHostSource extends (databases as any).flair.MemoryHostSource {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead() {
     return adminOnlyReadGate.call(this);
   }

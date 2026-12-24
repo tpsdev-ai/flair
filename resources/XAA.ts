@@ -12,6 +12,7 @@ import { withOwnedTransaction } from "./request-transaction.js";
 import { CommittedRowChanged, confirmCommittedRow, sameStoredRow, verifyCommittedFields } from "./write-back.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import { claimIdJagJti, idJagReplayDeps, ReplayStoreUnavailable, reportReplayStoreGapsAtBoot, type ReplayStoreBootStore } from "./replay-store.js";
+import { wholePathId } from "./path-id.js";
 
 /**
  * XAA (Enterprise-Managed Authorization) — ID-JAG validation for Flair.
@@ -499,6 +500,9 @@ export async function handleJwtBearerGrant(data: any, ctx?: any): Promise<Respon
  * Admin-only access.
  */
 export class IdpConfig extends (databases as any).flair.IdpConfig {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   // Admin-only on every path (the "Admin-only" comment was previously unenforced —
   // a pure put() override with no auth check, so the non-rejecting gate let
   // anonymous through to Harper's handler).

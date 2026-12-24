@@ -159,8 +159,6 @@ interface TableSpec {
   mut: string;
   /** The owner can PATCH an ordinary field of its own row (false for tables whose own rule refuses it). */
   ownerPatchable: boolean;
-  /** A path takes the whole id, with no format or attribute suffix (resources/WorkspaceState.ts, flair#3557). */
-  wholeIdPath?: true;
   idFor: (n: string, ownerId: string) => string;
   row: (id: string, ownerId: string) => Record<string, any>;
 }
@@ -189,7 +187,7 @@ const SPECS: TableSpec[] = [
     row: (id, o) => ({ id, from: o, to: "osw-recipient", kind: "text", body: "orig", state: "pending", createdAt: NOW }) },
   { table: "OrgEvent", pk: "id", mut: "summary", ownerPatchable: true, idFor: (n) => `osw-oe-${n}`,
     row: (id, o) => ({ id, authorId: o, kind: "k", summary: "orig", createdAt: NOW }) },
-  { table: "WorkspaceState", pk: "id", mut: "ref", ownerPatchable: true, wholeIdPath: true, idFor: (n) => `osw-ws-${n}`,
+  { table: "WorkspaceState", pk: "id", mut: "ref", ownerPatchable: true, idFor: (n) => `osw-ws-${n}`,
     row: (id, o) => ({ id, agentId: o, ref: "orig", provider: "git", timestamp: NOW, createdAt: NOW }) },
   // Presence uses fresh ids for other rows and reuses caller.id for the caller's row.
   { table: "Presence", pk: "agentId", mut: "activity", ownerPatchable: true, idFor: (n) => `osw-presence-${n}`,
@@ -201,7 +199,6 @@ const ownerIsKey = (s: TableSpec) => ownerFieldOf(s) === s.pk;
 
 const COLLECTION_REFUSAL = (t: string) => ({ error: `forbidden: a non-admin write to ${t} must address one record by its id` });
 const RECORD_REFUSAL = (t: string) => ({ error: `forbidden: cannot modify ${t} owned by another principal` });
-const ID_REFUSAL = { error: "write_id_not_addressed", message: "a write may name only the record it addresses" };
 
 /** A write body for `row` with the ordinary field changed, the owner field kept or left out. */
 function changed(s: TableSpec, row: Record<string, any>, ownerInBody: boolean): Record<string, any> {
@@ -230,11 +227,11 @@ interface Shape {
   /** The request also names the caller's own row, which must be left unchanged too. */
   namesOwnRow?: boolean;
   /**
-   * The answer of a `wholeIdPath` table, where the suffixed path names a row
-   * that does not exist rather than the seeded one: its status, and its body
-   * when that is one fixed value.
+   * The path ends in `.json` or `.<column>`. It names the row with that whole
+   * id, and none is seeded (resources/path-id.ts, flair#3562); on Memory a
+   * column ending still names the row before the dot.
    */
-  wholeId?: { status: number; body?: unknown };
+  ending?: "format" | "attribute";
   build: (f: Fixture, ownerInBody: boolean) => { method: string; path: string; body?: unknown };
 }
 
@@ -273,22 +270,17 @@ const SHAPES: Shape[] = [
   // ── Addressed to one record owned by another principal ────────────────────
   { label: "PATCH by id", refusal: "record",
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${e(f.otherId)}`, body: { [f.s.mut]: "changed" } }) },
-  // An agent's PATCH does not create a row.
-  { label: "PATCH by id with a format suffix", refusal: "record", wholeId: { status: 404 },
+  { label: "PATCH by id with a format suffix", refusal: "record", ending: "format",
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${e(f.otherId)}.json`, body: { [f.s.mut]: "changed" } }) },
-  { label: "PATCH by id with an attribute suffix", refusal: "record", wholeId: { status: 404 },
+  { label: "PATCH by id with an attribute suffix", refusal: "record", ending: "attribute",
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${e(f.otherId)}.${f.s.mut}`, body: { [f.s.mut]: "changed" } }) },
-  // The body's id is not the whole addressed id.
-  { label: "PUT by id with a format suffix", refusal: "record", ownerInBody: false, wholeId: { status: 403, body: ID_REFUSAL },
+  { label: "PUT by id with a format suffix", refusal: "record", ownerInBody: false, ending: "format",
     build: (f, o) => ({ method: "PUT", path: `/${f.s.table}/${e(f.otherId)}.json`, body: changed(f.s, f.other, o) }) },
-  // The body is a bare value, so the row it would create names no owner.
-  { label: "PUT by id with an attribute suffix", refusal: "record",
-    wholeId: { status: 403, body: { error: "forbidden: cannot write workspace state for another agent" } },
+  { label: "PUT by id with an attribute suffix", refusal: "record", ending: "attribute",
     build: (f) => ({ method: "PUT", path: `/${f.s.table}/${e(f.otherId)}.${f.s.mut}`, body: "changed" }) },
-  { label: "POST by id with a format suffix", refusal: "record", ownerInBody: false, wholeId: { status: 403, body: ID_REFUSAL },
+  { label: "POST by id with a format suffix", refusal: "record", ownerInBody: false, ending: "format",
     build: (f, o) => ({ method: "POST", path: `/${f.s.table}/${e(f.otherId)}.json`, body: changed(f.s, f.other, o) }) },
-  // Deleting a row that does not exist answers like any delete.
-  { label: "DELETE by id with a format suffix", refusal: "record", wholeId: { status: 200, body: true },
+  { label: "DELETE by id with a format suffix", refusal: "record", ending: "format",
     build: (f) => ({ method: "DELETE", path: `/${f.s.table}/${e(f.otherId)}.json` }) },
   { label: "PATCH by an id that contains a slash", refusal: "record", slashId: true,
     build: (f) => ({ method: "PATCH", path: `/${f.s.table}/${f.otherId}`, body: { [f.s.mut]: "changed" } }) },
@@ -329,8 +321,8 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
     describe(s.table, () => {
       for (const shape of SHAPES) {
         const variant = shape.ownerInBody === undefined ? "" : shape.ownerInBody ? " (owner field in body)" : " (no owner field in body)";
-        const whole = s.wholeIdPath ? shape.wholeId : undefined;
-        const outcome = whole ? `addresses the row of that whole id (${whole.status}) and leaves the row without the suffix unchanged` : "is refused with 403 and leaves the target row unchanged";
+        const whole = shape.ending === "format" || (shape.ending === "attribute" && s.table !== "Memory");
+        const outcome = whole ? "is answered like an id without a dot that has no row, and leaves the row without the suffix unchanged" : "is refused with 403 and leaves the target row unchanged";
         test(`${s.table}: ${shape.label}${variant} ${outcome}`, async () => {
           const f = await fixture(s, shape.slashId === true);
           const otherBefore = await storedRow(s.table, s.pk, f.otherId);
@@ -340,9 +332,16 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
           const r = shape.build(f, shape.ownerInBody === true);
           const res = await send(caller, r.method, r.path, r.body);
           const text = await res.text();
-          expect(res.status, `${r.method} ${r.path} returned ${res.status}: ${text.slice(0, 200)}`).toBe(whole?.status ?? 403);
-          const expected = whole ? whole.body : shape.refusal === "collection" ? COLLECTION_REFUSAL(s.table) : RECORD_REFUSAL(s.table);
-          if (expected !== undefined) expect(JSON.parse(text), `${r.method} ${r.path} answered with a different refusal`).toEqual(expected);
+          if (whole) {
+            const path = r.path.replace(/\.(\w+)$/, "-$1");
+            expect(path).not.toBe(r.path);
+            const noRow = await send(caller, r.method, path, r.body);
+            expect([res.status, text.replaceAll(r.path, "<path>")]).toEqual([noRow.status, (await noRow.text()).replaceAll(path, "<path>")]);
+          } else {
+            expect(res.status, `${r.method} ${r.path} returned ${res.status}: ${text.slice(0, 200)}`).toBe(403);
+            expect(JSON.parse(text), `${r.method} ${r.path} answered with a different refusal`)
+              .toEqual(shape.refusal === "collection" ? COLLECTION_REFUSAL(s.table) : RECORD_REFUSAL(s.table));
+          }
 
           expect(await storedRow(s.table, s.pk, f.otherId), `${s.table} row owned by another principal changed`).toEqual(otherBefore);
           if (shape.namesOwnRow) {
@@ -354,50 +353,40 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
   }
 
   for (const suffix of ["", ".json"]) {
-    // The middleware's stored-owner check runs first on either address form, so a
+    // The middleware's stored-owner check runs first for either id, so a
     // non-admin PATCH that addresses another principal's row is refused with the
     // owner refusal; the resource guard's write_id_not_addressed never answers.
-    test(`Relationship: a non-admin PATCH at a ${suffix ? "suffixed" : "plain"} address is refused with the owner refusal and preserves both rows`, async () => {
+    test(`Relationship: a non-admin PATCH at ${suffix ? "an id that ends in .json" : "a plain id"} is refused with the owner refusal and preserves both rows`, async () => {
       const s = SPECS.find((spec) => spec.table === "Relationship")!;
       const f = await fixture(s);
-      const addressedBefore = await storedRow(s.table, s.pk, f.otherId);
+      const addressedId = `${f.otherId}${suffix}`;
+      if (suffix) await seed(s.table, s.row(addressedId, owner.id));
+      const addressedBefore = await storedRow(s.table, s.pk, addressedId);
       const bodyBefore = await storedRow(s.table, s.pk, f.mineId);
       expect(addressedBefore).not.toBeNull();
       expect(bodyBefore).not.toBeNull();
-      const res = await send(caller, "PATCH", `/Relationship/${e(f.otherId)}${suffix}`, {
+      const res = await send(caller, "PATCH", `/Relationship/${e(addressedId)}`, {
         id: f.mineId, object: "changed",
       });
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual(RECORD_REFUSAL(s.table));
-      expect(await storedRow(s.table, s.pk, f.otherId)).toEqual(addressedBefore);
+      expect(await storedRow(s.table, s.pk, addressedId)).toEqual(addressedBefore);
       expect(await storedRow(s.table, s.pk, f.mineId)).toEqual(bodyBefore);
     }, 30_000);
   }
 
   // ── POSITIVE CONTROLS ─────────────────────────────────────────────────────
   describe("the caller's own records stay writable", () => {
-    test("a PATCH to the caller's record by an id with a format suffix writes that record, even when a row literally named with the suffix belongs to someone else", async () => {
-      // Harper reads `/Relationship/<r>.json` as record <r>. A distinct row whose
-      // id is literally `<r>.json`, owned by another principal, must not decide
-      // the write: the caller's own <r> is written and the other row is unchanged.
+    test("a PATCH at <id>.json is decided by the owner of that row, not by the owner of <id>", async () => {
       const r = `osw-rel-sfx-${randomUUID().slice(0, 8)}`;
       const mine = { id: r, agentId: caller.id, subject: "s", predicate: "p", object: "orig", createdAt: NOW };
       const literal = { id: `${r}.json`, agentId: owner.id, subject: "s", predicate: "p", object: "orig", createdAt: NOW };
       await seed("Relationship", mine);
       await seed("Relationship", literal);
-      const literalBefore = await storedRow("Relationship", "id", literal.id);
-      const res = await send(caller, "PATCH", `/Relationship/${e(r)}.json`, { object: "via-suffix" });
-      expect(res.status, `suffixed PATCH returned ${res.status}: ${await res.text()}`).toBeLessThan(300);
-      expect((await storedRow("Relationship", "id", r))?.object, "the caller's own record was not written").toBe("via-suffix");
-      expect(await storedRow("Relationship", "id", literal.id), "the literally suffixed row owned by another principal changed").toEqual(literalBefore);
-    }, 30_000);
-
-    test("WorkspaceState: the caller's PATCH by id with a format suffix is a 404 when no row has that whole id, and leaves the row without the suffix unchanged", async () => {
-      const f = await fixture(SPECS.find((x) => x.wholeIdPath)!);
-      const before = await storedRow(f.s.table, f.s.pk, f.mineId);
-      const res = await send(caller, "PATCH", `/${f.s.table}/${e(f.mineId)}.json`, { [f.s.mut]: "mine-by-suffix" });
-      expect(res.status, await res.text()).toBe(404);
-      expect(await storedRow(f.s.table, f.s.pk, f.mineId)).toEqual(before);
+      const before = [await storedRow("Relationship", "id", r), await storedRow("Relationship", "id", literal.id)];
+      const res = await send(caller, "PATCH", `/Relationship/${e(literal.id)}`, { object: "via-suffix" });
+      expect([res.status, await res.json()]).toEqual([403, RECORD_REFUSAL("Relationship")]);
+      expect([await storedRow("Relationship", "id", r), await storedRow("Relationship", "id", literal.id)]).toEqual(before);
     }, 30_000);
 
     for (const s of SPECS.filter((x) => x.ownerPatchable)) {
@@ -408,11 +397,13 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
         expect((await storedRow(s.table, s.pk, f.mineId))?.[s.mut]).toBe("mine-by-id");
       }, 30_000);
 
-      if (!s.wholeIdPath) test(`${s.table}: the caller's PATCH to its own record by id with a format suffix succeeds and persists`, async () => {
+      test(`${s.table}: the caller's PATCH at its own id plus .json is refused when no row has that id, and leaves its own row unchanged`, async () => {
         const f = await fixture(s);
+        const before = await storedRow(s.table, s.pk, f.mineId);
         const res = await send(caller, "PATCH", `/${s.table}/${e(f.mineId)}.json`, { [s.mut]: "mine-by-suffix" });
-        expect(res.status, `${s.table} own suffixed PATCH returned ${res.status}: ${await res.text()}`).toBeLessThan(300);
-        expect((await storedRow(s.table, s.pk, f.mineId))?.[s.mut]).toBe("mine-by-suffix");
+        // An agent writes presence only under its own id, so that table answers 403.
+        expect(res.status, await res.text()).toBe(s.table === "Presence" ? 403 : 404);
+        expect(await storedRow(s.table, s.pk, f.mineId)).toEqual(before);
       }, 30_000);
     }
 
@@ -706,11 +697,15 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
       }
     }, 30_000);
 
-    test("an admin agent's PATCH to another principal's record by id with a format suffix succeeds", async () => {
+    test("an admin agent's PATCH to another principal's record whose id ends in .json writes that record", async () => {
       const f = await fixture(SPECS.find((x) => x.table === "Relationship")!);
-      const res = await send(adminAgent, "PATCH", `/Relationship/${e(f.otherId)}.json`, { object: "admin-edit" });
+      const id = `${f.otherId}.json`;
+      await seed("Relationship", f.s.row(id, owner.id));
+      const before = await storedRow("Relationship", "id", f.otherId);
+      const res = await send(adminAgent, "PATCH", `/Relationship/${e(id)}`, { object: "admin-edit" });
       expect(res.status, `admin suffixed PATCH returned ${res.status}: ${await res.text()}`).toBeLessThan(300);
-      expect((await storedRow("Relationship", "id", f.otherId))?.object).toBe("admin-edit");
+      expect((await storedRow("Relationship", "id", id))?.object).toBe("admin-edit");
+      expect(await storedRow("Relationship", "id", f.otherId)).toEqual(before);
     }, 30_000);
   });
 

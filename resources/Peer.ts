@@ -1,5 +1,6 @@
 import { databases } from "harper";
 import { allowAdmin } from "./agent-auth.js";
+import { wholePathId } from "./path-id.js";
 
 /**
  * Peer holds federation peer records (URLs + credentials) — system/admin data,
@@ -9,6 +10,9 @@ import { allowAdmin } from "./agent-auth.js";
  * FederationSync — not direct Peer table access.)
  */
 export class Peer extends (databases as any).flair.Peer {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead()   { return allowAdmin((this as any).getContext?.()); }
   allowCreate() { return allowAdmin((this as any).getContext?.()); }
   allowUpdate() { return allowAdmin((this as any).getContext?.()); }

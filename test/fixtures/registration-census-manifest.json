@@ -227,7 +227,7 @@
         "dist/resources/Agent.js#Agent"
       ],
       "static": [
-        "Agent",
+        "Agent parsePath=assigned",
         "Agent @table.static",
         "Resource @Resource.static"
       ],
@@ -356,7 +356,7 @@
         "dist/resources/AgentKeyRegistration.js#AgentKeyRegistration"
       ],
       "static": [
-        "AgentKeyRegistration",
+        "AgentKeyRegistration parsePath=assigned",
         "AgentKeyRegistration @table.static",
         "Resource @Resource.static"
       ],
@@ -459,7 +459,7 @@
         "dist/resources/Asset.js#Asset"
       ],
       "static": [
-        "Asset",
+        "Asset parsePath=assigned",
         "Asset @table.static",
         "Resource @Resource.static"
       ],
@@ -578,7 +578,7 @@
         "dist/resources/Credential.js#Credential"
       ],
       "static": [
-        "Credential getResource",
+        "Credential getResource parsePath=assigned",
         "Credential @table.static",
         "Resource @Resource.static"
       ],
@@ -732,7 +732,7 @@
         "dist/resources/FederationRetry.js#FederationRetry"
       ],
       "static": [
-        "FederationRetry",
+        "FederationRetry parsePath=assigned",
         "FederationRetry @table.static",
         "Resource @Resource.static"
       ],
@@ -774,7 +774,7 @@
         "dist/resources/MemoryFeed.js#FeedMemories"
       ],
       "static": [
-        "FeedMemories subscribe=assigned",
+        "FeedMemories parsePath=assigned subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -811,7 +811,7 @@
         "dist/resources/SoulFeed.js#FeedSouls"
       ],
       "static": [
-        "FeedSouls subscribe=assigned",
+        "FeedSouls parsePath=assigned subscribe=assigned",
         "Resource @Resource.static"
       ],
       "prototype": [
@@ -868,7 +868,7 @@
         "dist/resources/XAA.js#IdpConfig"
       ],
       "static": [
-        "IdpConfig",
+        "IdpConfig parsePath=assigned",
         "IdpConfig @table.static",
         "Resource @Resource.static"
       ],
@@ -891,7 +891,7 @@
         "dist/resources/Instance.js#Instance"
       ],
       "static": [
-        "Instance",
+        "Instance parsePath=assigned",
         "Instance @table.static",
         "Resource @Resource.static"
       ],
@@ -914,7 +914,7 @@
         "dist/resources/InstructionVersion.js#InstructionVersion"
       ],
       "static": [
-        "InstructionVersion",
+        "InstructionVersion parsePath=assigned",
         "InstructionVersion @table.static",
         "Resource @Resource.static"
       ],
@@ -987,7 +987,7 @@
         "dist/resources/Integration.js#Integration"
       ],
       "static": [
-        "Integration",
+        "Integration parsePath=assigned",
         "Integration @table.static",
         "Resource @Resource.static"
       ],
@@ -1044,7 +1044,7 @@
         "dist/resources/Memory.js#Memory"
       ],
       "static": [
-        "Memory getResource",
+        "Memory getResource parsePath",
         "Memory @table.static",
         "Resource @Resource.static"
       ],
@@ -1140,7 +1140,7 @@
         "dist/resources/MemoryCandidate.js#MemoryCandidate"
       ],
       "static": [
-        "MemoryCandidate",
+        "MemoryCandidate parsePath=assigned",
         "MemoryCandidate @table.static",
         "Resource @Resource.static"
       ],
@@ -1182,7 +1182,7 @@
         "dist/resources/MemoryGrant.js#MemoryGrant"
       ],
       "static": [
-        "MemoryGrant",
+        "MemoryGrant parsePath=assigned",
         "MemoryGrant @table.static",
         "Resource @Resource.static"
       ],
@@ -1205,7 +1205,7 @@
         "dist/resources/MemoryHostSource.js#MemoryHostSource"
       ],
       "static": [
-        "MemoryHostSource",
+        "MemoryHostSource parsePath=assigned",
         "MemoryHostSource @table.static",
         "Resource @Resource.static"
       ],
@@ -1359,7 +1359,7 @@
         "dist/resources/MemoryUsage.js#MemoryUsage"
       ],
       "static": [
-        "MemoryUsage",
+        "MemoryUsage parsePath=assigned",
         "MemoryUsage @table.static",
         "Resource @Resource.static"
       ],
@@ -1382,7 +1382,7 @@
         "dist/resources/Message.js#Message"
       ],
       "static": [
-        "Message",
+        "Message parsePath=assigned",
         "Message @table.static",
         "Resource @Resource.static"
       ],
@@ -1500,7 +1500,7 @@
         "dist/resources/OAuthClient.js#OAuthClient"
       ],
       "static": [
-        "OAuthClient",
+        "OAuthClient parsePath=assigned",
         "OAuthClient @table.static",
         "Resource @Resource.static"
       ],
@@ -1599,7 +1599,7 @@
         "dist/resources/OrgEvent.js#OrgEvent"
       ],
       "static": [
-        "OrgEvent getResource put",
+        "OrgEvent getResource parsePath=assigned put",
         "OrgEvent @table.static",
         "Resource @Resource.static"
       ],
@@ -1660,7 +1660,7 @@
         "dist/resources/OrgSkillAssignment.js#OrgSkillAssignment"
       ],
       "static": [
-        "OrgSkillAssignment",
+        "OrgSkillAssignment parsePath=assigned",
         "OrgSkillAssignment @table.static",
         "Resource @Resource.static"
       ],
@@ -1714,7 +1714,7 @@
         "dist/resources/PairingToken.js#PairingToken"
       ],
       "static": [
-        "PairingToken",
+        "PairingToken parsePath=assigned",
         "PairingToken @table.static",
         "Resource @Resource.static"
       ],
@@ -1737,7 +1737,7 @@
         "dist/resources/Peer.js#Peer"
       ],
       "static": [
-        "Peer",
+        "Peer parsePath=assigned",
         "Peer @table.static",
         "Resource @Resource.static"
       ],
@@ -1760,7 +1760,7 @@
         "dist/resources/Presence.js#Presence"
       ],
       "static": [
-        "Presence",
+        "Presence parsePath=assigned",
         "Presence @table.static",
         "Resource @Resource.static"
       ],
@@ -1888,7 +1888,7 @@
         "dist/resources/Relationship.js#Relationship"
       ],
       "static": [
-        "Relationship",
+        "Relationship parsePath=assigned",
         "Relationship @table.static",
         "Resource @Resource.static"
       ],
@@ -1985,7 +1985,7 @@
         "dist/resources/Soul.js#Soul"
       ],
       "static": [
-        "Soul",
+        "Soul parsePath=assigned",
         "Soul @table.static",
         "Resource @Resource.static"
       ],
@@ -2095,7 +2095,7 @@
         "dist/resources/WorkspaceState.js#WorkspaceState"
       ],
       "static": [
-        "WorkspaceState parsePath",
+        "WorkspaceState parsePath=assigned",
         "WorkspaceState @table.static",
         "Resource @Resource.static"
       ],
@@ -2628,6 +2628,7 @@
       "dist/resources/owner-scoped-write-policy.js": [],
       "dist/resources/owner-scoped-writes.js": [],
       "dist/resources/path-id-rewrite.js": [],
+      "dist/resources/path-id.js": [],
       "dist/resources/presence-internal.js": [],
       "dist/resources/presence-receipt.js": [
         "PRESENCE_ACTIVITIES"

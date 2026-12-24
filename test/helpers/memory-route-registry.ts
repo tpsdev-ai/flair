@@ -19,7 +19,8 @@ const { Resource } = req(join(harperDist, "Resource.js"));
 
 const MemoryResource = {
   attributes: (DECLARED_MEMORY_ATTRIBUTES as readonly string[]).map((name) => ({ name })),
-  parsePath: Resource.parsePath,
+  // As in resources/Memory.ts: no context, so a content-type name stays in the id.
+  parsePath(path: string, _context: unknown, query: unknown) { return Resource.parsePath.call(this, path, undefined, query); },
 };
 
 export function memoryRouteRegistry(): { getMatch: (url: string, exportType?: string) => any } {

@@ -8,9 +8,10 @@
  *
  *   1. Record id. A non-owner mutation of an
  *      id that contains `/` is refused and the row is unchanged, while an
- *      owner's mutation of a slash-containing id succeeds; a non-owner PATCH of a
- *      content-type-suffixed id answers the middleware's own named 503 when its
- *      stored-owner read fails.
+ *      owner's mutation of a slash-containing id succeeds; a non-owner PATCH of an
+ *      id that ends in `.json` answers the middleware's own named 503 when its
+ *      stored-owner read of that id fails, and one of `/Memory/<id>.<column>` when
+ *      its read of `<id>` fails.
  *   2. Routed resource name. The OAuth rate-limit policy and the public-path
  *      allowance decide on the resource Harper routes to, including its
  *      file-type-suffix fallback: a suffixed form of a rate-limited route is
@@ -280,27 +281,46 @@ describe("(1) the owner guard decides on the full routed record id", () => {
     expect(row?.memoryId).toBe("m-own-changed");
   }, 60_000);
 
-  it("a non-owner PATCH of a content-type-SUFFIXED id is decided by the middleware's stored-owner read", async () => {
-    // `/Asset/<id>.json` routes to Asset id `<id>`: Harper strips the `.json`
-    // content-type suffix. The injected load failure is armed for the EXACT id
-    // `<id>` only, and the middleware's named 503 owner_lookup_failed answers only
-    // when the middleware's stored-owner read of `<id>` fails (the resource
-    // layer's own refusals carry different error names). So the named 503 shows
-    // the middleware read the id Harper routes to.
-    const id = `${LOAD_FAILURE_MARKER}-suffix-${randomUUID()}`;
+  it("a non-owner PATCH of an id that ends in .json is decided by the middleware's stored-owner read of that whole id", async () => {
+    // `/Asset/<id>.json` names the row `<id>.json` (flair#3562). The injected load
+    // failure is armed for that EXACT id only, and the middleware's named 503
+    // owner_lookup_failed answers only when the middleware's stored-owner read of
+    // it fails (the resource layer's own refusals carry different error names). So
+    // the named 503 shows the middleware read the id the write addresses.
+    const id = `${LOAD_FAILURE_MARKER}-suffix-${randomUUID()}.json`;
     await seed("Asset", { id, agentId: other.id, memoryId: "m-victim", contentType: "image/png", createdAt: NOW });
     const before = await readRow("Asset", id, ["id", "agentId", "memoryId"]);
     expect(before?.agentId, "the other-owned row was not seeded").toBe(other.id);
 
     arm(id);
     try {
-      const res = await signed(owner, "PATCH", `/Asset/${id}.json`, { memoryId: "m-hijacked-suffix" });
-      expect(res.status, `/Asset/${id}.json → ${res.status}: ${res.body.slice(0, 200)}`).toBe(503);
+      const res = await signed(owner, "PATCH", `/Asset/${id}`, { memoryId: "m-hijacked-suffix" });
+      expect(res.status, `/Asset/${id} → ${res.status}: ${res.body.slice(0, 200)}`).toBe(503);
       expect(JSON.parse(res.body).error, "must answer with the middleware's named refusal").toBe("owner_lookup_failed");
     } finally {
       disarm();
     }
-    expect(await readRow("Asset", id, ["id", "agentId", "memoryId"]), "the suffixed PATCH changed the other-owned row").toEqual(before);
+    expect(await readRow("Asset", id, ["id", "agentId", "memoryId"]), "the PATCH changed the other-owned row").toEqual(before);
+  }, 60_000);
+
+  it("a non-owner PATCH of `/Memory/<id>.summary` is decided by the middleware's stored-owner read of `<id>`", async () => {
+    // Memory keeps Harper's rule for a column after the dot, so this path names
+    // the row `<id>`. The failure is armed for `<id>` only: a middleware that read
+    // the owner of the text in the path would not answer its named 503.
+    const id = `${LOAD_FAILURE_MARKER}-column-${randomUUID()}`;
+    await seed("Memory", { id, agentId: other.id, content: "victim", summary: "s", durability: "standard", createdAt: NOW, updatedAt: NOW });
+    const before = await readRow("Memory", id, ["id", "agentId", "summary"]);
+    expect(before?.agentId, "the other-owned row was not seeded").toBe(other.id);
+
+    arm(id);
+    try {
+      const res = await signed(owner, "PATCH", `/Memory/${id}.summary`, { summary: "changed" });
+      expect(res.status, `/Memory/${id}.summary → ${res.status}: ${res.body.slice(0, 200)}`).toBe(503);
+      expect(JSON.parse(res.body).error, "must answer with the middleware's named refusal").toBe("owner_lookup_failed");
+    } finally {
+      disarm();
+    }
+    expect(await readRow("Memory", id, ["id", "agentId", "summary"]), "the PATCH changed the other-owned row").toEqual(before);
   }, 60_000);
 
   it("a non-admin mutation of a trailing-slash collection target is not decided as the row whose id ends in `/`", async () => {

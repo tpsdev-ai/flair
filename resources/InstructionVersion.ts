@@ -27,6 +27,7 @@ import { databases } from "harper";
 import { resolveAgentAuth } from "./agent-auth.js";
 import { makeAuthGate, makeScopedSearch, NOT_FOUND, UNAUTH } from "./record-type-kit.js";
 import { SKILL_SUBJECT_TYPE, readHead, skillRefReadable, subjectTypeReadable } from "./instruction-version-record.js";
+import { wholePathId } from "./path-id.js";
 
 const MUTATION_DENIED = (): Response =>
   new Response(
@@ -158,6 +159,9 @@ function pagingOf(query: any): { limit: number | undefined; offset: number | und
 }
 
 export class InstructionVersion extends (databases as any).flair.InstructionVersion {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   allowRead() { return readGate.call(this); }
   allowCreate() { return false; }
   allowUpdate() { return false; }

@@ -59,6 +59,7 @@ import { databases } from "harper";
 import { resolveAgentAuth, allowVerified } from "./agent-auth.js";
 import { makeByIdReadGate, makeReadScope, makeScopedSearch } from "./record-type-kit.js";
 import { isLedgerRowVisible, readableLedgerRows } from "./usage-recording.js";
+import { wholePathId } from "./path-id.js";
 
 // Owner-only read scope through the shared by-id gate and scoped search.
 const usageReadScope = makeReadScope("owner-only", "agentId");
@@ -85,6 +86,9 @@ function withoutCallerSelection(query: any): any {
 }
 
 export class MemoryUsage extends (databases as any).flair.MemoryUsage {
+  /** The path is the row id, whatever it ends with (path-id.ts, flair#3562). */
+  static parsePath = wholePathId;
+
   /** Self-authorize now that the global gate is non-rejecting — same pattern
    *  as every other table resource in this codebase (Memory.ts/MemoryGrant.ts
    *  etc.). Per-record scoping happens in get()/search() below. */
