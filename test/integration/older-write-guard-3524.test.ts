@@ -364,8 +364,18 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
   const write = (verb: "PUT" | "PATCH", row: Record<string, any>, fields: Record<string, unknown>) => () =>
     call(owner, verb, `/Memory/${row.id}`, verb === "PUT" ? putBody(row, fields) : fields);
   const staged = { PUT: "memory-put-staged", PATCH: "memory-patch" };
-  /** The runs after the first one that the log names for `id`. */
-  const repeats = (id: string): number[] => (harper.getLog?.() ?? "").split("\n").filter((line) => line.includes(id) && line.includes("; run ")).map((line) => Number(line.split("; run ")[1][0]));
+  const serverLog = () => harper.getLog?.() ?? "";
+  /** The runs after the first one that the log names for `id`: each of these lines is the verb, the id and the run, and nothing else. */
+  const repeats = (id: string, verb = "PUT"): number[] => serverLog().split("\n").filter((line) => line.includes(id) && line.includes("; run ")).map((line) => {
+    const run = Number(line.trimEnd().at(-1));
+    expect(line.slice(line.indexOf("[Memory] ")).trimEnd()).toBe(`[Memory] ${verb} ${id}: a stored row changed before the commit; run ${run}`);
+    return run;
+  });
+  /** Nothing the server logged after `from` holds one of `values`. Harper logs the test's own inserts, so `from` comes after them. */
+  const notLogged = (from: number, values: string[]) => {
+    expect(serverLog().length).toBeGreaterThanOrEqual(from);
+    for (const value of values) expect(serverLog().slice(from).includes(value), "the log holds a value of the memory").toBe(false);
+  };
   const changed = { status: 409, body: { error: "stored_row_changed" } };
   const changedAtRequestCommit = { status: 409, body: { code: "stored_row_changed" } };
   const grantWrite = () => insert("MemoryGrant", { id: `grant-${randomUUID()}`, ownerId: owner.id, granteeId: other.id, scope: "write", createdAt: PAST });
@@ -376,7 +386,7 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
       const row = await seedMemory();
       expect((await write(verb, row, { summary: "edited" })()).status).toBe(verb === "PUT" ? 200 : 204);
       expect((await storedMemory(row.id))?.summary).toBe("edited");
-      expect(repeats(row.id)).toEqual([]);
+      expect(repeats(row.id, verb)).toEqual([]);
     }, 60_000);
 
     for (const [when, at] of [["earlier", staged[verb]], ["earlier", AT_COMMIT], ["later", AT_COMMIT]] as const) {
@@ -388,7 +398,7 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
           : await withLaterWrite(at, run, () => update("Memory", { id: row.id, ...change }), 0);
         expect(answer.status, JSON.stringify(answer.body)).toBe(verb === "PUT" ? 200 : 204);
         expect(await storedMemory(row.id)).toMatchObject({ visibility: "private", promotionStatus: "approved", summary: "edited" });
-        expect(repeats(row.id)).toEqual([2]);
+        expect(repeats(row.id, verb)).toEqual([2]);
       }, 60_000);
     }
 
@@ -404,7 +414,7 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
         const answer = await withLaterWrite(AT_COMMIT, write(verb, row, { summary: "edited" }), async () => { await compete(row); after = await storedMemory(row.id); }, 0);
         expect(answer).toMatchObject(changed);
         expect(await storedMemory(row.id)).toEqual(after);
-        expect(repeats(row.id)).toEqual([]);
+        expect(repeats(row.id, verb)).toEqual([]);
       }, 60_000);
     }
 
@@ -422,7 +432,7 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
       }, 0);
       expect(answer).toMatchObject(changed);
       expect(await storedMemory(row.id)).toMatchObject({ summary: "replaced", instanceToken: replaced.instanceToken });
-      expect(repeats(row.id)).toEqual([2]);
+      expect(repeats(row.id, verb)).toEqual([2]);
     }, 60_000);
 
     test(`${verb} that sends a text: a changed text stays, and the answer is 409`, async () => {
@@ -430,10 +440,28 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
       const answer = await withLaterWrite(AT_COMMIT, write(verb, row, { content: "mine", summary: "edited" }), () => update("Memory", { id: row.id, content: "theirs" }), 0);
       expect(answer).toMatchObject(changed);
       expect(await storedMemory(row.id)).toMatchObject({ content: "theirs", summary: "stored" });
+      expect(repeats(row.id, verb)).toEqual([]);
+    }, 60_000);
+
+    test(`${verb} that sends a text: one changed between two runs stays, and the answer is 409`, async () => {
+      const row = await seedMemory();
+      const again = verb === "PUT" ? "memory-put-pre" : "memory-patch-entry";
+      const answer = await withLaterWrite(AT_COMMIT, write(verb, row, { content: "mine", summary: "edited" }), async () => {
+        await update("Memory", { id: row.id, subject: "competing" });
+        arm(again);
+        release(AT_COMMIT);
+        await paused(again);
+        await update("Memory", { id: row.id, content: "theirs" });
+        release(again);
+      }, 0);
+      expect(answer).toMatchObject(changed);
+      expect(await storedMemory(row.id)).toMatchObject({ content: "theirs", summary: "stored" });
+      expect(repeats(row.id, verb)).toEqual([2]);
     }, 60_000);
 
     test(`${verb}: a change in the first two runs is kept, and the third run is stored`, async () => {
       const row = await seedMemory();
+      const from = serverLog().length;
       const answer = await withLaterWrite(AT_COMMIT, write(verb, row, { summary: "edited" }), async () => {
         await update("Memory", { id: row.id, promotionStatus: "approved" });
         arm(staged[verb]);
@@ -444,9 +472,18 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
       }, 0);
       expect(answer.status).toBe(verb === "PUT" ? 200 : 204);
       expect(await storedMemory(row.id)).toMatchObject({ promotionStatus: "approved", visibility: "private", summary: "edited" });
-      expect(repeats(row.id)).toEqual([2, 3]);
+      expect(repeats(row.id, verb)).toEqual([2, 3]);
+      notLogged(from, [row.content, row.instanceToken]);
     }, 60_000);
   }
+
+  test("PUT that names shared: a memory made private meanwhile is shared, as when the PUT arrives later", async () => {
+    const row = await seedMemory();
+    const answer = await withLaterWrite(AT_COMMIT, write("PUT", row, { visibility: "shared", summary: "edited" }), () => update("Memory", { id: row.id, visibility: "private" }), 0);
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+    expect(await storedMemory(row.id)).toMatchObject({ visibility: "shared", summary: "edited" });
+    expect(repeats(row.id)).toEqual([2]);
+  }, 60_000);
 
   test("PATCH without a text: a changed text stays, and the PATCH is stored", async () => {
     const row = await seedMemory();
@@ -511,6 +548,56 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
     const answer = await withEarlierWrite("memory-post-verify", () => call(owner, "POST", "/Memory", { id, agentId: owner.id, content: "mine", durability: "standard" }), putOf(theirs));
     expect(answer).toMatchObject(changed);
     expect(await storedMemory(id)).toMatchObject({ agentId: other.id, visibility: "private", content: "theirs" });
+  }, 60_000);
+
+  test("POST that cites the memory it closes through a write grant: its own citation is not a change, and both are stored", async () => {
+    await grantWrite();
+    const old = await seedMemory();
+    const id = `mem-${randomUUID()}`;
+    const answer = await call(other, "POST", "/Memory", { id, agentId: other.id, content: `${id} text`, durability: "standard", supersedes: old.id, usedMemoryIds: [old.id] });
+    expect(answer.status, JSON.stringify(answer.body)).toBe(201);
+    expect((await storedMemory(id))?.content).toBe(`${id} text`);
+    expect(await storedMemory(old.id)).toMatchObject({ validTo: expect.any(String), usageCount: 1 });
+  }, 60_000);
+
+  for (const [name, fields] of [
+    ["supersedes", (id: string) => ({ supersedes: id })],
+    ["cites", (id: string) => ({ usedMemoryIds: [id] })],
+    ["is derived from", (id: string) => ({ derivedFrom: [id] })],
+  ] as const) {
+    test(`POST that ${name} a memory: when one appears under its id, the answer is 409 and the other memory is unchanged`, async () => {
+      const beside = await seedMemory();
+      const before = await storedMemory(beside.id);
+      const id = `mem-${randomUUID()}`;
+      const run = (own: string) => call(owner, "POST", "/Memory", { id: own, agentId: owner.id, content: "mine", durability: "standard", ...fields(beside.id) });
+      const answer = await withEarlierWrite(AT_COMMIT, () => run(id), putOf(memory(id, { agentId: other.id, content: "theirs" })));
+      expect(answer).toMatchObject(changed);
+      expect((await storedMemory(id))?.content).toBe("theirs");
+      expect(await storedMemory(beside.id)).toEqual(before);
+      expect((await run(`mem-${randomUUID()}`)).status).toBe(201);
+      expect(await storedMemory(beside.id)).not.toEqual(before);
+    }, 60_000);
+  }
+
+  test("a PUT composed into its caller's transaction is not run again: a row that changed before the PUT stages its write is refused once", async () => {
+    const row = await seedMemory();
+    const compose = () => call("admin", "POST", "/OlderWriteProbe3524", { composed: putBody(row, { summary: "edited" }), beside: { id: `soul-${randomUUID()}`, agentId: owner.id, key: "k", value: "v", createdAt: PAST } });
+    expect(await withLaterWrite("memory-put", compose, () => update("Memory", { id: row.id, contentHash: "changed" }), 0)).toEqual({ status: 200, body: { refused: 409 } });
+    expect(await storedMemory(row.id)).toMatchObject({ summary: "stored", contentHash: "changed" });
+    expect(repeats(row.id)).toEqual([]);
+  }, 60_000);
+
+  test("a PUT composed into its caller's transaction is not run again after it staged its write, and nothing of the caller is stored", async () => {
+    const row = await seedMemory();
+    const beside = { id: `soul-${randomUUID()}`, agentId: owner.id, key: "k", value: "v", createdAt: PAST };
+    const compose = () => call("admin", "POST", "/OlderWriteProbe3524", { composed: putBody(row, { summary: "edited" }), beside });
+    expect(await withLaterWrite(staged.PUT, compose, () => update("Memory", { id: row.id, contentHash: "changed" }), 0)).toEqual({ status: 200, body: { refused: 409 } });
+    expect(await storedMemory(row.id)).toMatchObject({ summary: "stored", contentHash: "changed" });
+    expect(await rows("Soul", "id", beside.id)).toEqual([]);
+    expect(repeats(row.id)).toEqual([]);
+    expect(await compose()).toEqual({ status: 200, body: { stored: true } });
+    expect((await storedMemory(row.id))?.summary).toBe("edited");
+    expect(await rows("Soul", "id", beside.id)).toHaveLength(1);
   }, 60_000);
 
   test("PUT _reindex: a changed row stays as it is, and the answer is 409 after one run", async () => {
@@ -614,6 +701,17 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
         expect((await run()).status).toBe(201);
       }, 60_000);
     }
+
+    test("POST over a private memory: neither the 409 nor the server's log holds that memory", async () => {
+      await grantWrite();
+      const old = await seedMemory({ visibility: "private" });
+      const from = serverLog().length;
+      const answer = await withLaterWrite(AT_COMMIT, () => call(other, "POST", "/Memory", successor(old)), () => update("Memory", { id: old.id, summary: "competing" }), 0);
+      expect(answer).toMatchObject(changedAtRequestCommit);
+      expect(answer.body).not.toHaveProperty("row");
+      for (const value of [old.content, old.instanceToken]) expect(JSON.stringify(answer.body)).not.toContain(value);
+      notLogged(from, [old.content, old.instanceToken]);
+    }, 60_000);
   });
 
   for (const at of ["memory-put", staged.PUT, AT_COMMIT]) {

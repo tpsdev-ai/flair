@@ -401,10 +401,11 @@ function repeatMayWrite(basis: RepeatBasis | undefined, row: any): boolean {
 /**
  * Run a PUT or PATCH (`run` takes the lock), and run it again when a row it
  * writes changed between its read and its commit (flair#3524). The id lock keeps
- * the other memory writes of this process out, not an operation on the table or
- * a write from another node. Each run reads, checks and builds the whole write
- * again from a fresh copy of the body. Only a change of the same memory is
- * repeated; every other one, and the last run's, keeps its 409.
+ * this process's other PUTs and PATCHes of `id` out, not an operation on the
+ * table, a write from another node or a write of the memory it closes. Each run
+ * reads, checks and builds the whole write again from a fresh copy of the body.
+ * Only a change of the same memory is repeated; every other one, and the last
+ * run's, keeps its 409.
  */
 async function repeatChangedWrite<T>(
   verb: string, id: string, content: any, pristine: any,
@@ -417,6 +418,8 @@ async function repeatChangedWrite<T>(
     if (!refused?.changed) return outcome;
     const now = await (databases as any).flair.Memory.get(String(refused.changed.id), {}).catch(() => null);
     if (!sameMemory(now, refused.changed)) return outcome;
+    // The request's own text would replace a changed one: no other run.
+    if (sendsText && String(refused.changed.id) === String(refused.own?.id) && now.content !== refused.own.content) return outcome;
     console.warn("[Memory] %s %s: a stored row changed before the commit; run %d", verb, id, attempt);
     outcome = await run(replayWriteBody(pristine), { own: refused.own, sendsText });
   }
@@ -2756,8 +2759,9 @@ export class Memory extends (databases as any).flair.Memory {
    *  holds it across the handler's
    *  read, decision and write and the predecessor's close (flair#2478 slice 1
    *  part 2). Its non-skill row writes join an open request transaction, which
-   *  commits after the lock is released; a superseding skill write owns its
-   *  commit. A POST that names neither takes no lock. */
+   *  commits after the lock is released, unless the POST also writes rows outside
+   *  that transaction (flair#3524); a superseding skill write owns its commit. A
+   *  POST that names neither takes no lock. */
   async post(content: any, context?: any) {
     // Test-only: on the HTTP request path, holds a POST after its request
     // transaction opened and before it takes the target's lock and reads it, so
@@ -3215,10 +3219,18 @@ export class Memory extends (databases as any).flair.Memory {
     // call is removed.
     stripUndeclaredMemoryAttributes(content);
     normalizeEmptyEmbedding(content);
-    // POST joins an open caller transaction and confirms before its commit;
-    // post-commit verification belongs to that owner (#2656 slice B).
-    // Without a caller transaction, POST owns the commit and verifies after it.
-    const postJoinsRequestTxn = isJoinableTransaction(ctx);
+    // flair#3524: a citation, a `lastReflected` stamp and the close of the
+    // owner's own memory commit on their own. A POST with one of them commits its
+    // row first: a refused POST then changes no other memory, and its own citation
+    // of a memory it closes is not taken for somebody else's change. A
+    // grant-authorized close is staged in the row's transaction.
+    const writesBeside = usedMemoryIds !== undefined ||
+      (Array.isArray(content.derivedFrom) && content.derivedFrom.length > 0) ||
+      (!!supersede.close && supersede.close.granteeId === undefined);
+    // Any other POST joins an open caller transaction and confirms before its
+    // commit; post-commit verification belongs to that owner (#2656 slice B).
+    // A POST that owns the commit verifies after it.
+    const postJoinsRequestTxn = !writesBeside && isJoinableTransaction(ctx);
     if (isSkillWrite(content)) {
       const reservedId = [content?.id, (this as any).getId?.()].find((candidate) => isReservedSeedId("Memory", candidate));
       const skillStaged: { supplied: readonly StoredTextField[]; text: StoredMemoryText | null; row?: Record<string, any>; joined?: boolean } = { supplied: suppliedText, text: null };
@@ -3264,7 +3276,7 @@ export class Memory extends (databases as any).flair.Memory {
     let postRowId: string | undefined;
     let grantedClosed: Record<string, any> | null = null;
     try {
-      postResult = await withSharedWriteTransaction(ctx, async (c) => {
+      postResult = await (writesBeside ? withOwnedTransaction : withSharedWriteTransaction)(ctx, async (c) => {
         postStaged = storedMemoryText(content, suppliedText);
         stagedRow = structuredClone(content);
         const newId = await writeMemoryRowPost((this as any).constructor, content, c);
@@ -4081,6 +4093,11 @@ export class Memory extends (databases as any).flair.Memory {
     // compare the written identity). Every other ordinary put owns its
     // transaction, as the `_reindex` re-PUT above does.
     const composed = !locked && composesCallerWrite(ctx);
+    // A composed put is not run again: its caller owns the transaction, and once
+    // that is aborted, another run would store this row without the caller's
+    // other writes.
+    const refuseChanged = (own: any, changed: any): Response =>
+      composed ? storedRowChangedRefusal("Memory") : changedRowRefusal(own, changed);
     let putResult: any;
     // flair#2467: the post-redaction text fields this write stages, for the response.
     let putStaged: StoredMemoryText = {};
@@ -4513,7 +4530,7 @@ export class Memory extends (databases as any).flair.Memory {
         if (confirmPause) await confirmPause;
         if (preExisting) {
           const confirmed = await (databases as any).flair.Memory.get(preExisting.id, {});
-          if (!confirmed || !sameStoredRow(confirmed, preExisting)) return changedRowRefusal(preExisting, preExisting);
+          if (!confirmed || !sameStoredRow(confirmed, preExisting)) return refuseChanged(preExisting, preExisting);
         }
         putStaged = storedMemoryText(content, suppliedText);
         const r: any = storageResult(await (databases as any).flair.Memory.put(content, c));
@@ -4555,7 +4572,7 @@ export class Memory extends (databases as any).flair.Memory {
         return { content, result: r, dedupMatch, redactedValues, usedMemoryIds, close: supersede.close, auth, fallbackId: preExisting?.id, previous: preExisting ?? null };
       });
     } catch (err) {
-      if (err instanceof CommittedRowChanged) return changedRowRefusal(readRow, err.row ?? readRow);
+      if (err instanceof CommittedRowChanged) return refuseChanged(readRow, err.row ?? readRow);
       const refusal = grantedCloseRefusal(err);
       if (refusal) return refusal;
       throw err;

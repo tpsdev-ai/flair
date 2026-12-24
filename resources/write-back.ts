@@ -201,11 +201,15 @@ export class CommittedRowChanged extends Error {
   /** The answer when it leaves a commit Harper runs for the request, past any catch here. */
   readonly statusCode = 409;
   readonly code = "stored_row_changed";
-  /** `row`: the row the refused write was over, null for none (guardStagedWrite names it). */
-  constructor(readonly row?: any) {
+  /** Private: Harper answers and logs the error's own fields. */
+  readonly #row: any;
+  constructor(row?: any) {
     super("committed row changed after the write was staged");
     this.name = "CommittedRowChanged";
+    this.#row = row;
   }
+  /** The row the refused write was over, null for none (guardStagedWrite names it). */
+  get row(): any { return this.#row; }
 }
 
 /**

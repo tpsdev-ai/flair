@@ -14,11 +14,11 @@
  * outcomes, bounded retries, and read failures.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { isDeepStrictEqual } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HARPER_MANAGED_FIELDS, WRITE_BACK_ATTEMPTS, WRITE_BACK_IDENTITY_FIELDS, WriteBackConflictError, sameFullStoredRow, verifyCommittedFields, withoutHarperManagedFields, writeBackCommittedRow, writeBackIdentity } from "../../resources/write-back";
+import { CommittedRowChanged, HARPER_MANAGED_FIELDS, WRITE_BACK_ATTEMPTS, WRITE_BACK_IDENTITY_FIELDS, WriteBackConflictError, sameFullStoredRow, verifyCommittedFields, withoutHarperManagedFields, writeBackCommittedRow, writeBackIdentity } from "../../resources/write-back";
 import { DECLARED_MEMORY_ATTRIBUTES } from "../../src/lib/memory-attributes.js";
 
 type Row = { id: string } & Record<string, unknown>;
@@ -664,4 +664,15 @@ describe("sameFullStoredRow — every stored field, not only identity (flair#347
     expect(sameFullStoredRow(extra, base), "an undeclared attribute appearing compared equal").toBe(false);
     expect(sameFullStoredRow(base, extra), "an undeclared attribute disappearing compared equal").toBe(false);
   });
+});
+
+test("CommittedRowChanged: its row is not in what is copied, answered or logged of the error (flair#3524)", () => {
+  const row = { id: "m1", content: "stored text", instanceToken: "token-1" };
+  const error = new CommittedRowChanged(row);
+  expect(error.row).toBe(row);
+  expect(Object.keys(error).sort()).toEqual(["code", "name", "statusCode"]);
+  for (const text of [inspect(error, { showHidden: true }), JSON.stringify(error), JSON.stringify({ ...error })]) {
+    expect(text).not.toContain("stored text");
+    expect(text).not.toContain("token-1");
+  }
 });
