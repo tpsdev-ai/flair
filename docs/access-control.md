@@ -455,7 +455,7 @@ fallback is described under the outcomes below.
     made", because each has a server site after a write was staged or
     committed. A server-confirmed unknown write outcome (`503
     write_outcome_unknown`) is reported the same way. The fence
-    behind it is worker-local: it permits status writes, blocks promotion, can
+    behind it is worker-local: it permits status writes and removal, blocks promotion, can
     disappear when that worker terminates, and is cleared when a recheck on
     that worker reads the matching row, whether or not its answer then reaches
     the CLI. Failing to confirm an answer does not by itself create one.
@@ -719,7 +719,7 @@ replacement private key on that host). An unreadable row, including one whose
 name that remedy. For a well-formed row the other remedy is
 `flair agent remove <id>` and then `flair agent add` again.
 `flair agent remove` tries to delete that agent's Memory and Soul rows as
-well as the Agent row. An adapter on another machine still loads the previous
+well as the Agent row, on an instance whose server has the `remove` command. An adapter on another machine still loads the previous
 key until the new private key file is on that signing host. `FLAIR_KEY_PATH`
 only names a path on the host where the adapter runs. Point it at that
 local file when the key is not in the default location, then restart the
@@ -769,15 +769,19 @@ TPS-Ed25519 Memory and Soul feeds over SSE and WebSocket when principal status,
 kind or agent account checks fail. A signed administrator's Memory and Soul
 feeds end when it is no longer an administrator.
 
-`flair agent remove bob-the-bot`, also run on the Flair host, scans the agent's
+`flair agent remove bob-the-bot`, also run on the Flair host, prepares the
+removal on `POST /AgentAdminMutation` before the prompt and again after it, so
+the instance must run a server that has the `remove` command: an older server's
+refusal stops the command before anything is deleted. It scans the agent's
 `Memory` and `Soul` rows, asks you to type `yes` (or takes `--force`), then:
 
 - purges scanned `Memory` rows when present and confirms the purge receipt,
   deletes scanned `Soul` rows when present and checks each delete response,
   then re-scans `Soul` to confirm no rows for the agent remain before deleting
-  the Agent record;
-- sends a delete for the `Agent` record, and stops with an error if the
-  operations API rejects it;
+  the Agent record, and stops if a `MemoryHostSource` pointer row stamped
+  with the agent's id points to a `Memory` row that is no longer stored;
+- sends a version-bound `remove` for the `Agent` record, and stops with an
+  error naming the phase if the server refuses it or does not confirm it;
 - unless you pass `--keep-keys`, attempts to delete the agent's key files
   (private, public, `.bak`, `<key>.bak.<UTC timestamp>` backups and
   `.<agentId>.key.tmp-<hex>` staging keys) from the keys directory on the machine
@@ -849,8 +853,8 @@ sending it, and fetch the metadata URL to see the published key.
 **Revoke:** the other server's operator can remove `flair.example.com` from its
 list. On Flair, the document remains served for a deactivated agent whose record
 holds a valid Ed25519 public key, so `flair principal disable` does not withdraw
-it. When `flair agent remove bob-the-bot` deletes the `Agent` record, the path
-answers 404. An authorization server that fetched the document earlier can keep
+it. When `flair agent remove bob-the-bot` deletes the `Agent` record (on an
+instance whose server has the `remove` command), the path answers 404. An authorization server that fetched the document earlier can keep
 using its cached copy until that copy expires.
 
 #### 6. A bot and a person using the same app
