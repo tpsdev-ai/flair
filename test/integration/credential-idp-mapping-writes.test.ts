@@ -816,6 +816,21 @@ describe("a Credential write checks the stored kind of the principal it maps", (
     }, 60_000);
   }
 
+  test("C-missing: an owner PATCH of a credential that is not stored answers the same for every kind of the named principal", async () => {
+    const targets = [
+      W.id, F.id, newId(), await storePrincipal(newId(), "human"), await storePrincipal(newId(), "surface"), await storePrincipal(newId(), null),
+    ];
+    const answers = new Set<string>();
+    for (const principalId of targets) {
+      const id = newId();
+      const res = await signed(W, "PATCH", `/Credential/${id}`, { principalId, kind: "bearer-token", status: "active" });
+      answers.add(`${res.status} ${res.text.replaceAll(id, "<id>").replaceAll(principalId, "<principal>")}`);
+      expect(await readCredential(id)).toBeNull();
+    }
+    expect([...answers]).toHaveLength(1);
+    expect([...answers][0]).toStartWith("404 ");
+  }, 60_000);
+
   test("C-batch: a collection PUT stores no element when its second element is refused", async () => {
     for (const second of ["surface", "human"]) {
       const targets = [await storePrincipal(newId(), "human"), await storePrincipal(newId(), second)];

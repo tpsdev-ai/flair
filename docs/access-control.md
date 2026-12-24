@@ -204,6 +204,8 @@ it against committed state before the commit. If the principal's record was
 removed between those two reads, the answer is HTTP 409 `stored_row_changed`;
 if either read fails, it is HTTP 503 `principal_policy_unavailable` with
 `Retry-After`. A change to the principal after the second read is not detected.
+Each write checks the principal and the status it would store itself; a
+concurrent write to the same credential is not covered by this check.
 A principal with no stored record at either read is not refused by this check.
 
 ### Just-in-time provisioning

@@ -55,7 +55,9 @@ function storedRowChanged(message: string): Response {
  * Run `write`, which stores `next`. When `next` maps a principal, that
  * principal's stored kind is checked in the writing transaction before the
  * write, and read again from committed state after the write is staged. A
- * change after that second read is not seen. Refusals are thrown.
+ * change after that second read is not seen. `next` is the row as this write
+ * alone would leave it: a concurrent write to the same credential is not
+ * covered by this check. Refusals are thrown.
  */
 async function writeCheckingPrincipalKind(self: any, next: any, write: () => Promise<any>) {
   if (!credentialMapsPrincipal(next)) return write();
@@ -292,8 +294,9 @@ export class Credential extends (databases as any).flair.Credential {
       const next = { ...(stored ?? {}), ...content };
       const refusal = nonAdminWriteRefusal(stored, next, auth.agentId);
       if (refusal) return refusal;
+      // Without a stored row there is no link to check: super.patch() refuses to create one for a non-admin.
       return this.writeAgainstStoredRow(stored, content, () =>
-        writeCheckingPrincipalKind(this, next, () => super.patch(content, query)));
+        stored ? writeCheckingPrincipalKind(this, next, () => super.patch(content, query)) : super.patch(content, query));
     }
     const next = { ...((await super.get()) ?? {}), ...content };
     return writeCheckingPrincipalKind(this, next, () => super.patch(content, query));
