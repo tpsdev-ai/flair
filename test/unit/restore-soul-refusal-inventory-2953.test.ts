@@ -1462,6 +1462,7 @@ const OPAQUE_FUNCTIONS = new Map<string, string>([
   ["resources/instruction-version-record.ts:recordVersion", "forwards ctx into (joinsCaller ? withSharedWriteTransaction : withOwnedTransaction), which the inventory does not resolve"],
   ["resources/txn-pause-point.ts:isInside", "forwards parent into relative, which the inventory does not resolve"],
   ["resources/txn-pause-point.ts:txnFault", "forwards point into PAUSE_POINT_PATTERN.test, which the inventory does not resolve"],
+  ["resources/txn-pause-point.ts:writePauseMarkers", "forwards dir into join, which the inventory does not resolve"],
   ["resources/txn-pause-point.ts:txnPausePointSync", "forwards point into PAUSE_POINT_PATTERN.test, which the inventory does not resolve"],
   ["resources/txn-pause-point.ts:txnPausePoint", "forwards point into PAUSE_POINT_PATTERN.test, which the inventory does not resolve"],
   ["resources/agent-auth.ts:readCredentialedPrincipal", "forwards agentId into (databases as any).flair.Agent.get, which the inventory does not resolve"],

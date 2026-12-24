@@ -7,7 +7,8 @@
  * test/integration/owner-delete-recheck-2355.test.ts and
  * test/integration/integration-row-write-serialization-2340.test.ts.
  */
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, openSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
@@ -18,6 +19,7 @@ export const PAUSE_LIMIT_MS = 20_000;
 export const TEST_PAUSE_LIMIT_ENV = "FLAIR_TEST_PAUSE_LIMIT_MS";
 export const PAUSE_LIMIT_MAX_MS = 300_000;
 const POLL_MS = 20;
+const MARKER_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 
 /**
  * The limit an armed pause point uses when its caller passes none. Under the
@@ -108,6 +110,35 @@ export function txnFault(
 }
 
 /**
+ * Create `released.<point>`, then let `paused.<point>` appear with its content
+ * complete: a test reads that marker as soon as it exists. An existing marker is
+ * refused. When a file call fails before `paused.<point>` appears, neither file is
+ * left behind. Returns the released descriptor.
+ */
+function writePauseMarkers(dir: string, point: string, snapshot: unknown): number {
+  const released = join(dir, `released.${point}`);
+  // A new name each time: a test may kill this process before the removal below.
+  const temporary = join(dir, `.paused.${point}.${randomUUID()}`);
+  const releasedFd = openSync(released, MARKER_FLAGS, 0o600);
+  try {
+    const fd = openSync(temporary, MARKER_FLAGS, 0o600);
+    try {
+      writeFileSync(fd, snapshot === undefined ? String(Date.now()) : JSON.stringify(snapshot));
+    } finally {
+      closeSync(fd);
+    }
+    linkSync(temporary, join(dir, `paused.${point}`)); // unlike a rename, never replaces a file
+    return releasedFd;
+  } catch (error) {
+    closeSync(releasedFd);
+    unlinkSync(released);
+    throw error;
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+/**
  * Synchronous form of {@link txnPausePoint} for callers that cannot await
  * (migration-lock acquisition is synchronous). It claims the same
  * `arm.<point>` / `paused.<point>` / `released.<point>` / `go.<point>` marker
@@ -124,8 +155,7 @@ export function txnPausePointSync(
   if (!PAUSE_POINT_PATTERN.test(point)) throw new InvalidPausePointError(point);
   if (env[TEST_FAULT_INJECTION_ENV] !== "1") return;
   let armFd: number | undefined;
-  let pausedFd: number | undefined;
-  let releasedFd: number | undefined;
+  let released: number;
   let dir: string | undefined;
   try {
     const configured = env[TEST_PAUSE_DIR_ENV];
@@ -142,24 +172,17 @@ export function txnPausePointSync(
       throw error;
     }
     if (!fstatSync(armFd).isFile()) throw new Error();
-    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
-    closeSync(openSync(join(dir, `claimed.${point}`), flags, 0o600));
+    closeSync(openSync(join(dir, `claimed.${point}`), MARKER_FLAGS, 0o600));
     // Consume the arm before the paused marker appears: a test that sees the
     // marker may kill this process at once, and a leftover arm would pause the next one.
     unlinkSync(armPath);
-    pausedFd = openSync(join(dir, `paused.${point}`), flags, 0o600);
-    releasedFd = openSync(join(dir, `released.${point}`), flags, 0o600);
-    writeFileSync(pausedFd, snapshot === undefined ? String(Date.now()) : JSON.stringify(snapshot));
+    released = writePauseMarkers(dir, point, snapshot);
   } catch {
-    if (pausedFd !== undefined) closeSync(pausedFd);
-    if (releasedFd !== undefined) closeSync(releasedFd);
     logRefusal();
     return;
   } finally {
     if (armFd !== undefined) closeSync(armFd);
   }
-  const paused = pausedFd as number;
-  const released = releasedFd as number;
   try {
     const go = join(dir as string, `go.${point}`);
     const deadline = Date.now() + limitMs;
@@ -169,7 +192,6 @@ export function txnPausePointSync(
   } catch {
     logRefusal();
   } finally {
-    closeSync(paused);
     closeSync(released);
   }
 }
@@ -183,8 +205,7 @@ export function txnPausePoint(
   if (!PAUSE_POINT_PATTERN.test(point)) throw new InvalidPausePointError(point);
   if (env[TEST_FAULT_INJECTION_ENV] !== "1") return undefined;
   let armFd: number | undefined;
-  let pausedFd: number | undefined;
-  let releasedFd: number | undefined;
+  let released: number;
   let dir: string;
   try {
     const configured = env[TEST_PAUSE_DIR_ENV];
@@ -201,23 +222,15 @@ export function txnPausePoint(
       throw error;
     }
     if (!fstatSync(armFd).isFile()) throw new Error();
-    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
-    const claimedFd = openSync(join(dir, `claimed.${point}`), flags, 0o600);
-    closeSync(claimedFd);
+    closeSync(openSync(join(dir, `claimed.${point}`), MARKER_FLAGS, 0o600));
     unlinkSync(armPath); // before the paused marker appears, as in the sync form
-    pausedFd = openSync(join(dir, `paused.${point}`), flags, 0o600);
-    releasedFd = openSync(join(dir, `released.${point}`), flags, 0o600);
-    writeFileSync(pausedFd, snapshot === undefined ? String(Date.now()) : JSON.stringify(snapshot));
+    released = writePauseMarkers(dir, point, snapshot);
   } catch {
-    if (pausedFd !== undefined) closeSync(pausedFd);
-    if (releasedFd !== undefined) closeSync(releasedFd);
     logRefusal();
     return undefined;
   } finally {
     if (armFd !== undefined) closeSync(armFd);
   }
-  const paused = pausedFd;
-  const released = releasedFd;
   return (async () => {
     try {
       const go = join(dir, `go.${point}`);
@@ -229,7 +242,6 @@ export function txnPausePoint(
     } catch {
       logRefusal();
     } finally {
-      closeSync(paused);
       closeSync(released);
     }
   })();
