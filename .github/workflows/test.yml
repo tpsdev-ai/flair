@@ -1346,6 +1346,7 @@ jobs:
             "write-back: an administrator's request takes the key while an administrator's command waits for it" \
             "a deletion that commits while a PUT waits: its 404 is returned, not thrown, and the row stays absent" \
             "a home, a foreign home or a deletion that commits while the home stamp or the write-back waits is what it decides on" \
+            "a home stamp that waits stamps the instance id stored when it decides, and refuses when none is stored" \
             "PUT: a later-started update committed before the staged commit answers 409 and stands" \
             "home stamp: a later-started update committed before the staged commit answers 409 and stands" \
             "write-back: a later-started update committed before the staged commit answers 409 and stands" \

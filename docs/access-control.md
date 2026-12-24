@@ -486,14 +486,14 @@ fallback is described under the outcomes below.
   with its refusal and the others are stored. An element whose id has no record,
   or is outside the agent-id rule, is not stored either, but does not refuse the
   request, which can still answer 200.
-- DELETE, POST and the operations API write without this lock; key registration
-  takes it, but not the fence or the administrator priority. When a change made
-  without the lock commits between the read and the commit of a PATCH, a PUT, a
-  home stamp or a write-back, that request answers `409 stored_row_changed`, or
-  `503 agent_busy` when it has held the lock for too long, and the change
-  stands. A change made without the lock can still be lost under one of these
-  four when it started before that request and commits after it, and both write
-  the same field; a PUT writes every field.
+- DELETE, POST, the operations API and a federation merge write without this
+  lock; key registration takes it, but not the fence or the administrator
+  priority. When a change made without the lock commits between the read and the
+  commit of a PATCH, a PUT, a home stamp or a write-back, that request answers
+  `409 stored_row_changed`, or `503 agent_busy` when it has held the lock for
+  too long, and the change stands. A change made without the lock can still be
+  lost under one of these four when it started before that request and commits
+  after it, and both write the same field; a PUT writes every field.
 - In the `AgentAdminMutation` handler, a request needs credential evidence in
   `Authorization`: a `Basic` value or a `TPS-Ed25519` signed request. A request
   carrying neither answers `401 authentication required` before any row is

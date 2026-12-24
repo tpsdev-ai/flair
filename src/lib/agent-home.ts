@@ -42,9 +42,8 @@ export const AGENT_HOME_STAMP_REMEDY = `${AGENT_HOME_STAMP_COMMAND} (dry run; ad
 /**
  * The request-body control field the remedy sends to the Agent resource
  * (flair#2472): a guarded home stamp. The resource reads it, applies the stamp
- * inside a FRESH OWNED transaction (the request's own transaction is detached for
- * that scope), and drops it before the write — it is a control field, not a
- * stored column. Re-exported so callers of this module keep
+ * under the agent write lock, and drops it before the write — it is a control
+ * field, not a stored column. Re-exported so callers of this module keep
  * one import site; the implementations live in agent-home-fields.ts (the
  * dependency-free module the Agent resource imports directly).
  */
@@ -656,7 +655,7 @@ export async function runAgentHomeStamp(args: {
       throw new Error(unconfirmed ? `${failure}\n${stampUnknownRemedy(args.opsUrl, id)}` : failure);
     }
     // The resource confirms whether IT applied the stamp (`stamped: true`), and
-    // the decision is made inside its fresh owned transaction. A read-back that
+    // the decision is made there, under the agent write lock. A read-back that
     // merely shows this instance's home is NOT that confirmation: another writer
     // may have set the same home, or a later merge may own the row. Count a row
     // stamped only when the resource applied it AND the read-back still shows

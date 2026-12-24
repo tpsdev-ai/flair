@@ -1015,6 +1015,35 @@ describe("slice 3 part 2 — one id: each of the three verbs and an administrato
       expect(await rowIn(target.id), "what the other writer left stands").toEqual(before);
     }
   }, 60_000);
+
+  test("a home stamp that waits stamps the instance id stored when it decides, and refuses when none is stored", async () => {
+    const admin = await adminAgent("verb2-instance-admin");
+    try {
+      for (const next of ["inst-verb-3489-next", null]) {
+        await seedInstance();
+        const target = mkAgent("verb2-instance");
+        await seed(target, { displayName: "stored" });
+        clearPoint(ARRIVED);
+        armPoint(ARRIVED);
+        const pending = sendVerb("home stamp", target.id, admin);
+        expect(await waitFor(marker(`paused.${ARRIVED}`), 20_000), "the home stamp never reached the key").not.toBeNull();
+        await dropInstance();
+        if (next) {
+          await adminOp({
+            operation: "insert", database: "flair", table: "Instance",
+            records: [{ id: next, role: "hub", publicKey: `pub-${next}`, createdAt: new Date().toISOString() }],
+          });
+        }
+        writeFileSync(marker(`go.${ARRIVED}`), "");
+        const res = await pending;
+        expect(res.status, res.text.slice(0, 300)).toBe(next ? 200 : 409);
+        expect(JSON.parse(res.text)).toMatchObject(next ? { stamped: true } : { error: "agent_home_stamp_no_instance" });
+        expect((await rowIn(target.id))?.originatorInstanceId ?? null, "the stored home").toBe(next);
+      }
+    } finally {
+      await seedInstance();
+    }
+  }, 60_000);
 });
 
 describe("slice 3 part 2 — the staged commit: writers that do not take the key", () => {

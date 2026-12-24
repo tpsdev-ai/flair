@@ -32,17 +32,19 @@
  *      applied (a known outcome, no fence).
  *   8. The key is held until the transaction has settled, on every path.
  *
- * What is decided again under the key: the caller's own administrator status,
- * and whether the caller may still write its own `status`, because the lock
- * would otherwise change those outcomes. Not decided again: whether a
- * deactivated caller may store its other fields, and the authority over another
- * agent's row, which is fixed at admission. Of two changes of the same field
- * under the key, the one that takes the key last stands, whichever request
- * arrived first.
+ * What the verbs decide again under the key: whether a caller admitted as an
+ * administrator from its own stored row, writing that row, is still an active
+ * administrator, because the lock would otherwise change that outcome. If not,
+ * a PATCH goes on as a non-administrator's (so a deactivated caller still stores
+ * its other fields, but not `status`), and a PUT, a home stamp or a write-back
+ * is refused 403. Not decided again: the authority over another agent's row,
+ * which is fixed at admission. Of two changes of the same field under the key,
+ * the one that takes the key last stands, whichever request arrived first.
  *
- * Not covered: a writer that does not take the key (the operations API, and the
- * verbs still to be converted), started before this write and committed after
- * it. Harper can then apply that write below this one, field by field.
+ * Not covered: a writer that does not take the key (the operations API, a
+ * federation merge, and the verbs still to be converted), started before this
+ * write and committed after it. Harper can then apply that write below this one,
+ * field by field.
  *
  * The guard's own error is tested BEFORE the unknown-outcome branch. The lanes
  * in AgentAdminMutation.ts test it the other way round on purpose; copying
@@ -51,7 +53,8 @@
  *
  * Census rule: a file that calls `withAgentWriteLock` calls no Agent verb,
  * except Agent.ts through this helper. No MQTT route resolves to Agent.patch;
- * PUT is reached by retained publishes, so it throws its refusals.
+ * PUT is reached by retained publishes, so it throws this helper's refusals,
+ * except its own 404, which it returns (see Agent.put).
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { WriteJournal } from "./write-journal.js";

@@ -514,8 +514,9 @@ export class Agent extends (databases as any).flair.Agent {
       return this.applyGuardedHomeStamp(content, auth);
     }
 
-    // flair#2473 — the guarded write-back `flair principal add` sends when its
-    // create-only insert was SKIPPED: the row exists, so the record is written
+    // flair#2473 — the guarded write-back `flair principal add` of 0.64.0 and
+    // earlier sends when its create-only insert was SKIPPED (no command in this
+    // tree sends it any more): the row exists, so the record is written
     // back WITHOUT the home field. It runs under the agent write lock (see
     // applyGuardedPrincipalWriteBack) and refuses when the row read there has a
     // stored home differing from the resolved local ID.
