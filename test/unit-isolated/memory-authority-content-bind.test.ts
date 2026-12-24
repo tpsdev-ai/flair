@@ -110,6 +110,7 @@ beforeEach(() => {
   const writes = new Map<string, any>();
   const txn: any = {
     open: 1, saveCommits: false,
+    getReadTxn: () => ({ getTimestamp: () => 1 }),
     abort() { this.open = 0; writes.clear(); staged = null; },
     commit() { if (this.open === 1) for (const [id, row] of writes) memoryStore.set(id, row); this.open = 0; staged = null; },
   };

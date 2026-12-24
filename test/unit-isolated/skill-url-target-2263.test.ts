@@ -126,8 +126,8 @@ test.each(["put", "post"])("a null body id on URL-bound %s refuses an addressed 
 test("two concurrent different reserved-seed PUTs (id only in the URL) refuse the stale one", async () => {
   const body = { agentId: "admin", content: "seed text", trigger: "t", tags: ["skill"], durability: "persistent", visibility: "shared" };
   const results = await Promise.all([
-    writer(SEED_SKILL_ROW_ID).put({ ...body }),
-    writer(SEED_SKILL_ROW_ID).put({ ...body, content: "different" }),
+    writer(SEED_SKILL_ROW_ID, { ...operator }).put({ ...body }),
+    writer(SEED_SKILL_ROW_ID, { ...operator }).put({ ...body, content: "different" }),
   ]);
   const winner = results.findIndex((r) => !(r instanceof Response));
   expect(winner).not.toBe(-1);

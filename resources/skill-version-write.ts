@@ -19,7 +19,7 @@ import { PRIVATE_VISIBILITY, SHARED_VISIBILITY, defaultVisibilityForDurability, 
 import { maybeThrowSkillWriteFault } from "./skill-write-fault.js";
 import { supersedesTargetUnreadable } from "./memory-id-guard.js";
 import { grantedCloseRevokedRefusal, sameStoredRow, storedRowChangedRefusal, writeGrantHeld } from "./write-back.js";
-import { isJoinableTransaction, withOwnedTransaction } from "./request-transaction.js";
+import { CONCURRENT_WRITES, isJoinableTransaction, keepStartTime, withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import { committedVisibilityDiffers, grantedSuccessorVisibilityDenial, predecessorVisibilityChangedRefusal } from "./grant-visibility.js";
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
@@ -670,6 +670,7 @@ async function confirmSkillCloseInner(args: ConfirmSkillCloseArgs, journal: Writ
         withOwnedTransaction(ctx, async (c) => {
           const stored = await table.get(id, c);
           if (!stored) return "staged";
+          if (!c[CONCURRENT_WRITES]) keepStartTime(c);
           if (!sameStoredRow(stored, expected)) return storedRowChangedRefusal("Memory");
           const denied = await authorize(stored, c);
           if (denied) return denied;
@@ -873,6 +874,14 @@ async function runSkillVersionAttempt(args: RunSkillVersionWriteArgs, joined: bo
         const visibilityDenial = grantedSuccessorVisibilityDenial(built);
         if (visibilityDenial) return visibilityDenial;
         plan = built;
+        // The close carries the fields read above, so it must not land above a
+        // write that started later (flair#3524); the confirmation after the
+        // commit applies a close that lost again. A joined transaction is the
+        // caller's: its time stays as it is.
+        if (!joined && built.predecessor && !shared[CONCURRENT_WRITES]) keepStartTime(shared);
+        // Test-only: the rows are read and no write is staged.
+        const planned = txnPausePoint("skill-version-planned");
+        if (planned) await planned;
         const target = built.kind === "delete" ? built.predecessor : built.successor;
         owner = String(target.agentId);
         return {

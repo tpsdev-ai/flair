@@ -140,6 +140,18 @@ async function seedMemory(fields: Record<string, unknown> = {}): Promise<Record<
   await insert("Memory", record);
   return record;
 }
+const skill = (id: string, text: string) => ({ id, agentId: owner.id, content: `${id} ${text}`, trigger: "when it applies", tags: ["skill"], durability: "persistent" });
+/** A skill's first version, written by its owner. The embedding provider may still be starting: ask again on a 503. */
+async function seedSkill(): Promise<string> {
+  const id = `skill-${randomUUID()}`;
+  let answer = await call(owner, "PUT", `/Memory/${id}`, { ...skill(id, "first"), summary: "stored" });
+  for (let attempt = 0; attempt < 5 && answer.status === 503; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    answer = await call(owner, "PUT", `/Memory/${id}`, { ...skill(id, "first"), summary: "stored" });
+  }
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  return id;
+}
 const storedMemory = async (id: string) => (await rows("Memory", "id", id))[0] ?? null;
 
 beforeAll(async () => {
@@ -196,6 +208,46 @@ describe("a write that started later than the owned transaction (held 11 s)", ()
     expect(answer).toMatchObject({ status: 409, body: { error: "stored_row_changed" } });
     expect(await storedMemory(seeded.id)).toMatchObject({ summary: "replaced", archived: false });
   }, 60_000);
+
+  test("PUT: a memory made private stays private, and the answer is 409", async () => {
+    const { id, content } = await seedMemory();
+    const answer = await withLaterWrite("memory-put", () => call(owner, "PUT", `/Memory/${id}`, { id, agentId: owner.id, content, durability: "standard" }), () => update("Memory", { id, visibility: "private" }));
+    expect(answer).toMatchObject({ status: 409, body: { error: "stored_row_changed" } });
+    expect((await storedMemory(id))?.visibility).toBe("private");
+  }, 60_000);
+
+  for (const verb of ["PUT", "PATCH"] as const) {
+    test(`${verb}: a promotion verdict the caller did not send keeps its newer value`, async () => {
+      const { id, content } = await seedMemory({ promotionStatus: "pending" });
+      const body = { summary: "edited", ...(verb === "PUT" ? { id, agentId: owner.id, content, durability: "standard" } : {}) };
+      const answer = await withLaterWrite(verb === "PUT" ? "memory-put" : "memory-patch", () => call(owner, verb, `/Memory/${id}`, body), () => update("Memory", { id, promotionStatus: "approved" }));
+      expect(answer.status).toBe(verb === "PUT" ? 200 : 204);
+      expect(await storedMemory(id)).toMatchObject({ summary: "edited", promotionStatus: "approved" });
+    }, 60_000);
+  }
+
+  for (const verb of ["update", "delete"] as const) {
+    const run = (id: string) => () => verb === "update" ? call(owner, "PUT", `/Memory/${id}`, skill(id, "second")) : call(owner, "DELETE", `/Memory/${id}`);
+    /** The first version is closed; the update's version is the only live one, and a delete leaves none. */
+    const expectClosed = async (id: string, answer: Answer, summary: string) => {
+      expect(answer).toMatchObject({ status: 200, body: verb === "update" ? { written: true } : { id, deleted: true } });
+      expect(await storedMemory(id)).toMatchObject({ summary, validTo: expect.any(String) });
+      const live = (await rows("Memory", "skillSubjectId", id)).filter((row) => !row.validTo);
+      expect(live.map((row) => [row.id, row.content])).toEqual(verb === "update" ? [[answer.body.id, `${id} second`]] : []);
+      expect((await rows("InstructionVersion", "subjectId", id)).map((version) => version.kind).sort()).toEqual(["create", verb].sort());
+    };
+
+    test(`skill ${verb}: the closed version keeps a newer field`, async () => {
+      const id = await seedSkill();
+      await expectClosed(id, await withLaterWrite("skill-version-planned", run(id), () => update("Memory", { id, summary: "newer" })), "newer");
+    }, 90_000);
+
+    test(`skill ${verb}: a replaced version is closed as it was replaced`, async () => {
+      const id = await seedSkill();
+      const put = { ...(await storedMemory(id)), summary: "replaced" };
+      await expectClosed(id, await withLaterWrite("skill-version-planned", run(id), () => call("admin", "POST", "/OlderWriteProbe3524", { table: "Memory", id, put })), "replaced");
+    }, 90_000);
+  }
 });
 
 describe("a write that started earlier and commits after the last check", () => {

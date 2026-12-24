@@ -169,6 +169,7 @@ mock.module("harper", () => ({
   const txn: any = {
     open: 1,
     saveCommits: false,
+    getReadTxn: () => ({ getTimestamp: () => 1 }),
     staged: [] as any[],
     abort() {
       this.open = 0;

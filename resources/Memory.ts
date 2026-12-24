@@ -33,7 +33,7 @@ import {
 } from "./memory-host-source.js";
 import { putPointerRow, deletePointerRowViaTable, restorePointerRowIfAbsent, PointerAlreadyStoredError } from "./host-pointer-adapter.js";
 import { DECLARED_MEMORY_ATTRIBUTES, stripUndeclaredMemoryAttributes, stripServerStampedFields } from "./memory-declared-attributes.js";
-import { composesCallerWrite, isJoinableTransaction, withOwnedTransaction, withSharedWriteTransaction } from "./request-transaction.js";
+import { composesCallerWrite, CONCURRENT_WRITES, isJoinableTransaction, keepStartTime, withOwnedTransaction, withSharedWriteTransaction } from "./request-transaction.js";
 import { PredecessorVisibilityChanged, applyGrantedVisibility, committedVisibilityDiffers, predecessorVisibilityChangedRefusal } from "./grant-visibility.js";
 import { CommittedRowChanged, GrantedCloseRevoked, confirmCommittedRow, grantedCloseRevokedRefusal, sameFullStoredRow, sameStoredRow, storedRowChangedRefusal, verifyCommittedFields, withoutHarperManagedFields, writeGrantHeld } from "./write-back.js";
 import { PAUSE_LIMIT_MS, txnFault, txnPausePoint } from "./txn-pause-point.js";
@@ -2069,6 +2069,7 @@ async function confirmSkillDelete(args: {
       applied = await withOwnedTransaction(ctx, async (c) => {
         const stored = await table.get(closedId, c);
         if (!stored) return "staged";
+        keepStartTime(c);
         if (!sameStoredRow(stored, closedRow)) return storedRowChangedRefusal("Memory");
         const denied = await authorizeSkillOwners(ctx, auth, [stored], c);
         if (denied) return denied;
@@ -2489,12 +2490,14 @@ export class Memory extends (databases as any).flair.Memory {
     // with exactly those arguments is tagged; every other lookup falls
     // through to the handling below unchanged.
     const collectionPut = typeof request?.method === "string" && request.method.toUpperCase() === "PUT";
-    if (this === Memory && options?.async === true && options?.method === undefined && collectionPut)
+    if (this === Memory && options?.async === true && options?.method === undefined && collectionPut) {
+      request[CONCURRENT_WRITES] = true;
       return Promise.resolve(admitted).then((resource: any) => {
         if (resource && (typeof resource === "object" || typeof resource === "function"))
           resource[COLLECTION_ELEMENT_PUT] = true;
         return resource;
       });
+    }
     if (this !== Memory || options?.method !== "put" || options?.isCollection !== true) return admitted;
     return Promise.resolve(admitted).then(async (resource: any) => {
       const body = await request?.data;
@@ -3394,6 +3397,10 @@ export class Memory extends (databases as any).flair.Memory {
       // read as "no stored row").
       const resolvedStored = await resolveStoredRow(this, "Memory", content, () => super.get(), c);
       if (resolvedStored.denial) return resolvedStored.denial;
+      // Fields of the row read here are written again below, so this write must
+      // not land above one that started later (flair#3524). A checked write is
+      // in its caller's transaction.
+      if (!locked) keepStartTime(c);
       const existingForSkill = resolvedStored.row;
       if (!reembedRequest) {
         const { vector, stamp } = suppliedVectorFlags(content, existingForSkill);
@@ -3996,6 +4003,9 @@ export class Memory extends (databases as any).flair.Memory {
         // refused; a failed read is never read as "no stored row").
         const resolvedExisting = await resolveStoredRow(this, "Memory", content, () => super.get(), c);
         if (resolvedExisting.denial) return resolvedExisting.denial;
+        // As in patchLocked (flair#3524); a composed put is in its caller's
+        // transaction too.
+        if (!locked && !composed && !c[CONCURRENT_WRITES]) keepStartTime(c);
         const preExisting = resolvedExisting.row;
         // Authorize inside the transaction: the owner-field then authority guards
         // read the stored row from this transaction's own snapshot.

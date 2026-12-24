@@ -186,7 +186,7 @@ beforeEach(() => {
   supersedeOnSuccessorConfirmation = false; followingDelete = null;
   (globalThis as any).transaction = async (ctx: any, cb: (txn: any) => Promise<any>) => {
     const writes: any[] = [];
-    const txn: any = { open: 1, saveCommits: false, versions: new Map(versions), memories: new Map(memories), pointers: new Map(pointers), addWrite: (write: any) => { const prior = [...writes].reverse().find((value) => value.store === write.store && value.key === write.key); if (prior) write.priorWrite = prior; writes.push(write); if (currentWriteJournal()) stagedOperations.push(write); write.commit(1, write.entry === undefined ? write.store.getEntry(write.key) : write.entry); return write; } };
+    const txn: any = { open: 1, saveCommits: false, getReadTxn: () => ({ getTimestamp: () => 1 }), versions: new Map(versions), memories: new Map(memories), pointers: new Map(pointers), addWrite: (write: any) => { const prior = [...writes].reverse().find((value) => value.store === write.store && value.key === write.key); if (prior) write.priorWrite = prior; writes.push(write); if (currentWriteJournal()) stagedOperations.push(write); write.commit(1, write.entry === undefined ? write.store.getEntry(write.key) : write.entry); return write; } };
     txn.versions = journalMap(versions, primaryStore, txn);
     txn.memories = journalMap(memories, memoryTable.primaryStore, txn);
     txn.pointers = journalMap(pointers, pointerTable.primaryStore, txn);

@@ -122,8 +122,9 @@ export class StartTimeRefused extends Error {
  * What this does not cover: a writer that started earlier, keeps its older
  * version and commits after our last check can still be overwritten, including
  * by the OrgEvent sweep, as on Harper 5.3.6. A call site that must not do that
- * also calls guardStagedWrite (resources/staged-write-guard.ts). Request-owned transactions are not
- * changed here.
+ * also calls guardStagedWrite (resources/staged-write-guard.ts); the skill
+ * version writer does not, and Harper 5.3.6 has the same window there.
+ * Request-owned transactions are not changed here.
  *
  * Throws {@link StartTimeRefused} when the context has no transaction with
  * `getReadTxn`, and when the read time is not a positive finite number (Harper
@@ -151,6 +152,11 @@ export function keepStartTime(c: any): number {
   transaction[START_TIME_KEPT] = true;
   return start;
 }
+
+/** Marks a request context whose writes run at the same time (the elements of
+ *  a list PUT): its `transaction` can be another element's, so those writes
+ *  keep the time Harper gives them. A Symbol, so no request body can set it. */
+export const CONCURRENT_WRITES = Symbol("flair.concurrentWrites");
 
 /** Marks a context whose OPEN write transaction belongs to an in-process
  *  caller that composes a Memory write into it. A Symbol, so no request body
