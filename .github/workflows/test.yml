@@ -1287,6 +1287,8 @@ jobs:
           node scripts/ci/check-agent-write-lane.mjs report "$lock_report" \
             "two calls on the same id exclude each other" \
             "two different ids do not exclude each other" \
+            "a grant waits for a held id before it creates the row" \
+            "a row promoted before the rollback is not deleted by the insert's version" \
             "a registration held at its transaction pause point excludes the helper on its id and not on another" \
             "the component runs this lane's harper through its own link; the checkout's harper is unchanged" \
             "a held id refuses the rotation with agent_busy and writes nothing" \

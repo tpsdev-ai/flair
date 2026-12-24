@@ -445,7 +445,7 @@ comes from the token `sub`, never from tool arguments.
 | `bootstrap` | `POST /BootstrapMemories` |
 | `soul_get` | `GET /Soul` |
 | `soul_set` | Soul write — still operator-gated on the resource |
-| `flair_workspace_set` | `POST /WorkspaceState` |
+| `flair_workspace_set` | `PUT /WorkspaceState/<id>`, id `<agentId>:<ref>`. A later call for the same ref replaces the whole row |
 | `flair_orgevent` | `POST /OrgEvent` |
 | `attention` | `POST /AttentionQuery` |
 | `team_directory` | `GET /TeamDirectory` |

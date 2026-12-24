@@ -161,7 +161,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  * Build the POST /Presence body. Exported so tests can pin the exact shape.
  * Never includes agentId — identity is attributed server-side from the
  * Ed25519 signature on the request (Presence.post(), agent-auth.ts), exactly
- * like flair_workspace_set / flair_orgevent in index.ts. currentTask is
+ * like flair_orgevent in adapter-tools.ts. currentTask is
  * omitted (not sent as null/empty) when absent, so callers that don't know a
  * task can still heartbeat without explicitly clearing one that was set
  * earlier — see postPresenceSafe()'s doc comment for why that matters.

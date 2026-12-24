@@ -935,6 +935,23 @@ it. When `flair agent remove bob-the-bot` deletes the `Agent` record (on an
 instance whose server has the `remove` command), the path answers 404. An authorization server that fetched the document earlier can keep
 using its cached copy until that copy expires.
 
+When a machine client calls Flair's own `/mcp` surface with tokens whose subject
+is linked to its agent (`flair principal link`), `flair principal disable
+bob-the-bot` stops its tool calls, with a token it already holds and with a newly
+minted one. An authorization server can still mint such tokens; the `/mcp`
+surface refuses them. A token whose subject is linked to another agent, or to one
+the server provisioned for that subject, is not stopped by it.
+
+`flair mcp revoke bob-the-bot` removes the agent record of a client that
+`flair mcp grant` created, then its local key files (unless `--keep-keys`) and
+its manifest entry. It leaves the agent's `Memory` and `Soul` rows in place: to
+delete those too, run `flair agent remove bob-the-bot` first. Revoke then finds
+no record, and finishes the local cleanup only if the instance publishes the
+issuer the client was granted with. If the server is too old for the `remove`
+command, revoke refuses with the upgrade sentence and the client stays active;
+until the upgrade, `flair principal disable bob-the-bot` stops the tool calls
+described above.
+
 #### 6. A bot and a person using the same app
 
 **Goal:** alice runs Claude Code herself, and a nightly job runs Claude Code on a

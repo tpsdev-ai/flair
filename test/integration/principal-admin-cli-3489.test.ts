@@ -703,6 +703,44 @@ test("mcp grant on a Harper without the route asks for an upgrade and writes no 
   expect(await storedAgentRows(id)).toEqual([]);
 }, 120_000);
 
+test("mcp revoke on a Harper without the route keeps the row, the key files and the entry, and the disable command it prints works there", async () => {
+  const issuer: ReturnType<typeof Bun.serve> = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => Response.json({
+      issuer: `http://127.0.0.1:${issuer.port}`,
+      token_endpoint: `http://127.0.0.1:${issuer.port}/oauth/mcp/token`,
+      client_id_metadata_document_supported: true,
+      token_endpoint_auth_methods_supported: ["none"],
+    }),
+  });
+  servers.push(issuer);
+  const id = "upgrade-mcp-revoke";
+  await seedAgent(id, { kind: "agent", status: "active" });
+  const dir = newHome();
+  const [keyFile, pubKeyFile, manifest] = [join(dir, `${id}.key`), join(dir, `${id}.pub`), join(dir, "mcp-clients.json")];
+  writeFileSync(keyFile, Buffer.alloc(32, 1), { mode: 0o600 });
+  writeFileSync(pubKeyFile, Buffer.alloc(32, 2));
+  const entry = { name: id, agentId: id, clientId: `http://127.0.0.1:${issuer.port}/MCPClientMetadata/${id}`, issuer: `http://127.0.0.1:${issuer.port}`, keyFile, pubKeyFile, status: "active" };
+  writeFileSync(manifest, JSON.stringify([entry]), { mode: 0o600 });
+
+  const opsPort = new URL(main().opsURL).port;
+  const result = await runCli(["mcp", "revoke", id, "--issuer", entry.issuer, "--manifest", manifest, ...pairedArgs(main())]);
+  expect(result.code, result.stderr).toBe(1);
+  expect(result.stderr).toContain(`${new URL(main().httpURL).origin} did not accept the AgentAdminMutation prepare command`);
+  expect(result.stderr).toContain("The client stays active there");
+  expect((await storedAgent(id)).status).toBe("active");
+  expect(existsSync(keyFile)).toBe(true);
+  expect(existsSync(pubKeyFile)).toBe(true);
+  expect(JSON.parse(readFileSync(manifest, "utf8"))).toEqual([entry]);
+
+  const printed = `flair principal disable --ops-port ${opsPort} ${id}`;
+  expect(result.stderr).toContain(`\`${printed}\``);
+  const disabled = await runCli([...printed.split(" ").slice(1), "--admin-user", main().admin.username, "--admin-pass", main().admin.password]);
+  expect(disabled.code, disabled.stderr).toBe(0);
+  expect((await storedAgent(id)).status).toBe("deactivated");
+}, 120_000);
+
 // Hold past the waiter budget to force agent_busy, an unconfirmed outcome.
 describe("a create held past the waiter budget is refused, not admitted (slice 2b-i)", () => {
   const GATE_POINT = "agent-admin-mutation-creation-after-roster";

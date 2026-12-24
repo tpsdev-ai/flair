@@ -337,23 +337,48 @@ const soul_get: StdioHandler = async ({ key }, { flair, heartbeat }) => {
   }
 };
 
+/**
+ * An id Harper does not take whole from a path: it cuts a path id at its first
+ * dot when the rest is a content type or a column of the table, so
+ * `/WorkspaceState/<agent>:config.json` addresses the row of the ref `config`.
+ */
+export const WORKSPACE_ID_CUT_IN_PATH =
+  /^[^.]*\.(?:json|csv|cbor|msgpack|id|agentId|ref|label|provider|timestamp|metadata|taskId|phase|summary|filesChanged|createdAt|entities)$/;
+
+/** Harper looks the rest up in a plain object, so it also cuts at an
+ *  `Object.prototype` property name (`config.toString`). */
+function pathCutsWorkspaceId(id: string): boolean {
+  const dot = id.indexOf(".");
+  return WORKSPACE_ID_CUT_IN_PATH.test(id) || (dot >= 0 && id.slice(dot + 1) in {});
+}
+
 const flair_workspace_set: StdioHandler = async (
   { ref, label, provider, task, phase, summary },
   { flair, agentId, heartbeat },
 ) => {
   heartbeat();
   try {
+    // flair#3555: one row per agent and ref, replaced whole on every call, as
+    // `flair workspace set` does. PUT stamps neither owner nor createdAt, so both
+    // are sent; the server refuses a non-admin signer an agentId not its own.
+    const id = `${agentId}:${ref}`;
+    const now = new Date().toISOString();
     const body: Record<string, unknown> = {
-      id: `${agentId}:${ref}`,
+      id,
+      agentId,
       ref,
       provider: provider ?? "mcp",
-      timestamp: new Date().toISOString(),
+      timestamp: now,
+      createdAt: now,
     };
     if (label) body.label = label;
     if (task) body.taskId = task;
     if (phase) body.phase = phase;
     if (summary) body.summary = summary;
-    await flair.request("POST", "/WorkspaceState", body);
+    // No path can name such an id, so its row can only be created: a second
+    // call is answered 409 and the first state stays.
+    if (pathCutsWorkspaceId(id)) await flair.request("POST", "/WorkspaceState", body);
+    else await flair.request("PUT", `/WorkspaceState/${encodeRecordId(id)}`, body);
     return { content: [{ type: "text", text: `Workspace state set: ref=${ref}${phase ? `, phase=${phase}` : ""} (attributed to ${agentId}).` }] };
   } catch (err) {
     return errorResult(err, flair.url);

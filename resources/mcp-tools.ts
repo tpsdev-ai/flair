@@ -804,7 +804,7 @@ async function soulSet(agent: ResolvedAgent, args: any) {
   const Cls = await handler("Soul");
   // flair#1181 — this write MUST go through a COLLECTION-bound instance
   // (`collectionResource(Cls, ctx).post(...)`), the same create path the sibling
-  // write tools use (memoryStore / workspaceSet / orgEvent). The previous
+  // write tools use (memoryStore / orgEvent). The previous
   // `new Cls(undefined, ctx).put({ id, ... })` was a PUT on an UNLOADED instance:
   // an unloaded instance has no primary key, so Harper's instance put()/save()
   // threw `Invalid primary key type: undefined` (the same defect class the
@@ -846,21 +846,27 @@ async function soulGet(agent: ResolvedAgent, args: any) {
 
 async function workspaceSet(agent: ResolvedAgent, args: any) {
   const Cls = await handler("WorkspaceState");
-  const h: any = await collectionResource(Cls, delegationContext(agent));
-  // No agentId in the body — WorkspaceState.post attributes the record to the
-  // authenticated identity (from the context), never the body. Same no-forge
-  // contract as the flair-mcp stdio tool.
+  // flair#3555 — one row per agent and ref, replaced whole on every call: a
+  // STATIC put (see memoryUpdate), because post() creates and answers 409 for an
+  // id that exists. put() stamps neither owner nor createdAt, so both are set
+  // here. The owner is the RESOLVED agent, never an argument, and put() refuses
+  // a non-admin caller an owner other than itself.
+  const id = `${agent.agentId}:${args?.ref}`;
+  const now = new Date().toISOString();
   const body: Record<string, unknown> = {
-    id: `${agent.agentId}:${args?.ref}`,
+    id,
+    agentId: agent.agentId,
     ref: args?.ref,
     provider: args?.provider ?? "mcp",
-    timestamp: new Date().toISOString(),
+    timestamp: now,
+    createdAt: now,
   };
   if (args?.label) body.label = args.label;
   if (args?.task) body.taskId = args.task;
   if (args?.phase) body.phase = args.phase;
   if (args?.summary) body.summary = args.summary;
-  return unwrap(await h.post(body));
+  // A stored put returns nothing; the tool answers with the row's id.
+  return (await unwrap(await Cls.put(body, delegationContext(agent)))) ?? id;
 }
 
 async function orgEvent(agent: ResolvedAgent, args: any) {

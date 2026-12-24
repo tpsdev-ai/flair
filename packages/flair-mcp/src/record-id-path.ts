@@ -1,6 +1,7 @@
 /**
  * record-id-path.ts — the one rule for a record id used as the single dynamic
- * path segment of a `/Memory/<id>` request built inside flair-mcp (flair#1970).
+ * path segment of a `/Memory/<id>` or `/WorkspaceState/<id>` request built
+ * inside flair-mcp (flair#1970, flair#3555).
  *
  * Self-contained on purpose: this module must load and typecheck WITHOUT
  * @tpsdev-ai/flair-client's built dist present (the root `bun test` and strict
