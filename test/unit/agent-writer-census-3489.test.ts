@@ -231,14 +231,14 @@ function censusClassificationProblems(table: Row[]): string[] {
   if (JSON.stringify(keyed("pending-2a-cli")) !== JSON.stringify([...PENDING_2A_CLI].sort())) {
     problems.push(`pending-2a-cli set is ${JSON.stringify(keyed("pending-2a-cli"))}`);
   }
+  if (JSON.stringify(keyed("converted-slice-3")) !== JSON.stringify([...CONVERTED_SLICE_3].sort())) {
+    problems.push(`converted slice-3 set is ${JSON.stringify(keyed("converted-slice-3"))}`);
+  }
   if (JSON.stringify(keyed("converted-slice-2b-i")) !== JSON.stringify([...CONVERTED_SLICE_2B_I].sort())) {
     problems.push(`converted 2b-i set is ${JSON.stringify(keyed("converted-slice-2b-i"))}`);
   }
   if (JSON.stringify(keyed("converted-slice-2b-ii")) !== JSON.stringify([...CONVERTED_SLICE_2B_II].sort())) {
     problems.push(`converted 2b-ii set is ${JSON.stringify(keyed("converted-slice-2b-ii"))}`);
-  }
-  if (JSON.stringify(keyed("converted-slice-3")) !== JSON.stringify([...CONVERTED_SLICE_3].sort())) {
-    problems.push(`converted slice-3 set is ${JSON.stringify(keyed("converted-slice-3"))}`);
   }
   return problems;
 }
@@ -259,7 +259,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-2a|converted-slice-2b-i|converted-slice-2b-ii|converted-slice-3)$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-(2a|2b-i|2b-ii|2c-i|2c-ii|2c-iii|3))$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);
