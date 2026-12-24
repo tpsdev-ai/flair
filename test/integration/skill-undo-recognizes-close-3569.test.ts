@@ -145,6 +145,9 @@ async function stage(verb: "update" | "delete") {
   const pointer = await row("MemoryHostSource", id);
   expect(pointer, "the skill has no host pointer").not.toBeNull();
   expect(isLive(original)).toBe(true);
+  // The close sets `updatedAt` too: in a later millisecond it differs from the original's.
+  for (let step = 0; step < 500 && now() <= original.updatedAt; step++) await new Promise((r) => setTimeout(r, 2));
+  expect(now() > original.updatedAt, "the clock did not pass the skill's updatedAt").toBe(true);
   return {
     id, successorId, original, pointer,
     write: () => verb === "update" ? call("PUT", successorId, skill(successorId, "v2", { supersedes: id })) : call("DELETE", id),
@@ -337,7 +340,8 @@ describe("a refused skill update whose successor stays keeps the version closed:
       if (index === 0) {
         successor = await row("Memory", s.successorId);
         await patch(s.id, { agentId: B.id });
-      } else await ops({ operation: "put", table: "Memory", records: [successor!] });
+      // Without a vector: an index change of both rows can make Harper repeat the commit, and the check with it.
+      } else await ops({ operation: "put", table: "Memory", records: [{ ...successor!, embedding: null }] });
     }));
   }, 60_000);
 });

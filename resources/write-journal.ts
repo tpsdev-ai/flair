@@ -208,9 +208,9 @@ export class WriteJournal {
         try {
           const current = await read({});
           if (close && settled(current)) continue;
-          const replaced = () => this.entries.some((other) => other.after?.supersedes === operation.key &&
+          const successors = this.entries.filter((other) => other.operation.store === operation.store && other.after?.supersedes === operation.key);
+          const replaced = () => successors.some((other) =>
             live(operation.store.getEntry(other.operation.key, { uncachedRead: true })?.value));
-          // Asked again inside the commit, so for a close both are read in the moment it is taken back.
           const expected = (value: any) => close ? current != null && equal(value, current) && !replaced() : undoable(entry, value);
           if (!expected(current)) {
             if (pointer && current?.hostSource != null) this.pointerChanged = true;
@@ -235,6 +235,12 @@ export class WriteJournal {
             };
             shared.transaction.addWrite(guard);
             if (guard.entry === undefined) guard.entry = null;
+            // Harper runs `guard` when it is staged, and again only if the commit conflicts, as it does with a newer
+            // write of this row. A successor is another row, so it is asked by a write that Harper runs at the commit.
+            if (close) for (const other of successors) shared.transaction.addWrite({
+              store: operation.store, key: other.operation.key, entry: null, deferSave: true,
+              commit() { if (replaced()) throw new Error("write journal: undo target changed"); },
+            });
             if (entry.before === undefined) await raw.delete.call(table, operation.key, shared);
             else if (restore) await restorePointerRowIfAbsent(copy(entry.before), shared);
             else await raw.put.call(table, copy(target), shared);
