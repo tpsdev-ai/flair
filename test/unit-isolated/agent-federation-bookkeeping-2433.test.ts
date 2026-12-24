@@ -21,6 +21,9 @@ class StubAgentTable {
   }
   async put(content: any) {
     written = { ...content };
+    // A PUT stages one operation into the owned transaction, under the store's
+    // per-key lock (resources/agent-verb-write.ts).
+    verbDouble.stage((this as any).getId(), { ...content });
     return { status: 200 };
   }
   async patch(content: any) {

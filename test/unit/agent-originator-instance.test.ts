@@ -46,7 +46,10 @@ class BaseAgent {
     const content = record === undefined ? targetOrContent : record;
     const id = record === undefined ? (this.getId() ?? content.id) : targetOrContent;
     const rec = { ...content, id };
-    agentStore.set(id, rec);
+    // A PUT writes under the id's lock in an owned transaction
+    // (resources/agent-verb-write.ts); this double stages the row through the
+    // suite's transaction, which applies it when the callback settles.
+    verbDouble.stage(id, rec);
     return rec;
   }
   async get(target?: any) {
