@@ -489,9 +489,11 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
   ] as const) {
     test(`${label} put in its place between the check and the change is not changed`, () => {
       instance(dataDir, 0o775);
+      let opened = 0;
       const outcome = publish(dataDir, {
         open: (path, flags, mode) => {
           if (path === dataDir) {
+            opened = flags;
             renameSync(dataDir, `${dataDir}.checked`);
             replace(dataDir);
           }
@@ -501,8 +503,16 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
       const reason = expectRefused(outcome, dataDir, 0o775, "chmod g-w");
       expect(reason).toContain("Flair could not change it");
       expect(modeOf(`${dataDir}.checked`)).toBe(0o775);
+      // Without O_DIRECTORY the open would wait for a writer when a named pipe took the place.
+      expect(opened & fsConstants.O_DIRECTORY).toBe(fsConstants.O_DIRECTORY);
     });
   }
+
+  test("the same inode number on another device is another directory", () => {
+    instance(dataDir, 0o775);
+    const stat = (path: string) => Object.assign(statSync(path), { dev: statSync(path).dev + 1 });
+    expect(expectRefused(publish(dataDir, { stat }).outcome, dataDir, 0o775, "chmod g-w")).toContain("another directory took its place");
+  });
 
   test("a failed change is refused with its reason, and nothing is thrown", () => {
     instance(dataDir, 0o775);

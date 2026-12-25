@@ -175,7 +175,8 @@ test("in the flair home a server's own start, `flair start`, `restart` and `stop
   const restarted = flair(home, "restart", ...at);
   expect(restarted.status, restarted.text).toBe(0);
   expect(times(restarted.text, line), restarted.text).toBe(1);
-  expect(isAlive(server.pid)).toBe(false);
+  // It is this process's own child, so it is gone only once this process has reaped it.
+  await waitFor(() => !isAlive(server.pid), "the old server's exit");
   expect(recordedPid(home)).toBe(pidIn(home));
 
   // A running server without a record.
@@ -220,7 +221,7 @@ test("behind a linked flair home the mode stays, each command names cause and re
   expect(modeOf(real)).toBe("775");
   expect(recordedPid(home)).toBeNull();
   expect(server.log()).not.toContain("tightened");
-  expect(isAlive(server.pid)).toBe(true);
+  expect(await answers(port)).toBe(true);
 
   const remedy = /Run (chmod [^;]+);/.exec(cause)![1];
   expect(spawnSync("/bin/sh", ["-c", remedy], { timeout: 10_000 }).status).toBe(0);
