@@ -3,7 +3,7 @@
  * caller names (flair#3524), and what it sends to a server that does not say in
  * `/Health` that its PATCH does what an update needs.
  *
- * The cases about a request compare its whole body. The real-Harper counterpart is
+ * The cases about an in-place request compare its whole body. The real-Harper counterpart is
  * test/integration/memory-update-sends-changes-3524.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";

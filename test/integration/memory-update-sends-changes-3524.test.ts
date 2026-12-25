@@ -9,8 +9,9 @@
  * point of the server, after the tool's read and before the write reads the
  * stored row; the other client's change is stored meanwhile.
  *
- * An older approved memory and a skill, archived and restored by the built-in
- * tools: legacy-approval-update-3584.test.ts.
+ * An older approved memory archived and restored, and an older approved skill
+ * refused the archive and updated, by the built-in tools:
+ * legacy-approval-update-3584.test.ts.
  *
  * Build prerequisite: dist/resources/*.js (`bun run build`).
  */
