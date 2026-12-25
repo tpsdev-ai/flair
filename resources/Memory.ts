@@ -1444,17 +1444,18 @@ async function hasWriteGrant(granteeId: string, ownerId: string, ctx?: unknown):
  * A write grant does not include changing a record's visibility; visibility is
  * set by the owner or an admin. For the grant-authorized supersede write,
  * `requestedVisibility` (the visibility the caller's body named, read before
- * any merge, carry or default), or else the visibility of the `stored` row,
- * must read the same as the target's as this authorization read sees it, and
- * the successor is given that visibility; an update that leaves the supersede
- * as it stands (supersedeStands) keeps the row's own and closes nothing. The
- * close, staged in the successor's transaction, then compares it with the
- * target's visibility at its final committed-state re-read (stageGrantedClose;
- * the skill-version writer for a skill); a mismatch writes nothing, and a
- * change committed after that re-read is not seen by it. The rule governs this
- * write: an ordinary successor is the grantee's own row, so the grantee may
- * later change that row's visibility as its owner, and a skill successor keeps
- * its lineage owner (resources/grant-visibility.ts).
+ * any merge, carry or default), or else the visibility of `kept` (the row that a
+ * PUT replaces; a POST passes none), must read the same as the target's as this
+ * authorization read sees it, and the successor is given that visibility; an
+ * update that leaves the supersede as it stands (supersedeStands) keeps the
+ * row's own and closes nothing. The close, staged in the successor's
+ * transaction, then compares it with the target's visibility at its final
+ * committed-state re-read (stageGrantedClose; the skill-version writer for a
+ * skill); a mismatch writes nothing, and a change committed after that re-read
+ * is not seen by it. The rule governs this write: an ordinary successor is the
+ * grantee's own row, so the grantee may later change that row's visibility as
+ * its owner, and a skill successor keeps its lineage owner
+ * (resources/grant-visibility.ts).
  *
  * flair#704: an explicit `supersedes: null` — the shape most JSON writers
  * produce for an unset optional field (`JSON.stringify({supersedes: undefined})`
@@ -1478,6 +1479,7 @@ async function validateAndAuthorizeSupersedes(
   stored: Record<string, any> | null,
   requestedVisibility: unknown,
   before?: any,
+  kept?: Record<string, any> | null,
 ): Promise<{ denial: Response | null; close: SupersedeClose | null; granted?: any }> {
   const refuse = (denial: Response) => ({ denial, close: null });
   if (content.supersedes === null) {
@@ -1516,8 +1518,8 @@ async function validateAndAuthorizeSupersedes(
     // private-only rule (flair#1257) is applied to that value. The close
     // compares it with the predecessor's visibility at its final
     // committed-state re-read (stageGrantedClose, resources/grant-visibility.ts).
-    const visibility = requestedVisibility ?? (stored ? readVisibility(stored.visibility) : undefined);
-    const standing = supersedeStands(stored, content.supersedes, target, visibility);
+    const visibility = requestedVisibility ?? (kept ? readVisibility(kept.visibility) : undefined);
+    const standing = supersedeStands(kept, content.supersedes, target, visibility);
     const visibilityDenial = standing ? null : applyGrantedVisibility(content, target, visibility);
     if (visibilityDenial) return refuse(visibilityDenial);
     const tierError = assertVisibilityAllowedForDurability(content.durability ?? stored?.durability, content.visibility);
@@ -4302,7 +4304,7 @@ export class Memory extends (databases as any).flair.Memory {
         // this too: HTTP POST /Memory reaches Memory.post(), and flair-client's
         // write() sends PUT, as does update() with preserveHistory, which
         // supplies a new id and `supersedes`).
-        const supersede = await validateAndAuthorizeSupersedes(content, auth, ctx, preExisting, requestedVisibility, held?.basis?.closes);
+        const supersede = await validateAndAuthorizeSupersedes(content, auth, ctx, preExisting, requestedVisibility, held?.basis?.closes, preExisting);
         if (supersede.denial) return supersede.denial;
         grantedRead = supersede.granted;
         if (content.supersedes && !content.validFrom) {

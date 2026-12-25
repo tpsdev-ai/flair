@@ -442,7 +442,34 @@ describe("a PUT of a stored memory that supersedes another agent's keeps the sto
       expect(await putBack(id, { visibility: predecessor })).toEqual(REFUSED);
       expect(await state(id, pred)).toEqual([[own, false], [own, true]]);
     }, 60_000);
+
+    it(`a ${own} memory over a ${predecessor} one: a PUT that names ${predecessor} is stored`, async () => {
+      const { id, pred } = await pair("named-like", own, predecessor);
+      expect(await putBack(id, { visibility: predecessor })).toEqual({ status: 200, error: undefined });
+      expect(await state(id, pred)).toEqual([[predecessor, true], [predecessor, true]]);
+    }, 60_000);
   }
+
+  it("a skill: a new `supersedes` is refused when the owner's skill has another visibility", async () => {
+    const pred = await ownerSkill("skill-unlike", "shared");
+    const id = `gv-own-${randomUUID()}`;
+    const created = await send(grantee, "PUT", `/Memory/${id}`, skill(id, grantee.id, "skill-unlike grantee text", "private"));
+    expect(created.status, (await created.text()).slice(0, 300)).toBeLessThan(300);
+    const before = [await stored(id), await stored(pred)];
+    const res = await send(grantee, "PUT", `/Memory/${id}`, { ...skill(id, grantee.id, "skill-unlike changed text"), supersedes: pred });
+    expect([res.status, ((await res.json()) as any).error]).toEqual([403, REFUSAL]);
+    expect([await stored(id), await stored(pred)]).toEqual(before);
+    expect([await versionCount(id), await versionCount(pred)], "a version row was appended").toEqual([1, 1]);
+  }, 60_000);
+
+  it("control: an administrator's PUT without a visibility keeps the stored one", async () => {
+    for (const [own, predecessor] of DIRECTIONS) {
+      const { id, pred } = await pair("admin", own, predecessor);
+      const res = await basicSend("PUT", `/Memory/${id}`, memorySuccessor(id, pred, `changed ${id}`, "persistent"));
+      expect(res.status, (await res.text()).slice(0, 300)).toBe(200);
+      expect(await state(id, pred)).toEqual([[own, true], [predecessor, true]]);
+    }
+  }, 60_000);
 
   it("a PUT that leaves the supersede as it stands does not write the other memory: its times stay, also an end that is still to come", async () => {
     const validTo = "2099-01-01T00:00:00.000Z";
@@ -491,6 +518,33 @@ describe("a PUT of a stored memory that supersedes another agent's keeps the sto
         records: [{ id: grantId, ownerId: owner.id, granteeId: grantee.id, scope: "write", createdAt: new Date().toISOString() }],
       });
       expect(grant.status).toBe(200);
+    }
+  }, 60_000);
+});
+
+describe("a POST with the id of a stored memory", () => {
+  it("is compared by the visibility that its body names, else as a new memory", async () => {
+    for (const visibility of ["private", "shared"]) {
+      const open = await ownerMemory("post-open", "persistent", visibility);
+      const closed = await ownerMemory("post-closed", "persistent", visibility);
+      expect((await send(owner, "PATCH", `/Memory/${closed}`, { validTo: "2026-01-01T00:00:00.000Z" })).status).toBe(204);
+      for (const supersedes of [open, closed]) {
+        const createdAt = new Date().toISOString();
+        const records = ["private", "shared"].flatMap((third) => [{ createdAt }, { createdAt, supersedes }].map((rest) => (
+          { ...memory(`gv-third-${randomUUID()}`, "gv-third", "text of a third agent", "persistent", third), ...rest })));
+        expect((await adminOp({ operation: "insert", database: "flair", table: "Memory", records })).status).toBe(200);
+        for (const named of [undefined, "private", "shared"]) {
+          // `entities` is checked after the comparison, and refuses what passed it.
+          const answers: unknown[] = [];
+          for (const id of [`gv-unused-${randomUUID()}`, ...records.map((row) => row.id)]) {
+            const body = { ...memorySuccessor(id, supersedes, "text of the grantee", "persistent", named), entities: ["bad"] };
+            const res = await send(grantee, "POST", "/Memory", body);
+            answers.push([res.status, ((await res.json()) as any).error]);
+          }
+          const expected = named === undefined || named === visibility ? [400, "invalid_entities"] : [403, REFUSAL];
+          expect(answers, JSON.stringify({ visibility, closed: supersedes === closed, named })).toEqual(Array(5).fill(expected));
+        }
+      }
     }
   }, 60_000);
 });

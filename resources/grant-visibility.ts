@@ -9,7 +9,7 @@
  * an admin. So, for the grant-authorized successor write:
  *
  *   - a new successor carries the predecessor's visibility when the write omits
- *     one; a row that exists keeps its own, as if the write named it;
+ *     one; a PUT of a stored row keeps that row's, as if the body named it;
  *   - a write naming a visibility that reads differently from the
  *     predecessor's (private where it is shared, or shared where it is
  *     private) is refused with {@link grantVisibilityRefusal}, a 403 that
@@ -131,15 +131,15 @@ export function committedVisibilityDiffers(committed: Record<string, any> | null
  * `predecessor`, which has a `validTo`, and neither that nor its visibility changes?
  */
 export function supersedeStands(
-  stored: Record<string, any> | null, supersedes: string, predecessor: Record<string, any>, visibility: unknown,
+  stored: Record<string, any> | null | undefined, supersedes: string, predecessor: Record<string, any>, visibility: unknown,
 ): boolean {
   return !!stored && !!predecessor.validTo && stored.supersedes === supersedes && !visibilityChanges(stored.visibility, visibility);
 }
 
 /**
  * Apply the rule to a grant-authorized successor body before it is written.
- * `requested` is the visibility the caller's body named, else the one the row
- * already has (undefined or null for a new row whose body names none);
+ * `requested` is the visibility the caller's body named, else that of the row
+ * a PUT replaces (undefined or null when there is neither);
  * `predecessor` is the owner's row the grant authorized superseding. Returns
  * the refusal, or null after setting `content.visibility` to the predecessor's.
  */
