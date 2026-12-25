@@ -186,8 +186,8 @@ export class FeedMemories extends Resource {
       });
     }
 
-    // The content check of a Memory POST. The skill writer checks a skill version as it is stored.
-    const unsafe = isSkillWrite(content) ? null : refuseUnsafeText(content);
+    // The content check of a Memory POST. The skill writer checks a skill version once more, as it is stored.
+    const unsafe = refuseUnsafeText(content);
     if (unsafe) return unsafe;
 
     // ── flair#1542: skill-tagged writes are gated (SkillScan + forced durability) ──

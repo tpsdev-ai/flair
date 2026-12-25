@@ -183,18 +183,18 @@ describe("the content check of a memory write", () => {
     expect(flags(await patched(kept.id, { content: FLAGGED, _safetyFlags: [] }))).toEqual(["prompt_injection"]);
   }, 60_000);
 
-  test("PATCH: a field that holds an object, also in a list, is refused, `meta` and `embedding` excepted, and the row stays", async () => {
+  test("PATCH: a field that holds an object, also in a list, or a list in a list, is refused, `meta` and `embedding` excepted, and the row stays", async () => {
     const row = await seed({ tags: ["kept"], _safetyFlags: ["exfiltration"] });
     const object = { value: "a text" };
-    for (const [field, value] of [["content", object], ["summary", object], ["trigger", object], ["tags", object], ["tags", ["new", object]], ["usageCount", object], ["expiresAt", object]] as const) {
+    for (const [field, value] of [["content", object], ["summary", object], ["trigger", object], ["tags", object], ["tags", ["new", object]], ["tags", ["new", ["old"]]], ["usageCount", object], ["expiresAt", object]] as const) {
       expect(await send(owner, "PATCH", `/Memory/${row.id}`, { subject: "new", [field]: value }), field)
-        .toMatchObject({ status: 400, body: { error: "memory_field_type", message: `${field} does not take an object` } });
+        .toMatchObject({ status: 400, body: { error: "memory_field_type", message: `${field} does not take an object or a list in a list` } });
     }
     expect(await stored(row.id)).toEqual(row);
     expect(await patched(row.id, { meta: object, embedding: object })).toMatchObject({ meta: object, embedding: row.embedding });
   }, 60_000);
 
-  test("PATCH: a field that is not stored is dropped, also when it holds an object", async () => {
+  test("PATCH: an unknown field, _safetyFlags, updatedAt, instanceToken, provenance and embeddedContentHash are dropped, also when they hold an object", async () => {
     const row = await seed({ _safetyFlags: ["exfiltration"] });
     const value = { value: "a text" };
     const after = await patched(row.id, { tags: ["new"], _safetyFlags: value, updatedAt: value, instanceToken: value, provenance: value, embeddedContentHash: value, unknownField: value });
@@ -227,8 +227,8 @@ describe("the content check of a memory write", () => {
     expect(await fed({ id: row.id, content: text })).toMatchObject({ content: text, _safetyFlags: null });
   }, 60_000);
 
-  test("FeedMemories: a text that is an object, or a list with one in it, is refused, and nothing is stored", async () => {
-    for (const [fields, content] of [[{ id: `mem-${randomUUID()}` }, { value: "a text" }], [{ id: `mem-${randomUUID()}` }, ["a text", { value: "a text" }]], [skill(), { value: "a text" }]] as const) {
+  test("FeedMemories: a text that is an object, or a list with an object or a list in it, is refused, and nothing is stored", async () => {
+    for (const [fields, content] of [[{ id: `mem-${randomUUID()}` }, { value: "a text" }], [{ id: `mem-${randomUUID()}` }, ["a text", { value: "a text" }]], [{ id: `mem-${randomUUID()}` }, [["a text"]]], [skill(), { value: "a text" }]] as const) {
       const answer = await send(owner, "POST", "/FeedMemories", { agentId: owner.id, ...fields, content });
       expect(answer).toMatchObject({ status: 400, body: { error: "memory_field_type" } });
       expect(await stored(fields.id)).toBeUndefined();
