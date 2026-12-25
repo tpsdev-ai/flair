@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { AUTHORITY_FIELDS, guardAuthorityFields, stripAuthorityFields } from "../../resources/authority-field-guard";
+import { PROMOTION_BINDING_FIELDS, promotionContentHash } from "../../resources/promotion-binding";
 import { writerHelperCalls } from "../helpers/raw-table-writers";
 
 describe("workflow authority guard", () => {
@@ -32,6 +33,47 @@ describe("workflow authority guard", () => {
     const omitted: Record<string, unknown> = { content: "also unreviewed" };
     expect(await guardAuthorityFields(() => stored, omitted, "Memory")).toBeNull();
     expect(omitted.promotionStatus).toBeNull();
+  });
+  // flair#3584: a read shows an approval without a hash, or with the hash of
+  // another text, as four nulls.
+  const verdict = { content: "reviewed", promotionStatus: "approved", promotedAt: "2026-09-01", promotedBy: "reviewer" };
+  const fourNulls = Object.fromEntries(PROMOTION_BINDING_FIELDS.map((field) => [field, null]));
+  const unshown: Record<string, unknown>[] = [verdict, { ...verdict, promotionContentHash: promotionContentHash("before the edit") }];
+  test("the four nulls a read shows for an approval that does not match its text count as not sent", async () => {
+    for (const stored of unshown) {
+      for (const content of [{}, { content: stored.content }]) {
+        const echo: Record<string, unknown> = { ...content, ...fourNulls, archived: true };
+        expect(await guardAuthorityFields(() => stored, echo, "Memory")).toBeNull();
+        expect(echo).toEqual({ ...content, archived: true, ...Object.fromEntries(Object.entries(stored).filter(([field]) => field !== "content")) });
+      }
+      const rewritten: Record<string, unknown> = { ...fourNulls, content: "a new text" };
+      expect(await guardAuthorityFields(() => stored, rewritten, "Memory")).toBeNull();
+      expect(rewritten).toMatchObject({ content: "a new text", ...fourNulls });
+    }
+  });
+  test("a part of the four nulls, or one other value among them, is still refused", async () => {
+    for (const stored of unshown) {
+      for (const field of PROMOTION_BINDING_FIELDS) {
+        const { [field]: _omitted, ...part } = fourNulls;
+        for (const body of [part, { ...fourNulls, [field]: "forged" }]) {
+          expect((await guardAuthorityFields(() => stored, body, "Memory"))?.status, field).toBe(403);
+        }
+      }
+    }
+  });
+  test("four nulls are refused where the read shows the approval, or shows none, and when the write-back marker differs", async () => {
+    const shown = { ...verdict, promotionContentHash: promotionContentHash(verdict.content) };
+    for (const stored of [shown, { content: "never approved" }, undefined]) {
+      for (const text of [{}, { content: "a new text" }]) {
+        expect((await guardAuthorityFields(() => stored, { ...fourNulls, ...text }, "Memory"))?.status).toBe(403);
+      }
+    }
+    expect((await guardAuthorityFields(() => verdict, { ...fourNulls, writeBackWriteId: "forged" }, "Memory"))?.status).toBe(403);
+  });
+  test("a MemoryCandidate body keeps the fields it sends", async () => {
+    const body: Record<string, unknown> = { ...fourNulls };
+    expect(await guardAuthorityFields(() => verdict, body, "MemoryCandidate")).toBeNull();
+    expect(body).toEqual(fourNulls);
   });
   test("a MemoryCandidate body carrying content keeps the recorded promoted-row identity", async () => {
     const stored = { claim: "distilled", promotedRowId: "row-1", promotedRowInstanceToken: "token-1" };
