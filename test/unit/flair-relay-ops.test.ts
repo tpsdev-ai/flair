@@ -271,12 +271,55 @@ describe("signature verification on post", () => {
     expect(d.msgs.store.size).toBe(0);
   });
 
+  // The text forms of a stored key that the sign-in reads. The key is fixed: its
+  // base64 text has both `+` and `/`, so base64 and base64url differ in both.
+  const FORMS = ["hex", "base64", "base64url"] as const;
+  const FIXED_SEED = new Uint8Array(32).fill(9);
+
+  it.each([...FORMS])("reads the sender's stored key as %s: its own signature is accepted, another key's is not", async (form) => {
+    const d = deps();
+    const pair = nacl.sign.keyPair.fromSeed(FIXED_SEED);
+    const key = Buffer.from(pair.publicKey);
+    expect(key.toString("base64")).toContain("+");
+    expect(key.toString("base64")).toContain("/");
+    keys.set("alice", { secretKey: pair.secretKey, publicKey: key.toString("base64url") });
+    agents.set("alice", { id: "alice", publicKey: key.toString(form) });
+    const accepted = (await relaySend(d, agentAuth("alice"), send("alice", "bob", 1))) as MessageEnvelope;
+    expect(isResponse(accepted)).toBe(false);
+    expect([accepted.state, d.msgs.store.size]).toEqual(["delivered", 1]);
+
+    keys.set("alice", keys.get("bob")!);
+    const res = (await relaySend(d, agentAuth("alice"), send("alice", "bob", 2))) as Response;
+    expect([res.status, (await res.json()).error, d.msgs.store.size]).toEqual([400, "signature: invalid_signature", 1]);
+  });
+
+  it("rejects every message of a sender whose stored value is no key", async () => {
+    const d = deps();
+    const { publicKey } = keys.get("alice")!;
+    // The last three are the key with one character more, one less, and one that no text form has.
+    for (const value of ["pending", "no key", `${publicKey}A`, publicKey.slice(1), `${publicKey.slice(0, 5)}!${publicKey.slice(5)}`]) {
+      agents.set("alice", { id: "alice", publicKey: value });
+      const res = (await relaySend(d, agentAuth("alice"), send("alice", "bob", 1))) as Response;
+      expect(isResponse(res), value).toBe(true);
+      expect([res.status, (await res.json()).error], value).toEqual([400, "signature: invalid_signature"]);
+    }
+    expect(d.msgs.store.size).toBe(0);
+  });
+
   it("rejects a message from an unknown sender principal", async () => {
     const d = deps();
     agents.delete("alice");
     const res = (await relaySend(d, agentAuth("alice"), send("alice", "bob", 1))) as Response;
     // sealed BEFORE deletion; sender key now unknown
     expect(res.status).toBe(403);
+  });
+
+  it.each([["an empty text", ""], ["null", null], ["undefined", undefined]])("rejects a message of a sender whose row has %s as its key", async (_name, value) => {
+    const d = deps();
+    agents.set("alice", { id: "alice", publicKey: value as any });
+    const res = (await relaySend(d, agentAuth("alice"), send("alice", "bob", 1))) as Response;
+    expect([res.status, (await res.json()).error]).toEqual([403, "forbidden: unknown sender principal"]);
+    expect(d.msgs.store.size).toBe(0);
   });
 });
 
