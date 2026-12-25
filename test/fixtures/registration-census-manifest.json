@@ -1902,6 +1902,25 @@
       "database": "flair",
       "deferred": "a table registration without current-policy cases; its REST methods are deferred to the output-form coverage checks and its subscriptions, connections and publishes to the stream checks"
     },
+    "RestoreSkill": {
+      "category": "resource",
+      "value": "class RestoreSkill",
+      "route": "static",
+      "source": "dist/resources/RestoreSkill.js",
+      "suppliers": [
+        "dist/resources/RestoreSkill.js#RestoreSkill"
+      ],
+      "static": [
+        "RestoreSkill subscribe=assigned",
+        "Resource @Resource.static"
+      ],
+      "prototype": [
+        "RestoreSkill allowCreate post",
+        "Resource @Resource.prototype",
+        "(anonymous)"
+      ],
+      "deferred": "a resource method without current-policy cases (a composition read or write); deferred to the output-form coverage checks, and its subscriptions and connections to the stream checks"
+    },
     "SKIP_REASONS": {
       "category": "non-class",
       "value": "object Set",
@@ -2483,6 +2502,9 @@
       ],
       "dist/resources/Relationship.js": [
         "Relationship"
+      ],
+      "dist/resources/RestoreSkill.js": [
+        "RestoreSkill"
       ],
       "dist/resources/SemanticSearch.js": [
         "SemanticSearch"

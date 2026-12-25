@@ -94,6 +94,12 @@ add("MemoryMaintenance", ["alias-source:(databases as any).flair.Memory#1", "ali
 add("MemoryMaintenance", ["writer:table.delete#1"],
   "A1': MemoryHostSource pointer cascade — a different table, never skill content.");
 
+// ── The archived versions of a skill (RestoreSkill) ──
+add("RestoreSkill", ["writer:memory().put#1"],
+  "flair#3602: the versions of one archived skill, and closes of stored ones, in one transaction with the version record. checked() runs the SkillScan gate, the other skill checks and redaction on every archived version, not on a stored row that is only closed.");
+add("RestoreSkill", ["alias-source:(databases as any).flair.Memory#1"],
+  "Table handle for the reads, the lock store and the put classified above.");
+
 // ── Physical removal (MemoryPurge) ──
 add("MemoryPurge", ["writer:memory.delete#1"],
   "Physical-removal path: removes the named rows (and a skill row's lineage) through the raw table handle — a removal, not a skill write, so the post/put SkillScan gate does not apply.");

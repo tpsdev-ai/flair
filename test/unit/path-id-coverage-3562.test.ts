@@ -41,7 +41,7 @@ const TAKES_NO_ID = [
   "FederationPeers", "FederationRetries", "FederationSync", "Health", "HealthDetail", "MemoryArchive",
   "MemoryDedupStats", "MemoryMaintenance", "MemoryPurge", "MemoryReindex", "MessageAck", "MessageSweep",
   "OAuthAuthorize", "OAuthMetadata", "OAuthRegister", "OAuthRevoke", "OAuthToken", "OrgEventMaintenance",
-  "PromoteMemoryCandidate", "RecordUsage", "ReflectMemories", "SemanticSearch", "SkillScan", "TeamDirectory", "a2a",
+  "PromoteMemoryCandidate", "RecordUsage", "ReflectMemories", "RestoreSkill", "SemanticSearch", "SkillScan", "TeamDirectory", "a2a",
 ];
 
 const tableClasses = resourceClasses(RESOURCES).filter((c) => c.table !== null);

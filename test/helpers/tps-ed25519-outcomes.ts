@@ -83,6 +83,7 @@ export const TPS_GET_ROUTE_STATUS: Record<string, number | readonly number[]> = 
   RecordUsage: POST_ONLY_ROUTE_GET,
   ReflectMemories: POST_ONLY_ROUTE_GET,
   Relationship: 200,
+  RestoreSkill: POST_ONLY_ROUTE_GET,
   SemanticSearch: POST_ONLY_ROUTE_GET,
   SkillScan: POST_ONLY_ROUTE_GET,
   Soul: 200,

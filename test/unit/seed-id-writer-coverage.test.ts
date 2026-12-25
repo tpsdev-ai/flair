@@ -79,6 +79,8 @@ add("AgentSeed", ["writer:(databases as any).flair.Memory.put#1"],
   "OPERATOR: POST /AgentSeed requires the operator source (authorizeSoulWrite), the authority the reservation asks for.");
 add("MemoryPurge", ["writer:memory.delete#1"],
   "OPERATOR: POST /MemoryPurge requires the operator source (soulWriteSource in allowCreate), the authority the reservation asks for.");
+add("RestoreSkill", ["writer:memory().put#1"],
+  "OPERATOR: POST /RestoreSkill requires the operator source (skillWriteSource in allowCreate and in post), the authority the reservation asks for.");
 
 // ── BOOKKEEPING (deliberately open; see the distinctions above) ──
 add("Memory", ["writer:patchRecord#1"],
@@ -180,6 +182,7 @@ for (const [file, alias] of [
   ["MemoryFeed", "alias-source:(databases as any).flair.Memory#2"],
   ["MemoryFeed", "alias-source:(databases as any).flair.Memory#3"],
   ["MemoryPurge", "alias-source:(databases as any).flair?.Memory#1"],
+  ["RestoreSkill", "alias-source:(databases as any).flair.Memory#1"],
   ["embedding-space-guard", "alias-source:(databases as unknown as { flair: { Memory: MemoryTableLike } }).flair.Memory#1"],
   ["migrations/embedding-stamp", "alias-source:(databases as unknown as { flair: { Memory: MemoryTableLike } }).flair.Memory#1"],
   ["migrations/graph-heal", "alias-source:(databases as unknown as { flair: { Memory: MemoryTableLike } }).flair.Memory#1"],

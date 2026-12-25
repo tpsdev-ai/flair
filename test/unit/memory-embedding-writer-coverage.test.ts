@@ -100,6 +100,8 @@ add("skill-version-write", ["writer:(databases as any).flair.Memory.put#2"], "EC
   "flair#2139 S2 skill predecessor close: read-modify-write re-writes the existing row's own stamp.");
 add("skill-version-write", ["writer:table.put#1"], "ECHO",
   "flair#2645 re-apply of a close that did not land: read-modify-write of the committed row's own stamp.");
+add("RestoreSkill", ["writer:memory().put#1"], "LATCH",
+  "flair#3602: an archived version is stored with the archive's vector and stamp, unless the vector is empty or redaction drops it; noteWriteStamp runs for each stored row once the commit is confirmed.");
 
 // ── NON_EMBED: writes no stamp, or a partial update/patch/delete ──
 // The feed refuses a body embedding or embeddingModel (flair#2354), so its
