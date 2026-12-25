@@ -67,12 +67,13 @@ import {
 } from "./tool-descriptors/index.js";
 export type { McpToolDef };
 
-type HandlerKey = "SemanticSearch" | "Memory" | "BootstrapMemories" | "Soul" | "WorkspaceState" | "OrgEvent" | "AttentionQuery" | "RecordUsage";
+type HandlerKey = "SemanticSearch" | "Memory" | "MemoryArchive" | "BootstrapMemories" | "Soul" | "WorkspaceState" | "OrgEvent" | "AttentionQuery" | "RecordUsage";
 const H: Partial<Record<HandlerKey, any>> = {};
 
 const LOADERS: Record<HandlerKey, () => Promise<any>> = {
   SemanticSearch: async () => (await import("./SemanticSearch.js")).SemanticSearch,
   Memory: async () => (await import("./Memory.js")).Memory,
+  MemoryArchive: async () => (await import("./MemoryArchive.js")).MemoryArchive,
   BootstrapMemories: async () => (await import("./MemoryBootstrap.js")).BootstrapMemories,
   Soul: async () => (await import("./Soul.js")).Soul,
   WorkspaceState: async () => (await import("./WorkspaceState.js")).WorkspaceState,
@@ -282,6 +283,16 @@ function storeAnswer(response: any): any {
   const { deduplicated, matchedId, ...rest } = response;
   if (deduplicated === true && typeof matchedId === "string" && matchedId.length > 0) rest.similarTo = matchedId;
   return rest;
+}
+
+/**
+ * flair#3524 — a 409 for a memory that changed meanwhile says what to do next.
+ * It does not say whether a part is stored, because the answer of the write does
+ * not either. The text is MEMORY_CHANGED_MESSAGE of packages/flair-client.
+ */
+function changedMemoryAnswer(response: any): any {
+  if (response?.status !== 409 || !["stored_row_changed", "memory_changed"].includes(response.error)) return response;
+  return { ...response, message: "The memory changed during this write. Read it again before you repeat the write." };
 }
 
 // ── Tool implementations (thin wrappers over existing handlers) ──────────────
@@ -539,13 +550,14 @@ async function skillGet(agent: ResolvedAgent, args: any) {
  * flair-client/src/client.ts), reimplemented against the resource instance
  * API instead of HTTP since this handler calls the Memory resource directly
  * (same pattern as memoryStore vs the flair-mcp stdio tool). Auth is enforced
- * by Memory.get()/Memory.put()/Memory.post()'s EXISTING ownership checks — no
- * parallel auth logic here.
+ * by the EXISTING ownership checks of Memory.get(), patch(), put() and post() —
+ * no parallel auth logic here.
  *
- * Default (preserveHistory unset/false): read the existing record, merge the
- * new content on top (Harper PUT is full-record replacement — never send a
- * bare partial), clear the stale embedding so the server regenerates it, and
- * PUT the merged record back to the SAME id.
+ * Default (preserveHistory unset/false): read the existing record, then PATCH
+ * the new content onto the SAME id. Nothing of the record read is sent, so a
+ * change made to another field meanwhile stays (flair#3524). A skill has no
+ * PATCH: its PUT carries the record read, without the stale embedding and
+ * without the visibility (the stored one stands), and writes a new version.
  *
  * preserveHistory: true: write a NEW id with `supersedes: id`. Memory.post()
  * validates/authorizes the supersede (denying a cross-agent supersede without
@@ -625,25 +637,29 @@ async function memoryUpdate(agent: ResolvedAgent, args: any) {
     return redactedWriteEcho(stripInternalFields(await unwrap(await coll.post(record))));
   }
 
-  const merged: Record<string, unknown> = { ...existing, content, updatedAt: new Date().toISOString() };
-  delete merged.embedding;
-  delete merged.embeddingModel;
+  // flair#1181 — both writes use the STATIC transactional path, `Cls.patch(id,
+  // data, context)` and `Cls.put(record, context)`, NOT an instance
+  // `new Cls(undefined, ctx).put(record)`: an unloaded instance has no primary
+  // key, so its put()/save() throws "Invalid primary key type: undefined". The
+  // static form loads the row by id and dispatches through Memory's own
+  // ownership gate — no scope change, same as the read.
   // flair#718 authorship-provenance — see memoryStore's comment above.
-  if (agent.clientId) merged.claimedClient = agent.clientId;
-  // flair#1181 — the default merge write must ALSO use the STATIC transactional
-  // path, `Cls.put(merged, context)`, NOT an instance `new Cls(undefined, ctx).put(merged)`.
-  // An unloaded instance has no primary key, so its put()/save() throws
-  // "Invalid primary key type: undefined" (proven by the memory_update
-  // round-trip integration test). The pre-#1181 code never hit this because the
-  // broken by-id read above 404'd first — migrating the read to static exposed
-  // the same unloaded-instance defect on the write. The static form loads the
-  // row by `merged.id` and threads the context, then dispatches through
-  // Memory.put()'s own ownership gate — no scope change, same as the read.
-  // flair#1188 — strip the embedding from the echoed write response (Memory.put
-  // regenerates the vector server-side); no-op when the response carries none.
+  const sent: Record<string, unknown> = { content, ...(agent.clientId ? { claimedClient: agent.clientId } : {}) };
+  let answer: any;
+  if (isSkillWrite(existing)) {
+    const merged: Record<string, unknown> = { ...existing, ...sent, updatedAt: new Date().toISOString() };
+    for (const field of ["embedding", "embeddingModel", "visibility"]) delete merged[field];
+    answer = await unwrap(await Cls.put(merged, delegationContext(agent)));
+  } else {
+    answer = await unwrap(await Cls.patch((existing as any).id, sent, delegationContext(agent)));
+    // A PATCH that is not refused answers with a body only after a redaction.
+    if (answer?.error == null) answer = { id: (existing as any).id, written: true, deduplicated: false, ...answer };
+  }
+  // flair#1188 — strip the embedding from the echoed write response; no-op when
+  // the response carries none.
   // flair#2537 — a redacted write reports the stored text from its own
   // response (redactedWriteEcho).
-  return redactedWriteEcho(stripInternalFields(await unwrap(await Cls.put(merged, delegationContext(agent)))));
+  return changedMemoryAnswer(redactedWriteEcho(stripInternalFields(answer)));
 }
 
 // ── flair#1472 memory_basement / memory_restore ──────────────────────────────
@@ -662,48 +678,15 @@ async function memoryUpdate(agent: ResolvedAgent, args: any) {
 // by id or omits the collection row.
 // Mutating another agent's record requires administrator or trusted internal
 // authority (Memory.put() checks the stored row's owner).
-async function memoryBasement(agent: ResolvedAgent, args: any) {
-  const Cls = await handler("Memory");
-  const id = args?.id;
-  const existing = await unwrap(await Cls.get(id, delegationContext(agent)));
-  if (!existing || (existing as any).error != null || (existing as any).status === 404) {
-    return { error: "memory not found", status: 404 };
-  }
-  const merged: Record<string, unknown> = {
-    ...existing,
-    archived: true,
-    archivedBy: agent.agentId,
-    updatedAt: new Date().toISOString(),
-  };
-  // Memory.put() stamps archivedAt when archived===true (see Memory.ts). The
-  // archive request retains the existing embedding and delegates text
-  // redaction and embedding handling to Memory.put() — do NOT clear it
-  // (clearing would force a needless re-embed and, if the embedding engine is
-  // unavailable, would silently drop the vector).
-  if (agent.clientId) merged.claimedClient = agent.clientId;
+// Both run POST /MemoryArchive (resources/MemoryArchive.ts), as `flair memory
+// basement` and `restore` do (flair#3524).
+async function memoryArchive(agent: ResolvedAgent, args: any, action: "basement" | "restore") {
+  const Cls = await handler("MemoryArchive");
+  const answer = await unwrap(await new Cls(undefined, delegationContext(agent)).post({ id: args?.id, action }));
+  if (answer?.status === 404) return { error: "memory not found", status: 404 };
   // flair#2541 — the write path redacts the row it re-puts; report the stored
   // text from that write's own response (redactedWriteEcho).
-  return redactedWriteEcho(stripInternalFields(await unwrap(await Cls.put(merged, delegationContext(agent)))));
-}
-
-async function memoryRestore(agent: ResolvedAgent, args: any) {
-  const Cls = await handler("Memory");
-  const id = args?.id;
-  const existing = await unwrap(await Cls.get(id, delegationContext(agent)));
-  if (!existing || (existing as any).error != null || (existing as any).status === 404) {
-    return { error: "memory not found", status: 404 };
-  }
-  const merged: Record<string, unknown> = {
-    ...existing,
-    archived: false,
-    updatedAt: new Date().toISOString(),
-  };
-  delete merged.archivedAt;
-  delete merged.archivedBy;
-  if (agent.clientId) merged.claimedClient = agent.clientId;
-  // flair#2541 — the write path redacts the row it re-puts; report the stored
-  // text from that write's own response (redactedWriteEcho).
-  return redactedWriteEcho(stripInternalFields(await unwrap(await Cls.put(merged, delegationContext(agent)))));
+  return changedMemoryAnswer(redactedWriteEcho(stripInternalFields(answer)));
 }
 
 async function memoryGet(agent: ResolvedAgent, args: any) {
@@ -1397,7 +1380,7 @@ export const TOOLS: Record<string, ToolEntry> = bindNativeTools({
     },
   },
   memory_basement: {
-        impl: memoryBasement,
+        impl: (agent, args) => memoryArchive(agent, args, "basement"),
     contract: {
       summary: "Write result for the archive operation; read the persisted archive state through memory_get. No internal embedding fields; the flip round-trips via memory_get. After a server-side redaction the echo also carries `redactedValues` and the stored `content` (with `summary`/`trigger` when the row carries them) from the write's own response; if that response returned no stored `content`, the echo omits those fields and sets `contentWithheld:true`.",
       requiredFields: ["id", "written"],
@@ -1408,7 +1391,7 @@ export const TOOLS: Record<string, ToolEntry> = bindNativeTools({
     },
   },
   memory_restore: {
-        impl: memoryRestore,
+        impl: (agent, args) => memoryArchive(agent, args, "restore"),
     contract: {
       summary: "Write result for the restore operation; read the persisted archive state through memory_get. No internal embedding fields; the flip round-trips via memory_get. After a server-side redaction the echo also carries `redactedValues` and the stored `content` (with `summary`/`trigger` when the row carries them) from the write's own response; if that response returned no stored `content`, the echo omits those fields and sets `contentWithheld:true`.",
       requiredFields: ["id", "written"],

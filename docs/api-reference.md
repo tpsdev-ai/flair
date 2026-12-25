@@ -438,11 +438,11 @@ comes from the token `sub`, never from tool arguments.
 |------|-------|
 | `memory_search` | `POST /SemanticSearch` |
 | `memory_store` | `POST /Memory` |
-| `memory_update` | Memory read-modify-write (in-place or `supersedes` version) |
+| `memory_update` | Memory `PATCH` of the text in place (a skill: `PUT`, which writes a new version), or a `supersedes` version |
 | `memory_get` | `GET /Memory/<id>` |
 | `memory_delete` | `DELETE /Memory/<id>` |
-| `memory_basement` | Memory read-modify-write setting `archived: true` |
-| `memory_restore` | Memory read-modify-write setting `archived: false` and removing `archivedAt` and `archivedBy` |
+| `memory_basement` | `POST /MemoryArchive` with `action: "basement"`, setting `archived: true` |
+| `memory_restore` | `POST /MemoryArchive` with `action: "restore"`, setting `archived: false` and removing `archivedAt` and `archivedBy` |
 | `skill_store` / `skill_search` / `skill_get` | Skill-tagged Memory |
 | `bootstrap` | `POST /BootstrapMemories` |
 | `soul_get` | `GET /Soul` |

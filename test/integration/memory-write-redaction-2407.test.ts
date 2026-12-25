@@ -551,17 +551,18 @@ describe("flair#2467 — the SDK write result and the MCP replies after a redact
     expect(res.contentWithheld).toBeUndefined();
   }, 60_000);
 
-  it("a same-id memory.update of a row whose summary and trigger hold credentials returns all three redacted", async () => {
+  // flair#3524: the update sends the text only, so the summary and the trigger are not written.
+  it("a same-id memory.update of a row whose summary and trigger hold credentials returns the redacted text and neither of them", async () => {
     const id = `r2467-sdk-update-${randomUUID()}`;
     await seedUnredactedRow(id);
+    const before = await readStored(id);
     const res: any = await client.memory.update(id, `sdk update ${AWS_KEY} note`);
     expect(res.id).toBe(id);
-    expect(res.redactedValues).toBe(3);
+    expect(res.redactedValues).toBe(1);
     expect(res.content).toBe(`sdk update ${REDACTED} note`);
-    expect(res.summary).toBe(`seed summary ${REDACTED}`);
-    expect(res.trigger).toBe(`seed trigger ${REDACTED}`);
+    expect("summary" in res || "trigger" in res).toBe(false);
     const row = await readStored(id);
-    expect([row?.content, row?.summary, row?.trigger]).toEqual([res.content, res.summary, res.trigger]);
+    expect([row?.content, row?.summary, row?.trigger]).toEqual([res.content, before?.summary, before?.trigger]);
   }, 60_000);
 
   it("a redacted memory.update with preserveHistory returns the successor's id, its stored text and the count", async () => {
@@ -615,7 +616,7 @@ describe("flair#2467 — the SDK write result and the MCP replies after a redact
     expect(res.structuredContent.redactedValues).toBe(1);
   }, 60_000);
 
-  /** A client whose first PUT is followed, before its response reaches the
+  /** A client whose first write is followed, before its response reaches the
    *  SDK, by another write to the same row with different text. */
   function clientWithInterveningWrite(id: string, laterContent: string): { flair: FlairClient; intervened: () => number } {
     const flair = new FlairClient({ agentId: agent.id, url: harper.httpURL, keyPath });
@@ -623,7 +624,7 @@ describe("flair#2467 — the SDK write result and the MCP replies after a redact
     let intervened = 0;
     (flair as any).request = async (method: string, path: string, ...rest: any[]) => {
       const response = await (request as any)(method, path, ...rest);
-      if (method === "PUT" && intervened === 0) {
+      if (method !== "GET" && intervened === 0) {
         intervened++;
         const later = await authFetch("PUT", `/Memory/${id}`, { id, agentId: agent.id, content: laterContent, visibility: "shared" });
         expect(later.status).toBe(200);
@@ -644,7 +645,7 @@ describe("flair#2467 — the SDK write result and the MCP replies after a redact
     expect(res.content).toBe(`first write ${REDACTED} note`);
   }, 60_000);
 
-  it("a write to the row after memory.update's PUT cannot change what memory.update reports", async () => {
+  it("a write to the row after memory.update's PATCH cannot change what memory.update reports", async () => {
     const id = `r2467-race-update-${randomUUID()}`;
     await client.memory.write("seed before the raced update", { id });
     const { flair, intervened } = clientWithInterveningWrite(id, `later update ${SLACK_TOKEN} note`);

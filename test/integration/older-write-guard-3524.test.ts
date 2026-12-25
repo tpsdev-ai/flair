@@ -1137,6 +1137,23 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
       await expectRepeats(id, name, [2]);
     }, 60_000);
 
+    for (const [name, write] of Object.entries(superseding)) for (const replaced of [false, true]) test(`${name} with supersedes: a version that another write closed before the commit stays as it is${replaced ? ", and so does the live version stored by that write" : ""}; the answer is 409`, async () => {
+      const id = await seedSkill();
+      await insert("MemoryHostSource", pointer(id));
+      const theirs = `${id}-theirs`;
+      const [run, logged] = write(id);
+      const answer = await withLaterWrite(AT_COMMIT, run, async () => {
+        await update("Memory", { id, validTo: PAST });
+        if (replaced) await insert("Memory", memory(theirs, { tags: ["skill"], trigger: "when it applies", durability: "persistent", skillSubjectId: id, supersedes: id }));
+      }, 0);
+      expect(answer).toMatchObject({ status: 409, body: { error: replaced ? "skill_predecessor_stale" : "skill_head_missing" } });
+      const after = await stored(id);
+      expect(after).toMatchObject({ first: { validTo: PAST, summary: "stored" }, kinds: ["create"], pointers: 1 });
+      expect(after.live.map((row) => row.id)).toEqual(replaced ? [theirs] : []);
+      expect(await storedMemory(`${id}-next`)).toBeNull();
+      await expectRepeats(logged, name, [2]);
+    }, 60_000);
+
     const noVector = { embedding: null, embeddingModel: null };
     test("PUT with supersedes and no vector: a version that was replaced between two runs stays live, and the answer is 409", async () => {
       const id = await seedSkill();

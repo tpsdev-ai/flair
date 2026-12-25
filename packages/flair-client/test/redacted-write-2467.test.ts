@@ -14,7 +14,9 @@
  *
  * The fetch stand-in below keeps a small row store: a PUT stores the body with
  * the token replaced and answers `{ id, written, redactedValues, stored }`
- * (`stored` omitted for an older server); a GET returns the stored row. The
+ * (`stored` omitted for an older server); a PATCH does the same with the body
+ * merged into the row; a GET returns the stored row. `/Health` names the PATCH
+ * capability, except for the older server. The
  * real-Harper counterpart is test/integration/memory-write-redaction-2407.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
@@ -66,9 +68,10 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(init.body) : undefined;
     calls.push({ method, path: url.pathname, body });
+    if (url.pathname === "/Health") return json(serverSendsStored ? { version: "0.64.0", capabilities: ["memory-patch-content-safety"] } : { version: "0.61.0" });
     const id = decodeURIComponent(url.pathname.replace(/^\/Memory\//, ""));
-    if (method === "PUT") {
-      const row: Record<string, unknown> = { ...body, id };
+    if (method === "PUT" || method === "PATCH") {
+      const row: Record<string, unknown> = { ...(method === "PATCH" ? rows.get(id) : {}), ...body, id };
       const stored: Record<string, string> = {};
       let redactedValues = 0;
       for (const field of REDACTED_FIELDS) {
@@ -110,7 +113,7 @@ function client(): InstanceType<typeof FlairClient> {
   return new FlairClient({ agentId: AGENT, url: "http://flair.invalid", privateKey });
 }
 
-const gets = () => calls.filter((c) => c.method === "GET").map((c) => c.path);
+const gets = () => calls.filter((c) => c.method === "GET" && c.path !== "/Health").map((c) => c.path);
 /** Every string in a result, so a test can assert the token appears in none. */
 const strings = (value: unknown): string[] => JSON.stringify(value).match(/"(?:[^"\\]|\\.)*"/g) ?? [];
 

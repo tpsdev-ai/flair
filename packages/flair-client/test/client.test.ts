@@ -420,7 +420,7 @@ describe("MemoryApi", () => {
     expect("usedMemoryIds" in body).toBe(false);
   });
 
-  test("update() default mode: reads existing, PUTs merged content to the SAME id, clears stale embedding", async () => {
+  test("update() default mode, to a server that names no capability: reads existing, PUTs merged content to the SAME id, clears stale embedding", async () => {
     const existing = {
       id: "mem-1", agentId: "test", content: "old content", type: "session",
       durability: "standard", tags: [], createdAt: "2026-01-01T00:00:00Z",
@@ -437,7 +437,8 @@ describe("MemoryApi", () => {
     const client = new FlairClient({ agentId: "test" });
     const result = await client.memory.update("mem-1", "new content");
 
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    // The read of the row, the question to /Health, and the write.
+    expect(mockFetch).toHaveBeenCalledTimes(3);
     const putCall = (mockFetch as any).mock.calls.find((c: any) => c[1].method === "PUT");
     expect(putCall[0]).toContain("/Memory/mem-1");
     const putBody = JSON.parse(putCall[1].body);
@@ -1103,8 +1104,9 @@ describe("Memory and Relationship ids in request paths are percent-encoded", () 
       globalThis.fetch = mockFetch as any;
       const client = new FlairClient({ agentId: "test" });
       await client.memory.update(id, "new");
-      expect(mockFetch.mock.calls.length).toBeGreaterThan(0);
-      for (const call of mockFetch.mock.calls) expect(onlyPathSegment(call)).toBe(id);
+      const calls = mockFetch.mock.calls.filter((call: any) => !String(call[0]).endsWith("/Health"));
+      expect(calls.length).toBe(2);
+      for (const call of calls) expect(onlyPathSegment(call)).toBe(id);
     }
   });
 

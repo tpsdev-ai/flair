@@ -119,16 +119,28 @@ function redactedWriteResponse(body: any): Record<string, unknown> {
 // A row whose stored content still carries the credential-shaped text: the
 // shape a pre-flair#2407 row has, which a basement/restore re-put redacts.
 const LEGACY_ROW_ID = "mock-legacy-row";
+// flair#3524 — a skill, whose update is a PUT, and a row whose write is refused with a 409.
+const SKILL_ROW_ID = "mock-skill-row";
+const CHANGED_ROW_ID = "mock-changed-row";
+const conflict = (error: string) => new Response(JSON.stringify({ error, message: "the row's own message" }), { status: 409 });
 
 class MemoryMock extends HarperShapedBase {
   async post(args: any) {
     lastCall = { resource: "Memory.post", ctx: this._ctx, args, isCollection: this.isCollection } as any;
     return { ok: true, resource: "Memory.post", agentId: this._ctx?.request?.tpsAgent, ...redactedWriteResponse(args) };
   }
-  // flair#1181 — the default memory_update merge now writes via the STATIC
-  // `Cls.put(merged, ctx)` transactional path (the instance put on an unloaded
-  // `new Cls(undefined, ctx)` throws "Invalid primary key type: undefined").
-  // The instance put below is left for faithfulness but is no longer reached.
+  // flair#1181 — the default memory_update writes via the STATIC transactional
+  // path (the instance put on an unloaded `new Cls(undefined, ctx)` throws
+  // "Invalid primary key type: undefined"). The instance put below is left for
+  // faithfulness but is no longer reached. flair#3524 — an ordinary memory goes
+  // through patch, which answers with a body only after a redaction, a skill
+  // through put.
+  static async patch(id: any, data: any, ctx: any) {
+    lastCall = { resource: "Memory.patch", ctx, args: { id, data } };
+    if (id === CHANGED_ROW_ID) return conflict("stored_row_changed");
+    const redacted = redactedWriteResponse(data);
+    return "redactedValues" in redacted ? redacted : undefined;
+  }
   static async put(record: any, ctx: any) { lastCall = { resource: "Memory.put", ctx, args: record }; return { ok: true, resource: "Memory.put", agentId: ctx?.request?.tpsAgent, ...redactedWriteResponse(record) }; }
   async put(args: any) { lastCall = { resource: "Memory.put#instance", ctx: this._ctx, args }; return { ok: true, resource: "Memory.put#instance", agentId: this._ctx?.request?.tpsAgent }; }
   static async get(target: any, ctx: any) {
@@ -141,6 +153,7 @@ class MemoryMock extends HarperShapedBase {
     if (id === LEGACY_ROW_ID) {
       return { id, agentId: ctx?.request?.tpsAgent, content: "legacy with REDACT-ME", ok: true, resource: "Memory.get", embedding: [0.11, 0.22, 0.33] };
     }
+    if (id === SKILL_ROW_ID) return { id, content: "a skill", tags: ["skill"], visibility: "private", embedding: [0.11], embeddingModel: "a-model" };
     // flair#2537 — a read of the row a redacted write just wrote fails, so a
     // reply that read after the write would surface as a JSON-RPC error.
     if (id === REDACTED_ROW_ID) throw new Error("read after the write");
@@ -162,6 +175,17 @@ class MemoryMock extends HarperShapedBase {
   }
   // The #1181 bug, modeled: instance get(<string>) → getProperty → undefined.
   async get(target: any) { lastCall = { resource: "Memory.get#instance-getProperty", ctx: this._ctx, args: target }; return undefined; }
+}
+// flair#3524 — memory_basement / memory_restore run POST /MemoryArchive, which
+// reads the row itself.
+class MemoryArchiveMock extends HarperShapedBase {
+  async post(args: any) {
+    lastCall = { resource: "MemoryArchive.post", ctx: this._ctx, args };
+    if (args.id === "missing-id") return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+    if (args.id === CHANGED_ROW_ID) return conflict("memory_changed");
+    const row = args.id === LEGACY_ROW_ID ? { content: "legacy with REDACT-ME" } : {};
+    return { ok: true, resource: "MemoryArchive.post", agentId: this._ctx?.request?.tpsAgent, ...redactedWriteResponse(row) };
+  }
 }
 class SoulMock extends HarperShapedBase {
   // flair#1181 — soul_set now writes through a COLLECTION-bound `post()`
@@ -302,6 +326,7 @@ const { __setHandlers } = await import("../../resources/mcp-tools.ts");
 const restoreHandlers = __setHandlers({
   SemanticSearch: makeHandlerMock("SemanticSearch.post", "post"),
   Memory: MemoryMock,
+  MemoryArchive: MemoryArchiveMock,
   BootstrapMemories: makeHandlerMock("BootstrapMemories.post", "post"),
   Soul: SoulMock,
   WorkspaceState: WorkspaceStateMock,
@@ -890,13 +915,13 @@ describe("tools/call — scopes to the resolved agent (no forging)", () => {
       expect(lastCall?.args).not.toHaveProperty("claimedClient");
     });
 
-    it("memory_update (default mode): client_id flows into the PUT body as claimedClient", async () => {
+    it("memory_update (default mode): client_id flows into the PATCH body as claimedClient", async () => {
       await mcpHandler(post(
         { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "memory_update", arguments: { id: "mem-1", content: "updated" } } },
         { sub: "sub-bob", client_id: "flair_cl_def456" },
       ));
-      expect(lastCall?.resource).toBe("Memory.put");
-      expect(lastCall?.args.claimedClient).toBe("flair_cl_def456");
+      expect(lastCall?.resource).toBe("Memory.patch");
+      expect(lastCall?.args.data).toEqual({ content: "updated", claimedClient: "flair_cl_def456" });
     });
 
     it("memory_update (preserveHistory mode): client_id flows into the new-version POST body as claimedClient", async () => {
@@ -917,16 +942,49 @@ describe("tools/call — scopes to the resolved agent (no forging)", () => {
     });
   });
 
-  it("memory_update (default) reads then PUTs the same id, merging new content", async () => {
-    await mcpHandler(post(
+  // flair#3524 — nothing of the row that was read is sent back, so a change that
+  // another client makes in between is not undone.
+  it("memory_update (default) PATCHes the same id with the new content only", async () => {
+    const body = await parse(await mcpHandler(post(
       { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "memory_update", arguments: { id: "mem-1", content: "updated content" } } },
       { sub: "sub-bob" },
+    )));
+    expect(lastCall?.resource).toBe("Memory.patch");
+    expect(lastCall?.args).toEqual({ id: "mem-1", data: { content: "updated content" } });
+    expect(lastCall?.ctx.request.tpsAgent).toBe("agt_bob");
+    expect(body.result.isError).toBe(false);
+    expect(body.result.structuredContent).toEqual({ id: "mem-1", written: true, deduplicated: false });
+  });
+
+  it("memory_update (default) of a skill PUTs the row as read with the new content, without its visibility and vector", async () => {
+    await mcpHandler(post(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "memory_update", arguments: { id: SKILL_ROW_ID, content: "updated skill" } } },
+      { sub: "sub-bob", client_id: "flair_cl_def456" },
     ));
     expect(lastCall?.resource).toBe("Memory.put");
-    expect(lastCall?.args.id).toBe("mem-1");
-    expect(lastCall?.args.content).toBe("updated content");
-    // Stale embedding must be cleared so the server regenerates it.
-    expect(lastCall?.args).not.toHaveProperty("embedding");
+    expect(lastCall?.args).toEqual({ id: SKILL_ROW_ID, content: "updated skill", tags: ["skill"], claimedClient: "flair_cl_def456", updatedAt: expect.any(String) });
+  });
+
+  for (const [name, args, error] of [
+    ["memory_update", { content: "x" }, "stored_row_changed"], ["memory_basement", {}, "memory_changed"], ["memory_restore", {}, "memory_changed"],
+  ] as const) it(`${name}: a 409 for a memory that changed meanwhile says to read it again, in the words of flair-client`, async () => {
+    const { MEMORY_CHANGED_MESSAGE } = await import("../../packages/flair-client/src/client.ts");
+    const body = await parse(await mcpHandler(post(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { id: CHANGED_ROW_ID, ...args } } },
+      { sub: "sub-bob" },
+    )));
+    expect(body.result.isError).toBe(true);
+    expect(body.result.structuredContent).toEqual({ error, status: 409, message: MEMORY_CHANGED_MESSAGE });
+  });
+
+  for (const [name, action] of [["memory_basement", "basement"], ["memory_restore", "restore"]] as const) it(`${name} runs the ${action} of POST /MemoryArchive as the caller; a missing id is a 404`, async () => {
+    const run = async (id: string) => (await parse(await mcpHandler(post(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { id } } },
+      { sub: "sub-bob" },
+    )))).result;
+    expect((await run("mem-1")).isError).toBe(false);
+    expect(lastCall).toMatchObject({ resource: "MemoryArchive.post", args: { id: "mem-1", action }, ctx: { request: { tpsAgent: "agt_bob" } } });
+    expect(await run("missing-id")).toMatchObject({ isError: true, structuredContent: { error: "memory not found", status: 404 } });
   });
 
   it("memory_update (preserveHistory) POSTs a NEW id with supersedes = old id", async () => {
@@ -1748,7 +1806,7 @@ describe("flair#2537 — /mcp write replies report the STORED (redacted) content
   it("memory_update's in-place echo carries the stored text and the count, with no read after the write", async () => {
     const body = await parse(await call("memory_update", { id: "mem-1", content: "update with REDACT-ME inside" }));
     expect(body.error).toBeUndefined();
-    expect(lastCall?.resource).toBe("Memory.put");
+    expect(lastCall?.resource).toBe("Memory.patch");
     const echo = body.result.structuredContent;
     expect(echo.content).toBe("update with [redacted] inside");
     expect(echo.redactedValues).toBe(1);
@@ -1831,7 +1889,7 @@ describe("flair#2541 — /mcp skill_store / memory_basement / memory_restore wri
   it("memory_basement's echo carries the stored text the re-put redacted, never the row's pre-write value", async () => {
     const body = await parse(await call("memory_basement", { id: LEGACY_ROW_ID }));
     expect(body.error).toBeUndefined();
-    expect(lastCall?.resource).toBe("Memory.put");
+    expect(lastCall?.resource).toBe("MemoryArchive.post");
     const echo = body.result.structuredContent;
     expect(echo.content).toBe("legacy with [redacted]");
     expect(echo.redactedValues).toBe(1);
@@ -1842,7 +1900,7 @@ describe("flair#2541 — /mcp skill_store / memory_basement / memory_restore wri
   it("memory_restore's echo carries the stored text the re-put redacted, never the row's pre-write value", async () => {
     const body = await parse(await call("memory_restore", { id: LEGACY_ROW_ID }));
     expect(body.error).toBeUndefined();
-    expect(lastCall?.resource).toBe("Memory.put");
+    expect(lastCall?.resource).toBe("MemoryArchive.post");
     const echo = body.result.structuredContent;
     expect(echo.content).toBe("legacy with [redacted]");
     expect(echo.redactedValues).toBe(1);
@@ -1864,8 +1922,8 @@ describe("flair#2541 — /mcp skill_store / memory_basement / memory_restore wri
 
   it("a write the server did not redact returns its response unchanged", async () => {
     const body = await parse(await call("memory_basement", { id: "mem-1" }));
-    expect(lastCall?.resource).toBe("Memory.put");
-    expect(body.result.structuredContent).toEqual({ ok: true, resource: "Memory.put", agentId: "agt_bob" });
+    expect(lastCall?.resource).toBe("MemoryArchive.post");
+    expect(body.result.structuredContent).toEqual({ ok: true, resource: "MemoryArchive.post", agentId: "agt_bob" });
   });
 });
 
@@ -1881,15 +1939,11 @@ describe("flair#2575 — the archive tools' contract matches their write reply",
     agents["agt_bob"] = { id: "agt_bob", status: "active" };
   });
 
-  // A Memory double whose put answers with the real server's reply shape.
-  class ArchiveReplyMemory extends HarperShapedBase {
-    static async put(record: any, ctx: any) {
-      lastCall = { resource: "Memory.put", ctx, args: record };
-      return { id: record?.id, written: true };
-    }
-    static async get(target: any, ctx: any) {
-      const id = typeof target === "string" ? target : target?.id;
-      return { id, agentId: ctx?.request?.tpsAgent, content: "a plain note", tags: [], archived: false };
+  // A MemoryArchive double that answers with the real server's reply shape.
+  class ArchiveReply extends HarperShapedBase {
+    async post(args: any) {
+      lastCall = { resource: "MemoryArchive.post", ctx: this._ctx, args };
+      return { id: args?.id, written: true };
     }
   }
 
@@ -1903,7 +1957,7 @@ describe("flair#2575 — the archive tools' contract matches their write reply",
   for (const name of ["memory_basement", "memory_restore"] as const) {
     it(`${name}: requiredFields are id/written and the reply carries them`, async () => {
       const { TOOLS } = await import("../../resources/mcp-tools.ts");
-      const restore = __setHandlers({ Memory: ArchiveReplyMemory as any });
+      const restore = __setHandlers({ MemoryArchive: ArchiveReply as any });
       try {
         const contract = TOOLS[name].contract;
         expect(contract.requiredFields).toEqual(["id", "written"]);

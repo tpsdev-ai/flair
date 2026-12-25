@@ -26,7 +26,8 @@ export function classifyError(err: unknown, flairUrl: string): string {
     if (status === 413) return `payload_too_large: ${body}`;
     if (status === 429) return "rate_limited — retry after a moment";
     if (status >= 500) return `server_error (retriable): ${body}`;
-    return `http_error (${status}): ${body}`;
+    // The client's own text: the body, after what to do next when a memory changed during the write (flair#3524).
+    return `http_error (${status}): ${err.message.replace(/^.*? → \d+: /, "")}`;
   }
   if (err instanceof Error) {
     if (err.name.includes("Abort") || err.name.includes("Timeout")) {

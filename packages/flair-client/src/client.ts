@@ -150,6 +150,25 @@ function anySignal(a: AbortSignal, b: AbortSignal): { signal: AbortSignal; clean
   };
 }
 
+/**
+ * How an in-place memory update goes to a server: a `patch` of the fields the
+ * caller named; a `put` of the row it read without that row's visibility; or a
+ * `put-whole` of the row it read.
+ */
+type InPlaceUpdate = "patch" | "put" | "put-whole";
+
+/**
+ * Read it from the body of the server's `GET /Health` (flair#3524). A server
+ * keeps the stored visibility of a PUT that names none since v0.57.0 (commit
+ * 1b94aa6e). A version that is not a release number counts as unknown.
+ */
+function inPlaceUpdateOf(health: unknown): InPlaceUpdate {
+  const { capabilities, version } = (health ?? {}) as { capabilities?: unknown; version?: unknown };
+  if (Array.isArray(capabilities) && capabilities.includes("memory-patch-content-safety")) return "patch";
+  const release = typeof version === "string" ? /^(\d+)\.(\d+)\.\d+$/.exec(version) : null;
+  return release && (Number(release[1]) > 0 || Number(release[2]) >= 57) ? "put" : "put-whole";
+}
+
 export class FlairClient {
   readonly url: string;
   readonly agentId: string;
@@ -181,6 +200,8 @@ export class FlairClient {
    * later vanishes (the loaded key is cached).
    */
   private signingKeyRequired = false;
+  /** See {@link FlairClient.inPlaceUpdate}. */
+  private inPlaceUpdateAnswer: Promise<InPlaceUpdate> | undefined;
 
   constructor(config: FlairClientConfig) {
     // Every env fallback below goes through readEnvOrUnset (flair#1254): a
@@ -427,6 +448,10 @@ export class FlairClient {
         throw new FlairError(method, path, res.status, text.slice(0, 500), this.lastKeyLookup);
       }
       return text ? JSON.parse(text) : ({} as T);
+    } catch (err) {
+      // No answer: another build may be serving when the next request is made.
+      if (!(err instanceof FlairError)) this.inPlaceUpdateAnswer = undefined;
+      throw err;
     } finally {
       // Remove any listeners on the caller's long-lived signal on EVERY path —
       // success, timeout, response error or a JSON error.
@@ -455,6 +480,15 @@ export class FlairClient {
   /** Health check. */
   async health(): Promise<{ status: string }> {
     return this.request("GET", "/Health");
+  }
+
+  /** What the server takes for an in-place memory update. Asked at the first one and kept until a request gets no
+   *  answer. A failed question is not kept. For `memory.update()`. */
+  inPlaceUpdate(): Promise<InPlaceUpdate> {
+    return this.inPlaceUpdateAnswer ??= this.health().then(inPlaceUpdateOf, () => {
+      this.inPlaceUpdateAnswer = undefined;
+      return "put-whole";
+    });
   }
 }
 
@@ -634,11 +668,16 @@ class MemoryApi {
    * ownership check Memory.put()/Memory.post() already run — no parallel
    * check here).
    *
-   * Default (`preserveHistory` unset/false): same-id overwrite via a
-   * full-record PUT. Harper's PUT is FULL RECORD REPLACEMENT, so we read the
-   * existing record first and merge the new content on top (never a bare
-   * partial). The stale embedding is cleared so the server's existing
-   * "generate embedding if missing" step recomputes it for the new content.
+   * Default (`preserveHistory` unset/false): same-id overwrite. The server is
+   * asked once how it takes one ({@link FlairClient.inPlaceUpdate}). An ordinary
+   * memory gets a PATCH of the fields this call names, so a change that another
+   * client made to any other field stays (flair#3524). A skill, an update with a
+   * host pointer, and a server without that PATCH get a full-record PUT: it
+   * replaces the record, so the new content is merged into the record read here,
+   * without its embedding, which the server computes again.
+   *
+   * The result is the record as read, with the fields sent. After a PATCH it has
+   * no `visibility` and no `updatedAt`: neither was read back.
    *
    * `opts.preserveHistory: true`: write a NEW id with `supersedes: id`; the
    * server closes the old record's `validTo` afterward, write-new BEFORE
@@ -665,6 +704,8 @@ class MemoryApi {
     if (!existing) {
       throw new FlairError("PUT", `/Memory/${encodeRecordId(id)}`, 404, `memory ${id} not found`);
     }
+    // The server sets the result of its content check; no write sends it.
+    delete (existing as { _safetyFlags?: unknown })._safetyFlags;
     const metadata = opts.metadata === undefined ? existing.metadata : mergeMetadata(existing.metadata, opts.metadata);
     // flair#2482 — drop read-projected pointer fields; forward hostSource and
     // hostSourceScope only when supplied.
@@ -726,19 +767,25 @@ class MemoryApi {
       return writeResultAfterRedaction(response, { ...record, ...(response ?? {}) }) as unknown as Memory;
     }
 
-    const merged: Record<string, unknown> = { ...existing, content, updatedAt: new Date().toISOString() };
-    if (metadata !== undefined) merged.metadata = metadata;
+    const sent: Record<string, unknown> = { content };
+    if (opts.metadata !== undefined) sent.metadata = metadata;
+    // flair#718 authorship-provenance — see write()'s identical comment above.
+    if (this.client.claimedClient) sent.claimedClient = this.client.claimedClient;
+    if (Array.isArray(opts.usedMemoryIds) && opts.usedMemoryIds.length > 0) {
+      sent.usedMemoryIds = opts.usedMemoryIds;
+    }
+    const merged: Record<string, unknown> = { ...existing, ...sent };
     delete merged.embedding;
     delete merged.embeddingModel;
     delete merged.deduped;
-    // flair#718 authorship-provenance — see write()'s identical comment above.
-    if (this.client.claimedClient) merged.claimedClient = this.client.claimedClient;
-    if (Array.isArray(opts.usedMemoryIds) && opts.usedMemoryIds.length > 0) {
-      merged.usedMemoryIds = opts.usedMemoryIds;
-    }
+    delete merged.updatedAt;
     applyPointerFields(merged);
-    const response = await this.client.request<Record<string, unknown>>("PUT", `/Memory/${encodeRecordId(id)}`, merged);
-    return writeResultAfterRedaction(response, { ...merged, id, ...(response ?? {}) }) as unknown as Memory;
+    const how = await this.client.inPlaceUpdate();
+    if (how !== "put-whole") delete merged.visibility;
+    const patches = how === "patch" && !existing.tags?.includes("skill") && opts.hostSource === undefined && opts.hostSourceScope === undefined;
+    if (!patches) merged.updatedAt = new Date().toISOString();
+    const response = await this.client.request<Record<string, unknown>>(patches ? "PATCH" : "PUT", `/Memory/${encodeRecordId(id)}`, patches ? sent : merged);
+    return writeResultAfterRedaction(response, { ...merged, id, written: true, ...(response ?? {}) }) as unknown as Memory;
   }
 
   /** Search memories by meaning. Optionally filter to facts valid at a specific point in time. */
@@ -1054,6 +1101,10 @@ export class MissingSigningKeyError extends Error {
   }
 }
 
+/** Added to the 409 of a PUT or PATCH of a memory that changed meanwhile. That answer does not say whether a part is
+ *  stored, so this does not either. */
+export const MEMORY_CHANGED_MESSAGE = "The memory changed during this write. Read it again before you repeat the write.";
+
 export class FlairError extends Error {
   constructor(
     public readonly method: string,
@@ -1063,7 +1114,8 @@ export class FlairError extends Error {
     /** Key-file lookup at the request that failed — named on 401/403 (flair#1271). */
     public readonly keyLookup?: KeyLookupState,
   ) {
-    super(`Flair ${method} ${path} → ${status}: ${body}`);
+    const changed = status === 409 && (method === "PUT" || method === "PATCH") && path.startsWith("/Memory/") && body.includes('"stored_row_changed"');
+    super(`Flair ${method} ${path} → ${status}: ${changed ? `${MEMORY_CHANGED_MESSAGE} ` : ""}${body}`);
     this.name = "FlairError";
   }
 }
