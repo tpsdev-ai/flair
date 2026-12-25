@@ -24,7 +24,10 @@
  * read for an addressed owner check fails, the request is refused with
  * `owner_check_unavailable`.
  *
- * This guard exempts administrators, trusted internal calls and anonymous
+ * A POST, PUT or PATCH that passes, an administrator's included, is then checked
+ * for the declared types of its fields (resources/write-field-types.ts, 400).
+ *
+ * The owner rule exempts administrators, trusted internal calls and anonymous
  * callers. Write targets with a non-null, non-false `checkPermission` take
  * the asynchronous guard path, including permission-marked internal calls.
  *
@@ -44,16 +47,17 @@
  * enrolled there. resources/owner-scoped-writes.ts installs the guard at load
  * and logs any OWNER_FIELDS table it could not guard.
  *
- * This module imports only helpers from resources/record-owner-guard.ts and
- * resources/principal-policy.ts, which have no Harper or authentication-module
- * dependency, so it is unit-tested
- * directly (test/unit/owner-scoped-write-policy.test.ts);
+ * This module imports only helpers from resources/record-owner-guard.ts,
+ * resources/principal-policy.ts and resources/write-field-types.ts, which have no
+ * Harper or authentication-module dependency, so it is unit-tested directly
+ * (test/unit/owner-scoped-write-policy.test.ts);
  * the dependencies it needs are passed in by resources/owner-scoped-writes.ts.
  * test/integration/owner-scoped-writes.test.ts checks the rule on a real Harper.
  *
  */
 import { collectionWriteRefusal, isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
 import { isPrincipalPolicyRefusal } from "./principal-policy.js";
+import { checkFieldTypes } from "./write-field-types.js";
 
 /** The caller verdict the guard decides on (resources/agent-auth.ts's AgentAuthVerdict). */
 export type WriteCaller =
@@ -118,12 +122,19 @@ export function unverifiedWriteCallerRefusal(table: string): Error & { statusCod
   );
 }
 
-/** A non-admin addressed write whose body could not be read: refused, never admitted. */
+/** A write whose body could not be read before the handler: refused, never admitted. */
 export function writeBodyUnreadableRefusal(table: string): Response {
   return new Response(JSON.stringify({
     error: "write_body_unreadable",
     message: `the ${table} write's body could not be read, so the record it names could not be checked`,
   }), { status: 400, headers: { "Content-Type": "application/json" } });
+}
+
+/** The body of a guarded write. A multipart/form-data body, which Harper 5.4 hands over in parts, cannot be checked before the handler: refused. */
+async function readWholeBody(table: string, context: unknown, deps: OwnerScopedWriteDeps): Promise<unknown> {
+  const body: any = await deps.readBody(context);
+  if (typeof body?.[Symbol.asyncIterator] === "function") throw writeBodyUnreadableRefusal(table);
+  return body;
 }
 
 /** The named refusal for an addressed write whose string or number body `id` names a record other than the one it addresses. */
@@ -183,7 +194,7 @@ export function bodyIdRefusal(targetId: unknown, body: unknown): Response | null
 }
 
 /**
- * Decide one entry write. Resolves when the write may proceed; rejects with the
+ * Decide one entry write. Resolves to its caller when the write may proceed; rejects with the
  * refusal (a Response, which Harper's REST layer returns as is, or a named
  * error) when it may not.
  *
@@ -201,7 +212,7 @@ export async function admitOwnerScopedWrite(
   target: { id?: unknown; isCollection?: unknown },
   context: unknown,
   deps: OwnerScopedWriteDeps,
-): Promise<void> {
+): Promise<WriteCaller> {
   let caller: WriteCaller;
   try {
     caller = await deps.resolveAuth(context);
@@ -210,7 +221,7 @@ export async function admitOwnerScopedWrite(
     if (isPrincipalPolicyRefusal(err)) throw err;
     throw unverifiedWriteCallerRefusal(table);
   }
-  if (caller.kind !== "agent" || caller.isAdmin === true) return;
+  if (caller.kind !== "agent" || caller.isAdmin === true) return caller;
 
   // A table-specific refusal runs before this guard's collection and ownership
   // branches. When this pre-check can identify a reserved record (a proposed
@@ -223,14 +234,14 @@ export async function admitOwnerScopedWrite(
 
   if (addressesNoSingleRecord(target)) {
     if (STORED_RECORD_METHODS.has(method)) throw collectionWriteRefusal(table);
-    return;
+    return caller;
   }
 
   // Addressed write: the body may name only the addressed record.
   if (BODY_ID_METHODS.has(method)) {
     let body: unknown;
     try {
-      body = await deps.readBody(context);
+      body = await readWholeBody(table, context, deps);
     } catch {
       // A body that cannot be read cannot be checked: refuse rather than admit.
       throw writeBodyUnreadableRefusal(table);
@@ -248,12 +259,14 @@ export async function admitOwnerScopedWrite(
   if (isForbiddenOwnerMutation(stored as Record<string, unknown> | null | undefined, ownerField, caller.agentId)) {
     throw ownerMutationRefusal(table);
   }
+  return caller;
 }
 
 /**
  * Give every table class named in `ownerFields` and present in `tables` its own
  * static `getResource` that admits a permission-marked write through
- * `admitOwnerScopedWrite` before delegating to the inherited `getResource`.
+ * `admitOwnerScopedWrite`, and checks the field types of a verified caller's body
+ * (`checkFieldTypes`), before delegating to the inherited `getResource`.
  * Reads and writes without that marker delegate synchronously. Idempotent.
  * Returns the names of the guarded tables.
  */
@@ -282,7 +295,11 @@ export function guardOwnerScopedWrites(
           return inherited.call(this, target, context, options);
         }
         return admitOwnerScopedWrite(name, ownerField, method, target, context, deps)
-          .then(() => inherited.call(this, target, context, options));
+          .then(async (caller) => {
+            // An anonymous caller keeps its 401 or 403. A server's own call has the check at commit.
+            if (caller.kind === "agent" && BODY_ID_METHODS.has(method)) checkFieldTypes(table, await readWholeBody(name, context, deps));
+            return inherited.call(this, target, context, options);
+          });
       },
     });
     Object.defineProperty(table, OWNER_SCOPED_WRITE_GUARD, { value: true });

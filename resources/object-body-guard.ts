@@ -31,9 +31,14 @@ export function bodyMustBeObject(allowArrayObjects = false): Response {
   );
 }
 
-/** 400 when a field of `content` other than `except` holds an object, also in a list, or a list in a list; else null. Echoes the field's name only. */
-export function refuseObjectFields(content: Record<string, unknown>, except: readonly string[] = []): Response | null {
-  const field = Object.keys(content).find((name) => !except.includes(name) && [content[name]].flat().some((value) => value !== null && typeof value === "object"));
+/** Whether `value` is an object, also in a list, or a list in a list. */
+export function holdsObject(value: unknown): boolean {
+  return [value].flat().some((item) => item !== null && typeof item === "object");
+}
+
+/** 400 when a field of `content` holds an object, also in a list, or a list in a list; else null. Echoes the field's name only. */
+export function refuseObjectFields(content: Record<string, unknown>): Response | null {
+  const field = Object.keys(content).find((name) => holdsObject(content[name]));
   return field === undefined ? null : Response.json({ error: "memory_field_type", message: `${field} does not take an object or a list in a list` }, { status: 400 });
 }
 

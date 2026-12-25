@@ -27,6 +27,9 @@ let verbDouble: AgentVerbDouble;
 let instanceRow: any = null;
 
 class BaseAgent {
+  // A PATCH asks the table for its declared fields and its validator (resources/write-field-types.ts); none is declared here.
+  static attributes: unknown[] = [];
+  validate() {}
   async post(content: any) {
     const id = content.id ?? `agent-${Math.random().toString(36).slice(2)}`;
     content.id = id;

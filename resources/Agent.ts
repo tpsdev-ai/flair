@@ -13,6 +13,7 @@ import { classifyPrincipalRecord, refusePrincipal } from "./principal-policy.js"
 import { patchCreateRefusal } from "./table-patch-policy.js";
 import { writeAgentVerb, type AgentVerbWriteOptions } from "./agent-verb-write.js";
 import { wholePathId } from "./path-id.js";
+import { checkFieldTypes } from "./write-field-types.js";
 
 /**
  * A shallow copy of a supplied record, taken before the handler's first await,
@@ -553,6 +554,8 @@ export class Agent extends (databases as any).flair.Agent {
     const admission = admitPrincipalWrite(auth);
     const denial = await this.authorizePrincipalWriteOn(content, auth, null);
     if (denial) return denial;
+    // This table has no owner-scoped write guard, so the type check is called here.
+    checkFieldTypes((databases as any).flair.Agent, content);
 
     // flair#2472 — the guarded home stamp, the write `flair agent stamp-home
     // --apply` sends. This is NOT an ordinary merge: it decides and writes

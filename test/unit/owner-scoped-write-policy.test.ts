@@ -20,14 +20,16 @@ import {
   type WriteCaller,
 } from "../../resources/owner-scoped-write-policy";
 
-/** A stand-in for a Harper table class: static getResource records each call and returns a marker. */
+/** A stand-in for a Harper table class: static getResource records each call and returns a marker. It declares one field, a text. */
 function makeTable() {
   const calls: Array<{ target: unknown; context: unknown; options: unknown }> = [];
   class Table {
+    static attributes = [{ name: "note", type: "String" }];
     static getResource(target: unknown, context: unknown, options: unknown) {
       calls.push({ target, context, options });
       return { resource: true, target };
     }
+    validate(record: { note?: unknown }) { if (typeof record.note !== "string") throw new Error("not a text"); }
   }
   return { Table, calls };
 }
@@ -204,7 +206,7 @@ describe("guardOwnerScopedWrites", () => {
 
   it("passes `this` through to the inherited getResource", async () => {
     let seenThis: unknown = null;
-    class Table { static getResource(this: unknown) { seenThis = this; return {}; } }
+    class Table { static getResource(this: unknown) { seenThis = this; return {}; } validate() {} }
     guardOwnerScopedWrites({ Memory: Table }, { Memory: "agentId" }, deps({ mine: { id: "mine", agentId: "caller" } }));
     class MemoryResource extends Table {}
     await (MemoryResource as any).getResource(entry("mine"), AGENT, { method: "patch" });
@@ -222,6 +224,67 @@ describe("guardOwnerScopedWrites", () => {
     expect((owned as any).getResource).toBe(installed);
     expect(Object.prototype.hasOwnProperty.call(owned, OWNER_SCOPED_WRITE_GUARD)).toBe(true);
     expect((unowned as any).getResource).toBe(original);
+  });
+});
+
+describe("the field types of an admitted write", () => {
+  const REFUSED = { status: 400, body: { error: "note must be a string" } };
+  const guarded = (extra: Partial<OwnerScopedWriteDeps> = {}) => {
+    const { Table, calls } = makeTable();
+    const d = deps({ mine: { id: "mine", agentId: "caller" }, theirs: { id: "theirs", agentId: "owner" } }, extra);
+    guardOwnerScopedWrites({ Memory: Table }, { Memory: "agentId" }, d);
+    return { getResource: (...args: unknown[]) => (Table as any).getResource(...args), calls, reads: d.reads };
+  };
+
+  for (const method of ["post", "put", "patch"]) {
+    it(`${method}: a wrong type is refused for an agent and an administrator, and the table is never reached`, async () => {
+      const { getResource, calls } = guarded();
+      for (const caller of [AGENT, ADMIN]) {
+        expect(await refusalBody(getResource(entry("mine"), ctxWith(caller, { note: 7 }), { method }))).toEqual(REFUSED);
+        expect(await refusalBody(getResource(entry("mine"), ctxWith(caller, Promise.resolve({ note: 7 })), { method }))).toEqual(REFUSED);
+      }
+      expect(await refusalBody(getResource(entry(null, true), ctxWith(ADMIN, [{ note: "a" }, { note: 7 }]), { method }))).toEqual(REFUSED);
+      expect(calls).toEqual([]);
+      expect("ok" in await outcome(getResource(entry("mine"), ctxWith(AGENT, { note: "a" }), { method }))).toBe(true);
+    });
+  }
+
+  it("a POST to the collection is checked", async () => {
+    const { getResource, calls } = guarded();
+    expect(await refusalBody(getResource(entry(null, true), ctxWith(AGENT, { note: 7 }), { method: "post" }))).toEqual(REFUSED);
+    expect(calls).toEqual([]);
+  });
+
+  /** What Harper 5.4 hands over for a multipart/form-data body. */
+  const parts = () => ({ async *[Symbol.asyncIterator]() { throw new Error("a part was read"); } });
+  for (const method of ["post", "put", "patch"]) {
+    it(`${method}: a body in parts is refused for an agent and an administrator, and neither a stored row nor the table is reached`, async () => {
+      const { getResource, calls, reads } = guarded();
+      for (const [target, caller, data] of [
+        [entry("mine"), AGENT, parts()], [entry("theirs"), AGENT, Promise.resolve(parts())], [entry("mine"), ADMIN, parts()],
+        [entry(null, true), ADMIN, parts()], ...(method === "post" ? [[entry(null, true), AGENT, parts()] as const] : []),
+      ] as const) {
+        const { status, body } = await refusalBody(getResource(target, ctxWith(caller, data), { method }));
+        expect([status, body.error]).toEqual([400, "write_body_unreadable"]);
+      }
+      expect(reads).toEqual([]);
+      expect(calls).toEqual([]);
+      for (const caller of [ANON, INTERNAL]) expect("ok" in await outcome(getResource(entry("mine"), ctxWith(caller, parts()), { method }))).toBe(true);
+    });
+  }
+
+  it("the owner refusal comes first, and the body id's", async () => {
+    const { getResource } = guarded();
+    expect((await refusalBody(getResource(entry("theirs"), ctxWith(AGENT, { note: 7 }), { method: "put" }))).status).toBe(403);
+    expect((await refusalBody(getResource(entry("mine"), ctxWith(AGENT, { id: "theirs", note: 7 }), { method: "put" }))).status).toBe(403);
+    expect((await refusalBody(getResource(entry(null, true), ctxWith(AGENT, [{ note: 7 }]), { method: "put" }))).status).toBe(403);
+  });
+
+  it("an anonymous caller, an internal call and a DELETE are not checked", async () => {
+    const { getResource, calls } = guarded();
+    for (const caller of [ANON, INTERNAL]) expect("ok" in await outcome(getResource(entry("mine"), ctxWith(caller, { note: 7 }), { method: "put" }))).toBe(true);
+    expect("ok" in await outcome(getResource(entry("mine"), ctxWith(AGENT, { note: 7 }), { method: "delete" }))).toBe(true);
+    expect(calls.length).toBe(3);
   });
 });
 
