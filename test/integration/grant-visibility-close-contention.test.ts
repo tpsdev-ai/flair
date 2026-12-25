@@ -368,4 +368,11 @@ describe("a grantee's PUT of its stored successor while one of the two rows chan
     expect(await heldPut("memory-put", own, open))
       .toEqual({ status: 200, error: undefined, visibility: "private", changed: true, predecessor: ["shared", false] });
   }, 60_000);
+
+  it("the row changes after the PUT read it, and another memory has the predecessor's id by then: 409, nothing written", async () => {
+    const own = await pair("pred-other");
+    const change = async () => Math.max(await rawUpdate(own.pred, { instanceToken: randomUUID() }), await rawUpdate(own.id, { tags: ["edited"] }));
+    expect(await heldPut("memory-put", own, change))
+      .toEqual({ status: 409, error: "stored_row_changed", visibility: "private", changed: false, predecessor: ["shared", true] });
+  }, 60_000);
 });
