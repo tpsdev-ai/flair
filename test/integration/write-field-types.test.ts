@@ -67,12 +67,12 @@ async function send(who: Caller, method: string, path: string, body?: unknown, t
   try { parsed = JSON.parse(text); } catch { /* the text is compared */ }
   return { status: res.status, body: text === "" ? null : parsed };
 }
-/** A request without a body and without a `Content-Length`, which `fetch` would send. */
-function sendNothing(who: Caller, method: string, path: string): Promise<{ status: number; body: any }> {
+/** A request without a body or a type, which `fetch` cannot send: without a `Content-Length` either, or with the given one. */
+function sendNothing(who: Caller, method: string, path: string, length?: "0"): Promise<{ status: number; body: any }> {
   const { host, hostname, port } = new URL(harper.httpURL);
   return new Promise((resolve, reject) => {
     let text = "";
-    const headers = Object.entries({ Host: host, Connection: "close", ...authorization(who, method, path) }).map(([name, value]) => `${name}: ${value}`);
+    const headers = Object.entries({ Host: host, Connection: "close", ...(length ? { "Content-Length": length } : {}), ...authorization(who, method, path) }).map(([name, value]) => `${name}: ${value}`);
     const socket = connect(Number(port), hostname, () => socket.write([`${method} ${path} HTTP/1.1`, ...headers, "", ""].join("\r\n")));
     socket.setTimeout(30_000, () => socket.destroy(new Error(`${method} ${path}: no answer`)));
     socket.on("data", (chunk) => { text += chunk; }).on("error", reject).on("close", () => {
@@ -163,7 +163,7 @@ const tables: Record<string, { body: (who: string, id: string) => Record<string,
   // A direct PUT or PATCH is an administrator's; a client's POST is checked by its signature.
   Message: { writer: "admin", body: (from, id) => ({ id, from, to: other.id, seq: 1, kind: "message", body: "a text", createdAt: PAST }) },
   MemoryUsage: { writer: "admin", body: (agentId, id) => ({ id, agentId, memoryId: "m1", createdAt: PAST }) },
-  // Only PATCH: the other verbs are an administrator's and are not checked before the commit.
+  // The field types of a PATCH: the other verbs are an administrator's, and their field types are checked at the commit.
   Agent: { verbs: ["PATCH"], id: (who) => who, body: (id) => ({ id, name: id, displayName: "a name" }) },
 };
 const body = (table: string, id: string) => tables[table].body(owner.id, id);
@@ -319,14 +319,16 @@ describe("a body that is neither a plain object nor a list of them", () => {
     };
   };
 
-  for (const [table, { verbs = ["POST", "PUT", "PATCH"], key = "id" }] of Object.entries(tables)) {
-    test(`${table}: ${verbs.join(", ")} answer 400 body_must_be_object and store nothing`, async () => {
+  for (const [table, { key = "id" }] of Object.entries(tables)) {
+    test(`${table}: POST, PUT, PATCH answer 400 body_must_be_object and store nothing`, async () => {
       const known = idFor(table, owner.id);
       if (table !== "Agent") await seed(table, body(table, known));
       const before = await rows(table, key);
       expect(before.some((row) => row[key] === known)).toBe(true);
       for (const who of [owner, "admin"] as const) {
-        for (const method of verbs) {
+        for (const method of ["POST", "PUT", "PATCH"]) {
+          // Only an administrator reaches `Agent.post()`.
+          if (table === "Agent" && method === "POST" && who === owner) continue;
           const id = method === "PATCH" ? known : idFor(table, owner.id);
           const path = method === "POST" ? `/${table}` : `/${table}/${encodeURIComponent(id)}`;
           const label = `${who === owner ? "owner" : who} ${method} ${table}`;
@@ -342,14 +344,33 @@ describe("a body that is neither a plain object nor a list of them", () => {
     }, 120_000);
   }
 
-  test("a collection PUT with a Map in the list stores none of its records", async () => {
-    for (const table of ["Memory", "Relationship", "OrgEvent"]) {
-      const before = await rows(table);
+  test("a collection PUT with a list that holds something else stores none of its records, with and without a slash after the table's name", async () => {
+    for (const [table, { key = "id" }] of Object.entries(tables).filter(([name]) => name !== "Agent")) {
+      if (table === "Presence") await seed(table, body(table, owner.id));
+      const before = await rows(table, key);
       const [first, second] = [body(table, idFor(table, owner.id)), body(table, idFor(table, owner.id))];
-      expect(await send("admin", "PUT", `/${table}/`, cbor([first, new Map(Object.entries(second))]), CBOR), table).toMatchObject(refused("body_must_be_object"));
-      expect(await rows(table), table).toEqual(before);
+      for (const path of [`/${table}`, `/${table}/`]) {
+        for (const [sent, type] of [[cbor([first, new Map(Object.entries(second))]), CBOR], [[first, null]], [[first, [second]]]] as const) {
+          expect(await send("admin", "PUT", path, sent, type), path).toMatchObject(refused("body_must_be_object"));
+        }
+      }
+      expect(await rows(table, key), table).toEqual(before);
     }
   }, 60_000);
+
+  test("/Agent takes a list only as a collection PUT to /Agent/: it answers 400 for something else in the list, and writes the other records", async () => {
+    const row = (await stored("Agent", other.id))!;
+    for (const [method, path] of [["POST", "/Agent"], ["PUT", "/Agent"], ["PUT", `/Agent/${other.id}`], ["PATCH", `/Agent/${other.id}`]]) {
+      expect(await send("admin", method, path, [{ ...row, displayName: TEXT }]), `${method} ${path}`).toMatchObject(refused("body_must_be_object"));
+    }
+    expect(await stored("Agent", other.id)).toEqual(row);
+    for (const [displayName, wrong] of [["with a Map", new Map([["id", owner.id]])], ["with a list", [{ ...row, id: owner.id }]]] as const) {
+      const mine = await stored("Agent", owner.id);
+      expect(await send("admin", "PUT", "/Agent/", cbor([{ ...row, displayName }, wrong]), CBOR), displayName).toMatchObject(refused("body_must_be_object"));
+      expect(await stored("Agent", other.id)).toMatchObject({ displayName });
+      expect(await stored("Agent", owner.id)).toEqual(mine);
+    }
+  }, 30_000);
 
   test("another agent's row, and a caller without credentials: the refusal for that, with a Map too", async () => {
     for (const [who, table] of [[owner, "Memory"], [owner, "Presence"], ["anonymous", "Memory"], ["anonymous", "Presence"], ["anonymous", "Agent"]] as const) {
@@ -365,10 +386,12 @@ describe("a body that is neither a plain object nor a list of them", () => {
     }
   }, 60_000);
 
-  test("PATCH /Agent of another agent's record: the shape of the body comes first, and the record stays", async () => {
+  test("PUT and PATCH /Agent of another agent's record: the shape of the body comes first, and the record stays", async () => {
     const row = await stored("Agent", other.id);
-    expect((await send(owner, "PATCH", `/Agent/${other.id}`, { displayName: TEXT })).status).toBe(403);
-    expect(await send(owner, "PATCH", `/Agent/${other.id}`, cbor(new Map([["displayName", TEXT]])), CBOR)).toMatchObject(refused("body_must_be_object"));
+    for (const method of ["PUT", "PATCH"]) {
+      expect((await send(owner, method, `/Agent/${other.id}`, { displayName: TEXT })).status, method).toBe(403);
+      expect(await send(owner, method, `/Agent/${other.id}`, cbor(new Map([["displayName", TEXT]])), CBOR), method).toMatchObject(refused("body_must_be_object"));
+    }
     expect(await stored("Agent", other.id)).toEqual(row);
   }, 30_000);
 
@@ -399,6 +422,24 @@ describe("a body that is neither a plain object nor a list of them", () => {
       for (const { id } of events) expect(await stored("OrgEvent", id as string)).toMatchObject({ summary: "a summary" });
     }
   }, 60_000);
+
+  test("an empty body with `Content-Length: 0` and without a type is not refused for its shape: Harper reads an object with `contentType` and `data`", async () => {
+    for (const table of ["Relationship", "Agent"]) {
+      const id = idFor(table, owner.id);
+      if (table !== "Agent") await seed(table, body(table, id));
+      for (const who of [owner, "admin"] as const) expect((await sendNothing(who, "PATCH", `/${table}/${id}`, "0")).status, table).toBe(204);
+      const row = await stored(table, id);
+      expect(row, table).toMatchObject({ contentType: "application/octet-stream", data: expect.anything() });
+      // That object lacks the fields that a new row must have.
+      const before = await rows(table);
+      for (const [method, path] of [["POST", `/${table}`], ["PUT", `/${table}/${id}`]]) {
+        const answer = await sendNothing("admin", method, path, "0");
+        expect(answer.status, `${method} ${table}`).toBe(400);
+        expect(JSON.stringify(answer.body), `${method} ${table}`).not.toContain("body_must_be_object");
+      }
+      expect(await rows(table), table).toEqual(before);
+    }
+  }, 30_000);
 
   test("a heartbeat without a body, or with an empty one of any type, is stored", async () => {
     const heartbeats = Object.entries(empties).map(([name, [sent, type]]) => [name, () => send(owner, "POST", "/Presence", sent, type)] as const);

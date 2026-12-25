@@ -190,6 +190,9 @@ export class Agent extends (databases as any).flair.Agent {
   allowDelete() { return allowAdmin((this as any).getContext?.()); }
 
   async post(content: any, context: any) {
+    // One plain object, checked before the snapshot, which makes one of any other object.
+    const bodyDenial = refuseNonPlainBody([content]);
+    if (bodyDenial) return bodyDenial;
     content = snapshotRecord(content);
     // flair#2359 — the ONE agent-ID rule, before any field is defaulted or
     // written. A create must never store an id AgentSeed would refuse.
@@ -336,6 +339,10 @@ export class Agent extends (databases as any).flair.Agent {
   }
 
   async put(content: any) {
+    // As in post(); Harper calls put() for each record of a collection PUT. Thrown, like the kind refusals below: a
+    // returned answer counts as a success there, and for a retained MQTT publish.
+    const bodyDenial = refuseNonPlainBody([content]);
+    if (bodyDenial) throw bodyDenial;
     content = snapshotRecord(content);
     // flair#2359 — refuse an id outside the shared rule before any read or
     // write.
@@ -540,8 +547,8 @@ export class Agent extends (databases as any).flair.Agent {
    * Both verbs now share authorizePrincipalWriteOn(), on one verdict per request.
    */
   async patch(content: any, query?: any) {
-    // Before the snapshot, which makes a plain object of any other one.
-    const bodyDenial = refuseNonPlainBody(content);
+    // As in post().
+    const bodyDenial = refuseNonPlainBody([content]);
     if (bodyDenial) return bodyDenial;
     content = snapshotRecord(content);
     // flair#2359 — refuse an id outside the shared rule before any read or

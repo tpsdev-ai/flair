@@ -705,6 +705,19 @@ for (const config of HARPERS) {
       }, 60_000);
     }
 
+    // A payload that is not one record is refused, not acknowledged as a success, and the row stays.
+    test("mqtt-agent-put:reject-payload-that-is-no-record", async () => {
+      const id = `tmq-${tag}-payload-${randomUUID().slice(0, 8)}`;
+      await adminInsert("Agent", { id, name: id, role: "agent", status: "active", displayName: "stored", publicKey: `pk-${id}`, createdAt: now() });
+      const { client: admin } = await mqttAs("basic");
+      for (const payload of ["text", 7, [7]]) {
+        const outcome = await admin.publishDetailed(`Agent/${id}`, payload, { retain: true });
+        expect(outcome.kind === "answered" ? outcome.value.code : outcome.kind, JSON.stringify([payload, outcome])).toBe(MQTT_REASON.UNSPECIFIED_ERROR);
+      }
+      const res = await adminOp({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: id, get_attributes: ["*"] });
+      expect((await res.json())[0]).toMatchObject({ name: id, displayName: "stored" });
+    }, 60_000);
+
     // When the stored-row read finds no row, a supplied kind that may not act
     // is still refused (MQTT 5, QoS 1: PUBACK 0x80) rather than answered with
     // the PUT's ordinary 404, which a retained PUBLISH would acknowledge as a
