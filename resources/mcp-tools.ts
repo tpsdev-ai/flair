@@ -291,7 +291,7 @@ function storeAnswer(response: any): any {
  * not either. The text is MEMORY_CHANGED_MESSAGE of packages/flair-client.
  */
 function changedMemoryAnswer(response: any): any {
-  if (response?.status !== 409 || !["stored_row_changed", "memory_changed"].includes(response.error)) return response;
+  if (!["stored_row_changed", "memory_changed"].includes(response?.error)) return response;
   return { ...response, message: "The memory changed during this write. Read it again before you repeat the write." };
 }
 

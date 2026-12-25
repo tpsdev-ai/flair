@@ -140,6 +140,7 @@ describe("what another server gets", () => {
     ["a pre-release", release("0.64.0-rc.1")],
     ["a version with a prefix", release("v0.64.0")],
     ["a version that is a number", release(64)],
+    ["a version in a list", release(["0.64.0"])],
     ["no version", { ok: true }],
     ["null", null],
     ["a text", "ok"],

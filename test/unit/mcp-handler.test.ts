@@ -119,9 +119,10 @@ function redactedWriteResponse(body: any): Record<string, unknown> {
 // A row whose stored content still carries the credential-shaped text: the
 // shape a pre-flair#2407 row has, which a basement/restore re-put redacts.
 const LEGACY_ROW_ID = "mock-legacy-row";
-// flair#3524 — a skill, whose update is a PUT, and a row whose write is refused with a 409.
+// flair#3524 — a skill, whose update is a PUT, and two rows whose write is refused with a 409: one that changed, one for another reason.
 const SKILL_ROW_ID = "mock-skill-row";
 const CHANGED_ROW_ID = "mock-changed-row";
+const REFUSED_ROW_ID = "mock-refused-row";
 const conflict = (error: string) => new Response(JSON.stringify({ error, message: "the row's own message" }), { status: 409 });
 
 class MemoryMock extends HarperShapedBase {
@@ -138,6 +139,7 @@ class MemoryMock extends HarperShapedBase {
   static async patch(id: any, data: any, ctx: any) {
     lastCall = { resource: "Memory.patch", ctx, args: { id, data } };
     if (id === CHANGED_ROW_ID) return conflict("stored_row_changed");
+    if (id === REFUSED_ROW_ID) return conflict("another_reason");
     const redacted = redactedWriteResponse(data);
     return "redactedValues" in redacted ? redacted : undefined;
   }
@@ -975,6 +977,14 @@ describe("tools/call — scopes to the resolved agent (no forging)", () => {
     )));
     expect(body.result.isError).toBe(true);
     expect(body.result.structuredContent).toEqual({ error, status: 409, message: MEMORY_CHANGED_MESSAGE });
+  });
+
+  it("memory_update: a 409 for another reason keeps its own message", async () => {
+    const body = await parse(await mcpHandler(post(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "memory_update", arguments: { id: REFUSED_ROW_ID, content: "x" } } },
+      { sub: "sub-bob" },
+    )));
+    expect(body.result.structuredContent).toEqual({ error: "another_reason", status: 409, message: "the row's own message" });
   });
 
   for (const [name, action] of [["memory_basement", "basement"], ["memory_restore", "restore"]] as const) it(`${name} runs the ${action} of POST /MemoryArchive as the caller; a missing id is a 404`, async () => {
