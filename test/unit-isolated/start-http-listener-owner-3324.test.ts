@@ -587,15 +587,16 @@ for (const [index, { step, seedPending, deps, prints }] of FAILING_STEPS.entries
     evidenceReads = 0;
     const dataDir = join(tempDir("sd-step"), "data");
     mkdirSync(dataDir, { mode: 0o700 });
-    writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
+    // The pid appears during the health wait, so only the last attempt can write the record.
+    const becomeReady = () => writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
     if (seedPending) writeFileSync(skillSeedPendingPath(dataDir), "");
     const port = 19962 + index;
     bindStartDeps(dataDir, port, {
       writeDaemonSidecar: (d, p, httpPort) => realSidecar.publishDaemonSidecar(d, p, httpPort, { flairVersion: "9.9.9" }),
-      waitForHealth: async () => {},
+      waitForHealth: async () => becomeReady(),
       ...deps,
     });
-    globalThis.fetch = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
+    globalThis.fetch = (async () => { becomeReady(); return new Response("", { status: 503 }); }) as unknown as typeof fetch;
     setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
     setHttpListenerOwnerConnectForTests(async () => "refused");
     const errors: string[] = [];
