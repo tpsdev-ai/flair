@@ -4,7 +4,7 @@
 // so each step is observable and each failure can be injected. The record is
 // bound to a birth read taken here and to a fresh hdb.pid read taken
 // immediately before the rename.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -33,8 +33,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { publishDaemonSidecar, type DaemonSidecarIo } from "../../src/lib/daemon-sidecar.ts";
-import { gatherDaemonOwnerEvidence, readSidecar } from "../../src/cli.ts";
+import { publishDaemonSidecar, reportUnrecordedStart, type DaemonSidecarIo } from "../../src/lib/daemon-sidecar.ts";
+import { gatherDaemonOwnerEvidence, readSidecar, resolveExpectedHttpOwnerPid } from "../../src/cli.ts";
 
 const dirs: string[] = [];
 function scratch(): string {
@@ -385,6 +385,164 @@ describe("flair#3370 — a shared-write directory cannot receive publication", (
       }
     });
   }
+});
+
+describe("flair#3585 — the user's own data directory in the flair home loses its group write bit", () => {
+  const savedHome = process.env.HOME;
+  let home: string;
+  let dataDir: string;
+  let warn: ReturnType<typeof spyOn>;
+
+  /** A data directory with hdb.pid and the given mode. */
+  function instance(dir: string, mode: number): string {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, "hdb.pid"), "4242\n", { mode: 0o600 });
+    chmodSync(dir, mode);
+    return dir;
+  }
+  const modeOf = (dir: string): number => statSync(dir).mode & 0o7777;
+  const printed = (): string[] => warn.mock.calls.map((call: unknown[]) => String(call[0]));
+  /** A refusal that names the directory, the cause and the command, changes no mode and writes no record. */
+  function expectRefused(outcome: ReturnType<typeof publishDaemonSidecar>, dir: string, mode: number, command: string): string {
+    expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
+    const reason = (outcome as { reason: string }).reason;
+    expect(reason).toContain(`data directory ${dir} is ${mode & 0o002 ? "world" : "group"}-writable`);
+    expect(reason).toContain(`Run ${command} ${dir}; the server needs no restart`);
+    expect(modeOf(dir)).toBe(mode);
+    expect(readdirSync(dir)).toEqual(["hdb.pid"]);
+    expect(printed()).toEqual([]);
+    return reason;
+  }
+
+  beforeEach(() => {
+    home = scratch();
+    process.env.HOME = home;
+    dataDir = join(home, ".flair", "data");
+    warn = spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warn.mockRestore();
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+  });
+
+  test("the record is written, only the group's write bit goes, and one line names both modes", () => {
+    instance(dataDir, 0o1775);
+    expect(publish(dataDir).outcome).toMatchObject({ published: true, pid: 4242 });
+    expect(modeOf(dataDir)).toBe(0o1755);
+    expect(printed()).toEqual([`Data directory ${dataDir} was group-writable; permissions tightened from 1775 to 1755.`]);
+    expect(publish(dataDir).outcome.published).toBe(true);
+    expect(printed()).toHaveLength(1);
+  });
+
+  test("a directory outside the flair home is refused, and the printed command helps", () => {
+    const outside = instance(join(home, "elsewhere", "it's data"), 0o775);
+    const outcome = publish(outside).outcome;
+    expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
+    expect(modeOf(outside)).toBe(0o775);
+    expect(printed()).toEqual([]);
+    const command = /Run (chmod g-w .*); the server/.exec((outcome as { reason: string }).reason)?.[1];
+    expect(command).toBeDefined();
+    expect(spawnSync("/bin/sh", ["-c", command!], { timeout: 10_000 }).status).toBe(0);
+    expect(publish(outside).outcome.published).toBe(true);
+  });
+
+  test("a sibling of the flair home whose name starts the same is outside it", () => {
+    mkdirSync(join(home, ".flair"));
+    const sibling = instance(join(home, ".flair-old", "data"), 0o775);
+    expectRefused(publish(sibling).outcome, sibling, 0o775, "chmod g-w");
+  });
+
+  test("a flair home that is a link is not Flair's to change", () => {
+    const real = instance(join(home, "disk", "data"), 0o775);
+    symlinkSync(join(home, "disk"), join(home, ".flair"));
+    expectRefused(publish(dataDir).outcome, real, 0o775, "chmod g-w");
+  });
+
+  test("another user's directory is refused with a command for its owner", () => {
+    instance(dataDir, 0o775);
+    const stat = (path: string) => Object.assign(statSync(path), { uid: statSync(path).uid + 1 });
+    expectRefused(publish(dataDir, { stat }).outcome, dataDir, 0o775, "sudo chmod g-w");
+  });
+
+  for (const mode of [0o777, 0o757]) {
+    test(`mode ${mode.toString(8)} is refused by the writer and the reader`, () => {
+      instance(dataDir, mode);
+      const reason = expectRefused(publish(dataDir).outcome, dataDir, mode, "chmod go-w");
+      expect(gatherDaemonOwnerEvidence(dataDir).dataDirUnsafe).toBe(reason);
+    });
+  }
+
+  test("a data directory that is a link is refused, and its target keeps its mode", () => {
+    const target = instance(join(home, ".flair", "real"), 0o775);
+    symlinkSync(target, dataDir);
+    const outcome = publish(dataDir).outcome;
+    expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
+    expect((outcome as { reason: string }).reason).toContain(`data directory ${dataDir} is a symbolic link`);
+    expect(gatherDaemonOwnerEvidence(dataDir).dataDirUnsafe).toBe((outcome as { reason: string }).reason);
+    expect(modeOf(target)).toBe(0o775);
+  });
+
+  for (const [label, replace] of [
+    ["another directory", (path: string) => { instance(path, 0o775); }],
+    ["a link", (path: string) => symlinkSync(`${path}.checked`, path)],
+  ] as const) {
+    test(`${label} put in its place between the check and the change is not changed`, () => {
+      instance(dataDir, 0o775);
+      const outcome = publish(dataDir, {
+        open: (path, flags, mode) => {
+          if (path === dataDir) {
+            renameSync(dataDir, `${dataDir}.checked`);
+            replace(dataDir);
+          }
+          return openSync(path, flags, mode);
+        },
+      }).outcome;
+      const reason = expectRefused(outcome, dataDir, 0o775, "chmod g-w");
+      expect(reason).toContain("Flair could not change it");
+      expect(modeOf(`${dataDir}.checked`)).toBe(0o775);
+    });
+  }
+
+  test("a failed change is refused with its reason, and nothing is thrown", () => {
+    instance(dataDir, 0o775);
+    const fchmod = () => { throw Object.assign(new Error("injected"), { code: "EPERM" }); };
+    const { outcome, calls } = publish(dataDir, { fchmod });
+    expect(expectRefused(outcome, dataDir, 0o775, "chmod g-w")).toContain("(Flair could not change it: EPERM)");
+    expect(calls.filter((call) => call.op === "close")).toHaveLength(1);
+  });
+
+  test("a change that had no effect is refused", () => {
+    instance(dataDir, 0o775);
+    const outcome = publish(dataDir, { fchmod: () => {} }).outcome;
+    expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
+    expect(readdirSync(dataDir)).toEqual(["hdb.pid"]);
+  });
+
+  test("the owner row of `flair doctor` names the directory when no record names the process, and changes nothing", () => {
+    instance(dataDir, 0o775);
+    const absent = resolveExpectedHttpOwnerPid(dataDir, 1);
+    expect(absent).toMatchObject({ kind: "unverified", reason: expect.stringContaining(`${dataDir} is group-writable`) });
+    seedPriorSidecar(dataDir);
+    const other = resolveExpectedHttpOwnerPid(dataDir, 1) as { reason: string };
+    expect(other.reason).toContain("the sidecar records pid 1111");
+    expect(other.reason).toContain(`${dataDir} is group-writable`);
+    expect(modeOf(dataDir)).toBe(0o775);
+    chmodSync(dataDir, 0o755);
+    expect((resolveExpectedHttpOwnerPid(dataDir, 1) as { reason: string }).reason).not.toContain("writable");
+  });
+
+  test("a start reports a refused record and says nothing about a written one", () => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      reportUnrecordedStart({ published: true, pid: 1, startTimeMs: 1, port: 1 });
+      expect(error).not.toHaveBeenCalled();
+      reportUnrecordedStart({ published: false, stage: "data-dir", reason: "the reason" });
+      expect(error.mock.calls).toEqual([["⚠️  'flair stop' and 'flair restart' can refuse this server: the reason"]]);
+    } finally {
+      error.mockRestore();
+    }
+  });
 });
 
 describe("flair#3370 — the temp inode is exclusive, never followed, never adopted", () => {

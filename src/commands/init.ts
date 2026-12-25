@@ -32,6 +32,7 @@ import {
   type AgentCreationOutcome,
 } from "../lib/agent-creation.js";
 import { canonicalLexicalPath } from "../lib/daemon-liveness.js";
+import { reportUnrecordedStart } from "../lib/daemon-sidecar.js";
 import { readStoredAgentRow } from "../lib/agent-home.js";
 import { storedAgentKeyMatches } from "../lib/agent-public-key.js";
 import { instanceOpsFetcher, type InstanceCredential } from "../lib/instance-credential-send.js";
@@ -1780,7 +1781,7 @@ addAdminPassOptions(
         // child this init spawned; a publication failure must not mask the
         // health error. It is skipped once Node has reported the child's exit.
         if (ownChild?.pid && !ownChild.exited && ownChild.exitCode == null && ownChild.signalCode == null) {
-          try { writeDaemonSidecar(dataDir, ownChild.pid, httpPort); } catch { /* never mask a health error */ }
+          try { reportUnrecordedStart(writeDaemonSidecar(dataDir, ownChild.pid, httpPort)); } catch { /* never mask a health error */ }
         }
       }
       await verifyHttpListenerOwnershipAfterStart(httpPort, dataDir, ownChild?.pid ?? recordedHttpOwnerPid(dataDir), {

@@ -11,6 +11,7 @@ import { DEFAULT_ADMIN_USER, envAdminPass, defaultAdminPassPath, readAdminPassFi
 import { seedUsingFlairSkill } from "../lib/skill-seed.js";
 import { reconcilePendingSkillSeed, skillSeedPendingPath } from "../lib/skill-seed-pending.js";
 import { classifyDaemonState, healthIndicatesListener } from "../lib/daemon-liveness.js";
+import { reportUnrecordedStart } from "../lib/daemon-sidecar.js";
 import { decideStartOnUnknown, probePortListening } from "../lib/stop-start-recovery.js";
 import { diagnoseLaunchdPlistPaths, isDetached, renderDetachedWarning, renderManagedStartUnconfirmed, type ManagedStartConfirmation } from "../lib/launchd-management.js";
 import {
@@ -703,15 +704,15 @@ program
     try {
       try {
         await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+        await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
+        readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
       } finally {
-        // The final attempt runs when health rejects too; a publication failure
-        // must not mask the health error. It is skipped once Node has reported the child's exit.
+        // The final attempt runs when a step above rejects too; a publication failure
+        // must not mask that error. It is skipped once Node has reported the child's exit.
         if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
-          try { writeDaemonSidecar(dataDir, proc.pid, port); } catch { /* never mask a health error */ }
+          try { reportUnrecordedStart(writeDaemonSidecar(dataDir, proc.pid, port)); } catch { /* never mask a health error */ }
         }
       }
-      await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
-      readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
       stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
       if (existsSync(skillSeedPendingPath(dataDir))) {
         const observed = classifyDaemonState(await gatherDaemonEvidence(port, dataDir), { port, dataDir });

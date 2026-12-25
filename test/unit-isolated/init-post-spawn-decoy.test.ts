@@ -150,6 +150,7 @@ test("an unreadable birth publishes nothing and keeps the prior record", () => {
   const dataDir = join(home, ".flair", "data");
   const record = JSON.parse(readFileSync(join(dataDir, "flair-daemon.json"), "utf-8"));
   expect(record.pid).toBe(1111);
+  expect(result.stderr).toContain("'flair stop' and 'flair restart' can refuse this server: ");
   expect(readdirSync(dataDir).filter(name => name.endsWith(".tmp"))).toEqual([]);
 }, 30_000);
 

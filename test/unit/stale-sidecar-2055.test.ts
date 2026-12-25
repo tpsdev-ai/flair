@@ -20,7 +20,7 @@ import { nodeBin } from "../helpers/node-runtime.ts";
 // launchctl/systemctl or any real Flair data dir.
 import { atomicSignalWriterSource } from "../helpers/atomic-signal-source.ts";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { gatherDaemonEvidence, readSidecar } from "../../src/cli.ts";
@@ -339,6 +339,37 @@ describe("flair#2055 — a stale identity sidecar never refuses and never surviv
       expect(pidAlive(pid)).toBe(false);
     },
     30_000,
+  );
+
+  test(
+    "flair#3585: a server without a record in a group-writable directory: stop, start and restart name the cause, and the command helps",
+    async () => {
+      // The flair home is a link, so the directory is not Flair's to change.
+      renameSync(join(tmpHome, ".flair"), join(tmpHome, "disk"));
+      symlinkSync(join(tmpHome, "disk"), join(tmpHome, ".flair"));
+      const real = realpathSync(dataDir);
+      chmodSync(real, 0o775);
+      const { pid, port } = await spawnHarperDecoy();
+      writeFileSync(join(dataDir, "hdb.pid"), `${pid}\n`);
+
+      let command: string | undefined;
+      for (const verb of ["start", "restart", "stop"]) {
+        const { stdout, stderr, exitCode } = await runFlair([verb, "--port", String(port)]);
+        expect(exitCode, verb).toBe(1);
+        expect(stdout + stderr, verb).toContain(`data directory ${real} is group-writable`);
+        command = /Run (chmod [^;]+);/.exec(stdout + stderr)?.[1];
+        expect(command, verb).toBe(`chmod g-w ${real}`);
+      }
+      expect(pidAlive(pid)).toBe(true);
+      expect(statSync(real).mode & 0o777).toBe(0o775);
+
+      expect(Bun.spawnSync(["/bin/sh", "-c", command!], { timeout: 10_000 }).exitCode).toBe(0);
+      const stopped = await runFlair(["stop", "--port", String(port)]);
+      expect(stopped.stdout + stopped.stderr).toMatch(/Flair stopped/i);
+      expect(stopped.exitCode).toBe(0);
+      expect(pidAlive(pid)).toBe(false);
+    },
+    60_000,
   );
 
   test(

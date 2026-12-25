@@ -273,7 +273,7 @@ import {
   type InstanceMatch,
 } from "./lib/daemon-liveness.js";
 import { readProcessStartSecondMs, readProcessStartTimeMs } from "./lib/process-start-time.js";
-import { publishDaemonSidecar, type DaemonSidecarPublication } from "./lib/daemon-sidecar.js";
+import { dataDirFault, publishDaemonSidecar, reportUnrecordedStart, type DaemonSidecarPublication } from "./lib/daemon-sidecar.js";
 import { readBoundedRegularFile } from "./lib/bounded-regular-file.js";
 import { parsePidFileValue, PIDFILE_MAX_BYTES } from "./lib/pidfile-value.js";
 import { readInitListenerRootPath } from "./lib/init-listener-environ.js";
@@ -5861,27 +5861,15 @@ function readFileNoFollow(path: string, maxBytes?: number): NoFollowRead {
  * Refuse to trust a data dir that is a symlink or world-writable (flair#1454
  * decision 6). Returns a reason, or null when the dir is safe (or absent — a
  * missing dir is "no data", not "unsafe"; the pidfile read reports absent).
+ * The writer refuses a group-writable dir too. The reader accepts it, or an upgrade
+ * could not stop the server that 0.64.0 recorded in such a dir (flair#3585).
  */
-function checkDataDirSafe(dataDir: string): string | null {
-  let lst;
+function checkDataDirSafe(dataDir: string, refused = 0o002): string | null {
   try {
-    lst = lstatSync(dataDir);
+    return dataDirFault(dataDir, lstatSync(dataDir), refused);
   } catch {
     return null;
   }
-  if (lst.isSymbolicLink()) {
-    return `data directory ${dataDir} is a symbolic link — refusing to trust its pidfile`;
-  }
-  let st;
-  try {
-    st = statSync(dataDir);
-  } catch {
-    return null;
-  }
-  if (st.mode & 0o002) {
-    return `data directory ${dataDir} is world-writable — refusing to trust its pidfile`;
-  }
-  return null;
 }
 
 /**
@@ -6250,11 +6238,8 @@ export async function gatherDaemonEvidence(port: number, dataDir: string): Promi
       instanceMatch,
     })) {
       const publication = writeDaemonSidecar(dataDir, pid, port);
-      if (publication.published) {
-        // Self-heal stays best-effort: sidecar === absent falls through to
-        // DISAGREEMENT, as before the adoption writer existed.
-        sidecar = readSidecar(dataDir);
-      }
+      // Self-heal stays best-effort: a refusal falls through to DISAGREEMENT, which names its reason.
+      sidecar = publication.published === false ? { kind: "unreadable", reason: publication.reason } : readSidecar(dataDir);
     }
   }
 
@@ -9267,6 +9252,7 @@ export type { ExpectedHttpOwnerPid };
 export function resolveExpectedHttpOwnerPid(dataDir: string, port: number): ExpectedHttpOwnerPid {
   const owner = gatherDaemonOwnerEvidence(dataDir);
   if (owner.dataDirUnsafe !== null) return { kind: "unverified", reason: owner.dataDirUnsafe };
+  const fault = checkDataDirSafe(dataDir, 0o022); // why the writer left no record of this process
   if (owner.pidfile.kind === "absent") {
     return { kind: "unverified", reason: `hdb.pid is absent in ${dataDir}` };
   }
@@ -9274,7 +9260,7 @@ export function resolveExpectedHttpOwnerPid(dataDir: string, port: number): Expe
     return { kind: "unverified", reason: owner.pidfile.reason };
   }
   if (owner.sidecar.kind === "absent") {
-    return { kind: "unverified", reason: `flair-daemon.json is absent in ${dataDir}` };
+    return { kind: "unverified", reason: fault ?? `flair-daemon.json is absent in ${dataDir}` };
   }
   const sidecar = owner.sidecar;
   if (sidecar.kind !== "present") {
@@ -9288,7 +9274,7 @@ export function resolveExpectedHttpOwnerPid(dataDir: string, port: number): Expe
   if (identity.kind !== "verified") {
     return {
       kind: "unverified",
-      reason: identity.kind === "unverified" ? identity.reason : "the sidecar records no pid for this instance",
+      reason: (identity.kind === "unverified" ? identity.reason : "the sidecar records no pid for this instance") + (fault === null ? "" : `; ${fault}`),
     };
   }
   if (identity.pid !== sidecar.pid || sidecar.port !== port) {
@@ -9406,15 +9392,15 @@ export async function startFlairDirect(port: number, dataDir: string): Promise<n
 
   try {
     await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+    await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
+    readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
   } finally {
-    // The final attempt runs when health rejects too; a publication failure
-    // must not mask the health error. It is skipped once Node has reported the child's exit.
+    // The final attempt runs when a step above rejects too; a publication failure
+    // must not mask that error. It is skipped once Node has reported the child's exit.
     if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
-      try { writeDaemonSidecar(dataDir, proc.pid, port); } catch { /* never mask a health error */ }
+      try { reportUnrecordedStart(writeDaemonSidecar(dataDir, proc.pid, port)); } catch { /* never mask a health error */ }
     }
   }
-  await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
-  readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
   stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
   return proc.pid ?? null;
 }

@@ -22,6 +22,7 @@ import {
   closeSync,
   constants as fsConstants,
   fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   openSync,
@@ -30,8 +31,11 @@ import {
   statSync,
   unlinkSync,
   writeSync,
+  type Stats,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { flairHomeDir, isInside, modeWithSpecial } from "./agent-key-file.js";
+import { shellQuotePath } from "./key-dir.js";
 import { readProcessStartTimeMs } from "./process-start-time.js";
 import { defaultBoundedReadIo, readBoundedRegularFile, type BoundedReadIo } from "./bounded-regular-file.js";
 import { parsePidFileValue, PIDFILE_MAX_BYTES } from "./pidfile-value.js";
@@ -55,8 +59,8 @@ export type DaemonSidecarPublication =
 /** Filesystem seams; tests drive real publication through these. */
 export interface DaemonSidecarIo {
   realpath: (path: string) => string;
-  lstat: (path: string) => { isSymbolicLink(): boolean; mode: number };
-  stat: (path: string) => { mode: number };
+  lstat: (path: string) => Stats;
+  stat: (path: string) => Stats;
   open: (path: string, flags: number, mode?: number) => number;
   write: (fd: number, data: Uint8Array) => number;
   fchmod: (fd: number, mode: number) => void;
@@ -147,6 +151,43 @@ export function publishDaemonSidecar(
   }
 }
 
+/**
+ * The rule for the data directory: what is wrong with it and what helps, or null. `refused` holds the
+ * write permissions that count.
+ */
+export function dataDirFault(dir: string, st: Stats, refused: number): string | null {
+  if (st.isSymbolicLink()) return `data directory ${dir} is a symbolic link; replace it with a real directory`;
+  if ((st.mode & refused) === 0) return null;
+  const [who, change] = (st.mode & 0o002) !== 0 ? ["world", "go-w"] : ["group", "g-w"];
+  return `data directory ${dir} is ${who}-writable, so Flair keeps no process record there. ` +
+    `Run ${st.uid === process.getuid?.() ? "" : "sudo "}chmod ${change} ${shellQuotePath(dir)}; the server needs no restart`;
+}
+
+/**
+ * Remove the group's write permission from the user's own data directory in the flair home: 0.63.1 and
+ * earlier created it with the umask alone (flair#3585). Any other directory is left as it is.
+ */
+function tightenOwnDataDir(io: DaemonSidecarIo, dir: string, checked: Stats): void {
+  const home = flairHomeDir();
+  if (checked.uid !== process.getuid?.() || home === undefined || !isInside(dir, home)) return;
+  const fd = io.open(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  try {
+    const held = fstatSync(fd);
+    if (held.dev !== checked.dev || held.ino !== checked.ino) throw new Error("another directory took its place");
+    io.fchmod(fd, held.mode & 0o7757);
+    console.warn(`Data directory ${dir} was group-writable; permissions tightened from ${modeWithSpecial(held.mode)} to ${modeWithSpecial(fstatSync(fd).mode)}.`);
+  } finally {
+    closeQuietly(io, fd);
+  }
+}
+
+/** Print why a start left no record: `flair stop` and `flair restart` can refuse such a server. */
+export function reportUnrecordedStart(publication: DaemonSidecarPublication): void {
+  if (publication.published === false) {
+    console.error(`⚠️  'flair stop' and 'flair restart' can refuse this server: ${publication.reason}`);
+  }
+}
+
 function resolveOptions(options: PublishDaemonSidecarOptions): {
   io: DaemonSidecarIo;
   readStartTime: (pid: number) => number | null;
@@ -173,15 +214,14 @@ function publish(
     return refuse("data-dir", "no data directory was named — refusing to publish the daemon sidecar");
   }
   const inspectedPath = resolve(dataDir);
-  let leaf: { isSymbolicLink(): boolean };
+  let leaf: Stats;
   try {
     leaf = io.lstat(inspectedPath);
   } catch (err) {
     return refuse("data-dir", `data directory ${inspectedPath} could not be inspected (${failureReason(err)})`);
   }
-  if (leaf.isSymbolicLink()) {
-    return refuse("data-dir", `data directory ${inspectedPath} is a symbolic link — refusing to publish the daemon sidecar`);
-  }
+  const linked = dataDirFault(inspectedPath, leaf, 0);
+  if (linked !== null) return refuse("data-dir", linked);
 
   let canonical: string;
   try {
@@ -190,15 +230,22 @@ function publish(
     return refuse("data-dir", `data directory ${inspectedPath} could not be resolved (${failureReason(err)})`);
   }
 
-  let dirStat: { mode: number };
+  let dirStat: Stats;
   try {
     dirStat = io.stat(canonical);
   } catch (err) {
     return refuse("data-dir", `data directory ${canonical} could not be read (${failureReason(err)})`);
   }
-  if ((dirStat.mode & 0o022) !== 0) {
-    return refuse("data-dir", `data directory ${canonical} is group- or world-writable — refusing to publish the daemon sidecar`);
+  if ((dirStat.mode & 0o022) === 0o020) {
+    try {
+      tightenOwnDataDir(io, canonical, dirStat);
+      dirStat = io.stat(canonical);
+    } catch (err) {
+      return refuse("data-dir", `${dataDirFault(canonical, dirStat, 0o022)} (Flair could not change it: ${failureReason(err)})`);
+    }
   }
+  const fault = dataDirFault(canonical, dirStat, 0o022);
+  if (fault !== null) return refuse("data-dir", fault);
 
   // Bind the record to the kernel's birth time for this pid; a caller-supplied
   // timestamp is never trusted and `Date.now()` is never a substitute.

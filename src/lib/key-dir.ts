@@ -216,7 +216,7 @@ function ansiCQuotedPath(path: string): string {
  *  does not read it as an option. A path containing a code point that is unsafe
  *  to print uses `$'...'`, which bash and zsh resolve to the same bytes, so the
  *  printed command keeps naming that file. */
-function shellQuotePath(path: string): string {
+export function shellQuotePath(path: string): string {
   const operand = path.startsWith("-") ? `./${path}` : path;
   if (TERMINAL_UNSAFE.test(operand)) return ansiCQuotedPath(operand);
   if (/^[A-Za-z0-9._\-/]+$/.test(operand)) return operand;
