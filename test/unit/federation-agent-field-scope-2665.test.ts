@@ -4,7 +4,9 @@
 import { describe, expect, test } from "bun:test";
 import { configuredAdminAgentIds } from "../../resources/agent-admin.ts";
 import {
+  SKIP_REASON_CLASS,
   agentAdminIdCreateRefusal,
+  agentAdminIdentityRefusal,
   agentIdentityRefusal,
   inboundChangesAgentIdentity,
   keepReceiverAgentAuthority,
@@ -65,6 +67,53 @@ describe("flair#2665 agentIdentityRefusal", () => {
     expect(agentIdentityRefusal(rec({ originatorInstanceId: "" }), stored({ originatorInstanceId: null }), OTHER)).toBeNull();
     expect(agentIdentityRefusal(rec({ publicKey: "key-2" }), null, OTHER)).toBeNull();
     expect(inboundChangesAgentIdentity(rec({ publicKey: "key-2" }, "Soul"), stored())).toBe(false);
+  });
+});
+
+describe("agentAdminIdentityRefusal", () => {
+  const REASON = "agent_admin_identity_not_federated";
+
+  test("a key change, a home change or both on an administrator's row are refused, and the reason is not retryable", () => {
+    for (const change of [{ publicKey: "key-2" }, { publicKey: null }, { originatorInstanceId: OTHER }, { originatorInstanceId: null }, { publicKey: "key-2", originatorInstanceId: OTHER }]) {
+      expect(agentAdminIdentityRefusal(rec(change), stored(), true), JSON.stringify(change)).toBe(REASON);
+    }
+    expect(SKIP_REASON_CLASS[REASON]).toBe("non_retryable");
+  });
+
+  test("a record that keeps the key and the home is not refused", () => {
+    expect(agentAdminIdentityRefusal(rec({ publicKey: "key-1", originatorInstanceId: HOME, name: "x" }), stored(), true)).toBeNull();
+    expect(agentAdminIdentityRefusal(rec({ name: "x" }), stored(), true)).toBeNull();
+    expect(agentAdminIdentityRefusal(rec({ originatorInstanceId: "" }), stored({ originatorInstanceId: null }), true)).toBeNull();
+  });
+
+  test("the stored key in another text form is no change; another key or home is", () => {
+    const bytes = Buffer.alloc(32, 0xfb);
+    const forms = (key: Buffer) => [key.toString("hex"), key.toString("hex").toUpperCase(), key.toString("base64"), key.toString("base64url")];
+    const changed = Buffer.from(bytes);
+    changed[31] ^= 1;
+    for (const publicKey of forms(bytes)) {
+      for (const sent of forms(bytes)) {
+        expect(agentAdminIdentityRefusal(rec({ publicKey: sent }), stored({ publicKey }), true), `${publicKey} ${sent}`).toBeNull();
+        expect(agentAdminIdentityRefusal(rec({ publicKey: sent, originatorInstanceId: OTHER }), stored({ publicKey }), true)).toBe(REASON);
+      }
+      for (const sent of forms(changed)) {
+        expect(agentAdminIdentityRefusal(rec({ publicKey: sent }), stored({ publicKey }), true), `${publicKey} ${sent}`).toBe(REASON);
+      }
+    }
+  });
+
+  test("a value that is no key is compared as text", () => {
+    const key = Buffer.alloc(32, 0xfb).toString("base64url");
+    expect(agentAdminIdentityRefusal(rec({ publicKey: "no key" }), stored({ publicKey: "no key" }), true)).toBeNull();
+    for (const [local, sent] of [["no key", "no  key"], ["no key", key], [key, "no key"], [key, `${key}AAAA`]]) {
+      expect(agentAdminIdentityRefusal(rec({ publicKey: sent }), stored({ publicKey: local }), true), `${local} ${sent}`).toBe(REASON);
+    }
+  });
+
+  test("an agent that is no administrator, a new row and other tables are not refused", () => {
+    expect(agentAdminIdentityRefusal(rec({ publicKey: "key-2", originatorInstanceId: OTHER }), stored(), false)).toBeNull();
+    expect(agentAdminIdentityRefusal(rec({ publicKey: "key-2" }), null, true)).toBeNull();
+    expect(agentAdminIdentityRefusal(rec({ publicKey: "key-2" }, "Soul"), stored(), true)).toBeNull();
   });
 });
 
