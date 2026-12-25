@@ -36,6 +36,7 @@ import {
 import { join, resolve } from "node:path";
 import { flairHomeDir, isInside, modeWithSpecial } from "./agent-key-file.js";
 import { shellQuotePath } from "./key-dir.js";
+import { escapeTerminalText } from "./terminal-text.js";
 import { readProcessStartTimeMs } from "./process-start-time.js";
 import { defaultBoundedReadIo, readBoundedRegularFile, type BoundedReadIo } from "./bounded-regular-file.js";
 import { parsePidFileValue, PIDFILE_MAX_BYTES } from "./pidfile-value.js";
@@ -156,7 +157,7 @@ export function publishDaemonSidecar(
  * write permissions that count.
  */
 export function dataDirFault(dir: string, st: Stats, refused: number): string | null {
-  if (st.isSymbolicLink()) return `data directory ${dir} is a symbolic link; see "A symlinked data directory is refused at boot" in docs/upgrade.md`;
+  if (st.isSymbolicLink()) return `data directory ${escapeTerminalText(dir)} is a symbolic link; see "A symlinked data directory is refused at boot" in docs/upgrade.md`;
   if ((st.mode & refused) === 0) return null;
   const [who, change] = (st.mode & 0o002) !== 0 ? ["world", "go-w"] : ["group", "g-w"];
   const uid = process.getuid?.();
@@ -164,7 +165,7 @@ export function dataDirFault(dir: string, st: Stats, refused: number): string | 
   // first. This process (`flair doctor`, or root) cannot tell which user that is.
   const lead = uid === undefined || (uid !== 0 && st.uid === uid) ? "Run"
     : "Make the user that runs the server its owner (chown), then run";
-  return `data directory ${dir} is ${who}-writable, so Flair keeps no process record there. ` +
+  return `data directory ${escapeTerminalText(dir)} is ${who}-writable, so Flair keeps no process record there. ` +
     `${lead} chmod ${change} ${shellQuotePath(dir)}; the server needs no restart`;
 }
 
@@ -183,7 +184,7 @@ function tightenOwnDataDir(io: DaemonSidecarIo, dir: string, checked: Stats): vo
     io.fchmod(fd, held.mode & 0o7757);
     const after = fstatSync(fd);
     if ((after.mode & 0o020) === 0) {
-      console.warn(`Data directory ${dir} was group-writable; permissions tightened from ${modeWithSpecial(held.mode)} to ${modeWithSpecial(after.mode)}.`);
+      console.warn(`Data directory ${escapeTerminalText(dir)} was group-writable; permissions tightened from ${modeWithSpecial(held.mode)} to ${modeWithSpecial(after.mode)}.`);
     }
   } finally {
     closeQuietly(io, fd);

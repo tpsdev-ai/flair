@@ -47,6 +47,7 @@ const {
   setHttpListenerOwnerReadForTests,
   setHttpListenerOwnerConnectForTests,
 } = await import("../../src/lib/http-listener-owner.ts");
+const { skillSeedPendingPath } = await import("../../src/lib/skill-seed-pending.ts");
 const { bindCli: bindServiceCli, register: registerService } = await import("../../src/commands/service.ts");
 const cli = await import("../../src/cli.ts");
 
@@ -410,6 +411,7 @@ function bindStartDeps(
     writeDaemonSidecar: (...args: any[]) => any;
     waitForHealth: (...args: any[]) => Promise<void>;
     readyOpsSocketPosture?: (dataDir: string) => void;
+    [other: string]: unknown;
   },
 ) {
   bindServiceCli({
@@ -435,7 +437,7 @@ function bindStartDeps(
     observeLaunchdLoadability: () => ({ state: "available" }),
     observeLaunchdManagement: () => ({ state: "no-service", detail: "not checked" }),
     probeHealth: async () => ({ kind: "refused" }),
-    readyOpsSocketPosture: deps.readyOpsSocketPosture ?? (() => {}),
+    readyOpsSocketPosture: () => {},
     readLaunchdJobPid: () => null,
     recordManagedStartSidecar: async () => ({ recorded: false, pid: null, confirmation: "foreign", detail: "unused" }),
     resolveHarperBin: () => ({ path: "/fake/harper.js", searched: [] }),
@@ -449,11 +451,10 @@ function bindStartDeps(
     stampEngineVersionIfRunning: () => {},
     verifyHttpListenerOwnershipAfterStart: (p: number, d: string, ownPid: number | null) =>
       cli.verifyHttpListenerOwnershipAfterStart(p, d, ownPid),
-    waitForHealth: deps.waitForHealth,
     waitForProcessExit: async () => {},
-    writeDaemonSidecar: deps.writeDaemonSidecar,
     LEGACY_LAUNCHD_LABEL: "ai.tpsdev.flair.legacy",
     STARTUP_TIMEOUT_MS: 1_000,
+    ...deps,
   } as never);
 }
 
@@ -536,6 +537,88 @@ for (const [label, corrects] of [["corrects", true], ["cannot correct", false]] 
       else process.env.FLAIR_SOCKET_GROUP = savedGroup;
       rmSync(home, { recursive: true, force: true });
     }
+  }, 20_000);
+}
+
+const NOT_RUNNING_EVIDENCE = {
+  dataDirUnsafe: null, pidfile: { kind: "absent" }, pidLiveness: null, identity: { kind: "none" }, health: { kind: "refused" },
+};
+const TIMEOUT_TEXT = "Flair failed to start within timeout. Check logs in ";
+let evidenceReads = 0;
+/** Each step of a direct start that can fail, what it prints, and whether that is a timeout. */
+const FAILING_STEPS: Array<{ step: string; seedPending?: true; deps: Record<string, unknown>; prints: string }> = [
+  {
+    step: "a health wait that runs out",
+    deps: { STARTUP_TIMEOUT_MS: 150, waitForHealth: cli.waitForHealth },
+    prints: TIMEOUT_TEXT,
+  },
+  {
+    step: "an invalid FLAIR_SOCKET_GROUP",
+    deps: { readyOpsSocketPosture: (dir: string) => cli.applyOpsSocketPosture({ socketPath: join(dir, "operations-server"), group: "no such group" }) },
+    prints: "❌ Invalid FLAIR_SOCKET_GROUP 'no such group': group names must match ",
+  },
+  {
+    step: "the engine stamp",
+    deps: { stampEngineVersionIfRunning: () => { throw new Error("fixture stamp failure"); } },
+    prints: "❌ fixture stamp failure",
+  },
+  {
+    step: "the evidence for a pending skill seed",
+    seedPending: true,
+    deps: {
+      gatherDaemonEvidence: async () => {
+        evidenceReads += 1;
+        if (evidenceReads > 1) throw new Error("fixture evidence failure");
+        return NOT_RUNNING_EVIDENCE;
+      },
+    },
+    prints: "❌ fixture evidence failure",
+  },
+  {
+    step: "a pending skill seed without a proven server",
+    seedPending: true,
+    deps: {},
+    prints: "❌ Flair answered health, but this start did not prove the serving process",
+  },
+];
+for (const [index, { step, seedPending, deps, prints }] of FAILING_STEPS.entries()) {
+  test(`service direct start names ${step} in its own words, exits 1 and still writes the record`, async () => {
+    spawnState.pid = process.pid;
+    evidenceReads = 0;
+    const dataDir = join(tempDir("sd-step"), "data");
+    mkdirSync(dataDir, { mode: 0o700 });
+    writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
+    if (seedPending) writeFileSync(skillSeedPendingPath(dataDir), "");
+    const port = 19962 + index;
+    bindStartDeps(dataDir, port, {
+      writeDaemonSidecar: (d, p, httpPort) => realSidecar.publishDaemonSidecar(d, p, httpPort, { flairVersion: "9.9.9" }),
+      waitForHealth: async () => {},
+      ...deps,
+    });
+    globalThis.fetch = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
+    setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
+    setHttpListenerOwnerConnectForTests(async () => "refused");
+    const errors: string[] = [];
+    const exitCodes: unknown[] = [];
+    const originalError = console.error;
+    const realExit = process.exit;
+    console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+    process.exit = ((code?: number) => {
+      exitCodes.push(code);
+      throw new Error("fixture exit");
+    }) as never;
+    try {
+      const program = new Command();
+      registerService(program);
+      await expect(program.parseAsync(["start"], { from: "user" })).rejects.toThrow("fixture exit");
+    } finally {
+      process.exit = realExit;
+      console.error = originalError;
+    }
+    expect(errors[0]).toStartWith(prints === TIMEOUT_TEXT ? `❌ ${TIMEOUT_TEXT}${join(dataDir, "harper.log")}` : prints);
+    if (prints !== TIMEOUT_TEXT) expect(errors.join("\n")).not.toContain("timeout");
+    expect(exitCodes[0]).toBe(1);
+    expect(cli.readSidecar(dataDir)).toMatchObject({ kind: "present", pid: process.pid, port });
   }, 20_000);
 }
 

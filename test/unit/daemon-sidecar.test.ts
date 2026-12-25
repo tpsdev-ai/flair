@@ -565,6 +565,19 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
     }
   });
 
+  test("a control character in the directory is printed as an escape, and the command still names the directory", () => {
+    const outside = instance(join(home, "a\x1b[31mb"), 0o775);
+    const refused = publish(outside).outcome as { reason: string };
+    expect(refused.reason).toStartWith(`data directory ${home}/a\\u{1b}[31mb is group-writable`);
+    expect(refused.reason).toContain(`chmod g-w $'${home}/a\\x1b[31mb'; the server`);
+    symlinkSync(outside, join(home, "l\x1bk"));
+    const linked = publish(join(home, "l\x1bk")).outcome as { reason: string };
+    expect(linked.reason).toStartWith(`data directory ${home}/l\\u{1b}k is a symbolic link`);
+    expect(publish(instance(join(home, ".flair", "d\x1bd"), 0o775)).outcome.published).toBe(true);
+    expect(printed()[0]).toStartWith(`Data directory ${home}/.flair/d\\u{1b}d was group-writable`);
+    expect([refused.reason, linked.reason, printed()[0]].join("")).not.toContain("\x1b");
+  });
+
   test("the owner row of `flair doctor` names the directory when no record names the process, and changes nothing", () => {
     instance(dataDir, 0o775);
     const line = `data directory ${dataDir} is group-writable, so Flair keeps no process record there. Run chmod g-w ${dataDir}; the server needs no restart`;

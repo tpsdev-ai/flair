@@ -703,7 +703,9 @@ program
 
     try {
       try {
-        await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS);
+        await waitForHealth(port, DEFAULT_ADMIN_USER, adminPass, STARTUP_TIMEOUT_MS).catch(() => {
+          throw new Error("Flair failed to start within timeout. Check logs in " + join(dataDir, "harper.log"));
+        });
         await verifyHttpListenerOwnershipAfterStart(port, dataDir, proc.pid ?? null);
         readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
       } finally {
@@ -730,10 +732,10 @@ program
       } else {
         console.log(`✅ Flair started on port ${port}`);
       }
-    } catch (err) {
-      // The owner check's error names the holder or the empty port; it is not a timeout.
+    } catch (err: any) {
       if (err instanceof HttpListenerOwnershipError) throw err;
-      console.error("❌ Flair failed to start within timeout. Check logs in " + join(dataDir, "harper.log"));
+      // Only the health wait above is a timeout; every other step names its own error.
+      console.error(`❌ ${err?.message ?? err}`);
       process.exit(1);
     }
   });
