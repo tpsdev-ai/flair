@@ -29,11 +29,10 @@ import { sealMessage, type MessageEnvelope } from "../../resources/relay-lib";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
 
-// base64url so BOTH the TPS-Ed25519 auth path (ed25519-auth.ts importEd25519Key
-// → b64.ts, which normalizes base64url) AND relay-lib's verifyMessageSignature
-// (Buffer.from(key, "base64url")) decode the same 32 bytes with no ambiguity.
-function mkAgent(id: string): TestAgent {
-  const kp = nacl.sign.keyPair();
+// base64url, the form Flair's own commands store. The other two forms have their
+// own cases below. With `seedByte` the key is the same in every run.
+function mkAgent(id: string, seedByte?: number): TestAgent {
+  const kp = seedByte === undefined ? nacl.sign.keyPair() : nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seedByte));
   return { id, publicKey: Buffer.from(kp.publicKey).toString("base64url"), secretKey: kp.secretKey };
 }
 
@@ -212,6 +211,70 @@ describe("Flair Relay S1 — de-elevated flair_agent can send/ack, and reads are
         `leaked a row agent is not a party to: from=${r.from} to=${r.to}`,
       ).toBe(true);
     }
+  }, 60_000);
+
+  // The sender's stored key in each text form that the sign-in reads (flair#3614).
+  // The keys are fixed: the base64 text of each has both `+` and `/`.
+  test.each([["hex", 9], ["base64", 14], ["base64url", 21]] as const)("a message of an agent whose key is stored as %s is delivered; one signed with another key is refused", async (form, seedByte) => {
+    const sender = mkAgent(`relay-${form}`, seedByte);
+    byId[sender.id] = sender;
+    const base64 = Buffer.from(sender.publicKey, "base64url").toString("base64");
+    expect(base64).toContain("+");
+    expect(base64).toContain("/");
+    const publicKey = Buffer.from(sender.publicKey, "base64url").toString(form);
+    const inserted = await adminOp(harper, {
+      operation: "insert", database: "flair", table: "Agent",
+      records: [{ id: sender.id, name: sender.id, role: "agent", publicKey, createdAt: new Date().toISOString() }],
+    });
+    expect(inserted.status).toBe(200);
+
+    const sent = await sendAs(sender.id, other.id, 0);
+    expect(sent.status, sent.text.slice(0, 300)).toBe(200);
+    const inboxPath = `/MessageInbox/${other.id}`;
+    const inbox = await fetch(`${harper.httpURL}${inboxPath}`, {
+      headers: { Authorization: ed25519Header(other, "GET", inboxPath) },
+      signal: AbortSignal.timeout(30_000),
+    });
+    expect((await inbox.json()).map((m: any) => m.id)).toContain(sent.id);
+
+    const forged = sealMessage({
+      id: `${sender.id}-forged`, orgScope, from: sender.id, to: other.id, threadId: `${sender.id}:forged`, seq: 0,
+      kind: "message", body: "signed with another key", createdAt: new Date().toISOString(),
+    }, other.secretKey);
+    const refused = await postSealedAs(sender, "/Message", forged);
+    expect([refused.status, JSON.parse(refused.text).error]).toEqual([400, "signature: invalid_signature"]);
+    expect(await readRowAsAdmin(forged.id!)).toBeNull();
+  }, 60_000);
+
+  // A stored value that the sign-in does not read as a key: a word, and a key's
+  // text with a character in it that no form has.
+  test.each([
+    ["a word", "word", () => "pending"],
+    ["a key text with a stray character", "stray", (key: string) => `${key.slice(0, 5)}!${key.slice(5)}`],
+  ] as const)("a sender whose stored value is %s: a message in its name is refused, and none is stored", async (_name, id, stored) => {
+    const sender = mkAgent(`relay-no-key-${id}`);
+    const inserted = await adminOp(harper, {
+      operation: "insert", database: "flair", table: "Agent",
+      records: [{ id: sender.id, name: sender.id, role: "agent", publicKey: stored(sender.publicKey), createdAt: new Date().toISOString() }],
+    });
+    expect(inserted.status).toBe(200);
+
+    const post = async (by: string, authorization: string) => {
+      const sealed = sealMessage({
+        id: `${sender.id}-${by}`, orgScope, from: sender.id, to: other.id, threadId: `${sender.id}:${by}`, seq: 0,
+        kind: "message", body: "hello", createdAt: new Date().toISOString(),
+      }, sender.secretKey);
+      const res = await fetch(`${harper.httpURL}/Message`, {
+        method: "POST",
+        headers: { Authorization: authorization, "Content-Type": "application/json" },
+        body: JSON.stringify(sealed),
+        signal: AbortSignal.timeout(30_000),
+      });
+      return [res.status, (await res.json()).error, await readRowAsAdmin(sealed.id!)];
+    };
+    const admin = "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`);
+    expect(await post("administrator", admin)).toEqual([400, "signature: invalid_signature", null]);
+    expect(await post("itself", ed25519Header(sender, "POST", "/Message"))).toEqual([401, "signature_verification_failed", null]);
   }, 60_000);
 
   // Kern P0 (the remaining blocker): PATCH is a DISTINCT Harper verb. Resource.patch

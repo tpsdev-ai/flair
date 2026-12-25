@@ -10,6 +10,7 @@
  * verdict; the resource layer only resolves the verdict and forwards the call.
  */
 
+import { decodeAgentPublicKey } from "../src/lib/agent-public-key.js";
 import type { AgentAuthVerdict } from "./agent-auth.js";
 import { withKeyLock, type KeyLockOutcome } from "./key-lock.js";
 import { withOwnedTransaction } from "./request-transaction.js";
@@ -224,7 +225,10 @@ export async function relaySend(
   // narrows the optional type — it can never be undefined here).
   const sender = await Promise.resolve(deps.agents.get(String(content.from))).catch(() => null);
   if (!sender?.publicKey) return FORBIDDEN("forbidden: unknown sender principal");
-  const verdict = verifyMessageSignature(content, String(sender.publicKey));
+  // The stored key is read in the text forms that the sign-in reads: hex, base64
+  // and base64url. A value that is no key becomes an empty one, which verifies nothing.
+  const senderKey = Buffer.from(decodeAgentPublicKey(sender.publicKey) ?? []).toString("base64url");
+  const verdict = verifyMessageSignature(content, senderKey);
   if (!verdict.ok) return BAD_REQUEST(`signature: ${verdict.reason}`);
 
   // Store the server-recomputed canonical hash (verified equal above).
