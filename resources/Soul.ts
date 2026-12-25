@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { databases } from "harper";
 import { guardOwnerFieldImmutable } from "./owner-field-guard.js";
 import { applyOriginatorInstanceId, dropClientOriginator, resolveStoredRow, stampOriginatorOnCreate } from "./originator-instance.js";
+import { utcIsoMillis } from "./memory-durability.js";
 import { makeAuthGate, stampAttribution } from "./record-type-kit.js";
 import { RECORD_TYPES } from "./record-types.js";
 import { authorizeSoulWrite, refuseSoulWriteContent, soulProvenance } from "./soul-write-policy.js";
@@ -216,7 +217,10 @@ export class Soul extends (databases as any).flair.Soul {
         content.id = soulRowId(this, content);
         content.updatedAt = new Date().toISOString();
         await applyOriginatorInstanceId(content, existing);
-        content.createdAt = typeof existing?.createdAt === "string" ? existing.createdAt : content.updatedAt;
+        // A new row keeps a valid time of the body, so that a restored one is as archived (flair#2705).
+        // Only an operator or the server itself gets here (enforceWriteAuth).
+        content.createdAt = typeof existing?.createdAt === "string" ? existing.createdAt
+          : Number.isFinite(utcIsoMillis(content.createdAt)) ? content.createdAt : content.updatedAt;
         content.agentId = str(content.agentId) || str(existing?.agentId);
         content.key = str(content.key) || str(existing?.key);
         this.validate?.(content);

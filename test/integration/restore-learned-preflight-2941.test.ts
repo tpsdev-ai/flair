@@ -299,9 +299,8 @@ describe("flair restore --replace refuses a learned-content Soul replay before d
     const restored = await runCli(["restore", archive, "--replace", "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
 
     // The replace ran: the archived Memory id was deleted before the Soul PUT,
-    // so the preflight did not refuse it. The exit status reflects the
-    // pre-existing createdAt mismatch on a re-created Soul (flair#2705, out of
-    // scope for this change).
+    // so the preflight did not refuse it.
+    expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(0);
     expect(restored.stdout, `${restored.stdout}${restored.stderr}`).toContain("Deleting existing data");
     expect(restored.stderr).not.toContain("soul_value_is_learned_content");
     expect(await row("Soul", soulId)).toMatchObject({ agentId: agent, value });

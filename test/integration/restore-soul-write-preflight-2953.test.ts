@@ -365,14 +365,6 @@ describe("non-dry-run flair restore --replace refuses the Soul write rules it co
       id: memoryId, agentId: agent, content: "an ordinary note", durability: "persistent", createdAt: CREATED_AT,
     })).toBeLessThan(300);
     const archive = await backup(home, "well-formed.json", agent);
-    // Soul.put() stamps createdAt on a re-create, so an archived createdAt is
-    // not restorable (flair#2705). Omit it to exercise the preflight rather
-    // than that pre-existing verification mismatch.
-    rewriteArchive(archive, (parsed) => {
-      const soul = (parsed.souls as any[]).find((candidate) => String(candidate.id) === soulId);
-      if (!soul) throw new Error(`archive has no Soul ${soulId}`);
-      delete soul.createdAt;
-    });
 
     const restored = await runCli(["restore", archive, "--replace", "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
 
@@ -381,6 +373,111 @@ describe("non-dry-run flair restore --replace refuses the Soul write rules it co
     expect(restored.stdout).toContain("Restore complete");
     expect(await row("Soul", soulId)).toMatchObject({ agentId: agent, key: "identity", value: "an ordinary value" });
     expect(await row("Memory", memoryId)).toMatchObject({ agentId: agent, content: "an ordinary note" });
+  }, 300_000);
+});
+
+// flair#2705: a Soul row that is not stored takes the archived createdAt if it
+// is a UTC ISO time, else the server's; a stored one keeps its own. Restore
+// names the field when the archive holds one and the stored one differs.
+describe("flair#2705 — a restored Soul row and its createdAt", () => {
+  const LATER = "2026-10-02T00:00:00.000Z";
+  const restore = (archive: string, home: string, ...extra: string[]) =>
+    runCli(["restore", archive, ...extra, "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
+  const seedSoul = (agent: string, key: string, createdAt = CREATED_AT) => op({
+    operation: "upsert", table: "Soul",
+    records: [{ id: `${agent}:${key}`, agentId: agent, key, value: `the ${key} of ${agent}`, durability: "permanent", createdAt, updatedAt: createdAt }],
+  });
+
+  /** An agent with one Soul and one Memory row, backed up. */
+  async function archived(agent: string): Promise<{ home: string; archive: string; soulId: string }> {
+    const home = tempDir("flair-2705-home-");
+    await seedAgent(agent);
+    await seedSoul(agent, "identity");
+    expect(await operatorPut(`/Memory/${encodeURIComponent(`${agent}:note`)}`, {
+      id: `${agent}:note`, agentId: agent, content: `a note of ${agent}`, durability: "persistent", createdAt: CREATED_AT,
+    })).toBeLessThan(300);
+    return { home, archive: await backup(home, `${agent}.json`, agent), soulId: `${agent}:identity` };
+  }
+
+  function expectRestored(result: RunResult): void {
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain("Restore complete");
+    expect(result.stderr).not.toContain("mismatch");
+  }
+
+  test("with --replace the deleted row comes back with the archived createdAt and a new updatedAt", async () => {
+    const { home, archive, soulId } = await archived("created-replace");
+    expectRestored(await restore(archive, home, "--replace"));
+    const stored = await row("Soul", soulId);
+    expect(stored).toMatchObject({ value: "the identity of created-replace", createdAt: CREATED_AT });
+    expect(Date.parse(stored.updatedAt)).toBeGreaterThan(Date.parse(CREATED_AT));
+  }, 300_000);
+
+  test("onto an instance that never held the row", async () => {
+    const agent = "created-new-machine";
+    const { home, archive, soulId } = await archived(agent);
+    const source = harper;
+    const target = await startHarper();
+    try {
+      harper = target;
+      assertOwnInstance(harper);
+      // Restore does not create an agent (flair#2703).
+      await seedAgent(agent);
+      expect(await row("Soul", soulId)).toBeUndefined();
+      expectRestored(await restore(archive, home));
+      expect(await row("Soul", soulId)).toMatchObject({ value: `the identity of ${agent}`, createdAt: CREATED_AT });
+      expect(await row("Memory", `${agent}:note`)).toMatchObject({ createdAt: CREATED_AT });
+    } finally {
+      harper = source;
+      await stopHarper(target);
+    }
+  }, 450_000);
+
+  test("over a stored row, which keeps its own createdAt", async () => {
+    const agent = "created-stored";
+    const { home, archive, soulId } = await archived(agent);
+    expectRestored(await restore(archive, home));
+    expect(await row("Soul", soulId)).toMatchObject({ createdAt: CREATED_AT });
+
+    await seedSoul(agent, "identity", LATER);
+    const differs = await restore(archive, home);
+    expect(differs.code, `${differs.stdout}${differs.stderr}`).toBe(1);
+    expect(differs.stderr).toContain(`Soul ${soulId} (agent ${agent}): GET verification failed (field mismatch: createdAt)`);
+    expect(await row("Soul", soulId)).toMatchObject({ value: `the identity of ${agent}`, createdAt: LATER });
+  }, 300_000);
+
+  test("an archived createdAt that is missing or not a UTC time: the server's time, and only a value that was not kept is named", async () => {
+    const agent = "created-edited";
+    const home = tempDir("flair-2705-home-");
+    const given: Record<string, unknown> = {
+      missing: undefined, seconds: "2026-05-01T12:00:00Z", offset: "2026-05-01T12:00:00.123456+00:00",
+      word: "yesterday", empty: "", day: "2026-02-30T00:00:00.000Z", date: "2026-05-01", local: "2026-05-01T12:00:00", zone: "2026-05-01T12:00:00+02:00",
+    };
+    const kept = ["seconds", "offset"];
+    await seedAgent(agent);
+    for (const key of Object.keys(given)) await seedSoul(agent, key);
+    const archive = await backup(home, `${agent}.json`, agent);
+    rewriteArchive(archive, (parsed) => { for (const soul of parsed.souls) soul.createdAt = given[soul.key]; });
+    const from = Date.now();
+
+    const restored = await restore(archive, home, "--replace");
+
+    expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(1);
+    for (const [key, value] of Object.entries(given)) {
+      const id = `${agent}:${key}`;
+      const stored = await row("Soul", id);
+      if (kept.includes(key)) expect(stored.createdAt, key).toBe(value);
+      else {
+        expect(stored.createdAt, key).toBe(stored.updatedAt);
+        expect(Date.parse(stored.createdAt), key).toBeGreaterThanOrEqual(from);
+      }
+      const named = restored.stderr.includes(`Soul ${id} (agent ${agent}): GET verification failed (field mismatch: createdAt)`);
+      expect(named, `${key}: ${restored.stderr}`).toBe(key !== "missing" && !kept.includes(key));
+    }
+
+    // Without the edited values the same rows are restored.
+    rewriteArchive(archive, (parsed) => { for (const soul of parsed.souls) delete soul.createdAt; });
+    expectRestored(await restore(archive, home, "--replace"));
   }, 300_000);
 });
 
