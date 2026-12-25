@@ -161,7 +161,7 @@ export function skillWriteConflict(error: string): Response {
   return Response.json({ error }, { status: 409 });
 }
 
-export async function prepareSkillBody(content: any, stored: Record<string, any> | null, auth: AgentAuthVerdict) {
+export async function prepareSkillBody(content: any, stored: Record<string, any> | null, auth: AgentAuthVerdict, closes?: any) {
   let predecessor: any = null;
   if (typeof content.supersedes === "string" && content.supersedes.length > 0) {
     // flair#2307: a failed read of the `supersedes` target refuses the write
@@ -173,6 +173,8 @@ export async function prepareSkillBody(content: any, stored: Record<string, any>
     }
   }
   if (!rowIsSkill(content) && !rowIsSkill(stored) && !rowIsSkill(predecessor)) {
+    // The run before closed a skill's version (`closes`): this one would store an ordinary memory instead (flair#3524).
+    if (rowIsSkill(closes)) return storedRowChangedRefusal("Memory");
     return { content, predecessor };
   }
   if (content.supersedes && content.supersedes === content.id) return skillWriteConflict("skill_self_supersede");
@@ -885,7 +887,7 @@ async function runSkillVersionAttempt(args: RunSkillVersionWriteArgs, joined: bo
         // staged (afterCloseStaged).
         const visibilityDenial = grantedSuccessorVisibilityDenial(built);
         if (visibilityDenial) return visibilityDenial;
-        if (args.closes && !sameMemory(built.predecessor, args.closes)) return storedRowChangedRefusal("Memory");
+        if (args.closes && !sameMemory(head, args.closes)) return storedRowChangedRefusal("Memory");
         plan = built;
         headRow = head;
         // The close carries the fields read above, so it must not land above a

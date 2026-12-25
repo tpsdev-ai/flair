@@ -65,7 +65,7 @@ export class FeedMemories extends Resource {
   async post(content: any) {
     const uncloneable = uncloneableWriteBodyResponse(content);
     if (uncloneable) return uncloneable;
-    const outcome = await repeatChangedWrite("FeedMemories", String(content?.id ?? content?.supersedes ?? ""), content, replayWriteBody(content),
+    const outcome = await repeatChangedWrite("FeedMemories", String(content?.id ?? (this as any).getId?.() ?? content?.supersedes ?? ""), content, replayWriteBody(content),
       async (body, basis) => ({ kind: "done" as const, value: await this.ingest(body, basis) }));
     return outcome.kind === "done" ? outcome.value : null;
   }
@@ -162,7 +162,7 @@ export class FeedMemories extends Resource {
 
     // What the caller sent: a skill write continues with a copy filled from the version it closes.
     const sent = content;
-    const preparedSkill = await prepareSkillBody(content, existingRecord, auth);
+    const preparedSkill = await prepareSkillBody(content, existingRecord, auth, basis?.closes);
     if (preparedSkill instanceof Response) return preparedSkill;
     content = preparedSkill.content;
     let redactedValues = redactMemoryWrite(content).count;

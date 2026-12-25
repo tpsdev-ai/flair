@@ -2801,9 +2801,9 @@ export class Memory extends (databases as any).flair.Memory {
     // flair#3524: a POST of a reserved seed id writes over its stored row, so
     // its authority guard decides on that committed row, read here under the
     // lock. Every other POST keeps its guard on the record Harper loaded for its
-    // address.
-    const inPlaceTarget = writeTargetIds(this, content).find((id) => isReservedSeedId("Memory", id));
-    const inPlace = inPlaceTarget === undefined ? null
+    // address, which another run reads as committed: that record predates the change.
+    const inPlaceTarget = writeTargetIds(this, content).find((id) => isReservedSeedId("Memory", id)) ?? (held?.basis ? (this as any).getId?.() : null);
+    const inPlace = inPlaceTarget == null ? null
       : await resolveStoredRow(null, "Memory", { id: String(inPlaceTarget) }, () => super.get(), {});
     if (inPlace?.denial) return inPlace.denial;
     const authorityDenial = await guardAuthorityFields(() => inPlace ? inPlace.row : super.get(), content, "Memory");
@@ -2912,7 +2912,7 @@ export class Memory extends (databases as any).flair.Memory {
     // flair#2465: a body that omits `embedding` can have the stored row's vector
     // carried in by prepareSkillBody, with the hash it retained for that vector.
     const postOmitsEmbedding = content?.embedding === undefined;
-    const preparedSkill = await prepareSkillBody(content, postStored, auth);
+    const preparedSkill = await prepareSkillBody(content, postStored, auth, held?.basis?.closes);
     if (preparedSkill instanceof Response) return preparedSkill;
     content = preparedSkill.content;
     let redactedValues = redactMemoryWrite(content).count;
@@ -4161,7 +4161,7 @@ export class Memory extends (databases as any).flair.Memory {
         // `embeddingModel` stamp, that differs from the stored row's? Captured
         // before prepareSkillBody can merge a stored row's vector into the body.
         const { vector: putSuppliedVector, stamp: putSuppliedStamp } = suppliedVectorFlags(content, preExisting);
-        const preparedSkill = await prepareSkillBody(content, preExisting, auth);
+        const preparedSkill = await prepareSkillBody(content, preExisting, auth, held?.basis?.closes);
         if (preparedSkill instanceof Response) return preparedSkill;
         content = preparedSkill.content;
         const operatorSeed = isOperatorSeedPut(ctx, auth, writeTargetIds(this, content));
