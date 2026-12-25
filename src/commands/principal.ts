@@ -251,7 +251,7 @@ function resolveAdminDestination(
   const opsPort = resolveOpsPort(opts);
   const adminPass = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS;
   if (!adminPass) {
-    console.error(`Error: --admin-pass or FLAIR_ADMIN_PASS required for a local ${action}.`);
+    console.error(`Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required for a local ${action}.`);
     process.exitCode = 1;
     return { kind: "refused" };
   }

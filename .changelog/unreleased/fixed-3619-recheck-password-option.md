@@ -1,0 +1,2 @@
+- **The `flair principal recheck` command that the CLI prints for a local instance has a password option.** ([#3619](https://github.com/tpsdev-ai/flair/issues/3619))
+  `flair agent stamp-home` and `flair principal enable`, `disable` and `promote` print `--admin-pass-file '<path>'`: put the path of the administrator password file in its place. Without a password for a local instance, the error of `flair principal enable`, `disable`, `promote` and `recheck` names `--admin-pass-file` too.

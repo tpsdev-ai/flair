@@ -356,12 +356,12 @@ function shellArg(value: string): string {
 
 /**
  * `--` keeps an id beginning with `-` positional. Use a placeholder
- * for the password so the hint does not disclose it.
+ * for the password, or for its file, so the hint does not disclose it.
  */
 export function recheckCommandFor(id: string, hint: RecoveryHint, adminUser?: string): string {
   const flags = hint.remote ? `--instance ${shellArg(hint.target)}` : `--ops-port ${hint.target}`;
   const user = adminUser === undefined ? "" : ` --admin-user ${shellArg(adminUser)}`;
-  const pass = hint.remote || adminUser !== undefined ? " --admin-pass '<password>'" : "";
+  const pass = hint.remote || adminUser !== undefined ? " --admin-pass '<password>'" : " --admin-pass-file '<path>'";
   return `flair principal recheck ${flags}${user}${pass} -- ${shellArg(id)}`;
 }
 
