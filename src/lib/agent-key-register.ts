@@ -46,7 +46,7 @@ export const AGENT_NOT_LOCAL = "agent_not_local";
 export const AGENT_INACTIVE = "agent_inactive";
 /** 409: the stored key is not exactly `pending`. */
 export const AGENT_KEY_NOT_PENDING = "agent_key_not_pending";
-/** 409: another registration is in progress, or the row changed under this one. */
+/** 409: the agent's write lock stayed held or was held for too long, or the row changed under this registration. */
 export const REGISTRATION_CONFLICT = "registration_conflict";
 /** 503: the registration store is unavailable, or committed state could not be confirmed. */
 export const REGISTRATION_UNAVAILABLE = "registration_unavailable";

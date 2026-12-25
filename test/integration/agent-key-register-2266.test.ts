@@ -438,18 +438,22 @@ describe("flair#2266 — admin key registration on a pending Agent row", () => {
     const auditBefore = await countRows(`SELECT id FROM flair.AgentKeyRegistration WHERE agentId = '${concId}'`);
     const keyA = mkKey();
     const keyB = mkKey();
-    let loser: { status: number; body: any } | undefined;
+    let second: Promise<{ status: number; body: any }> | undefined;
     const { result: winner, paused } = await withPausedPoint(
       AGENT_KEY_REGISTER_PAUSE_POINT,
       () => registerAsAdmin(concId, keyA.pub),
       async () => {
-        loser = await registerAsAdmin(concId, keyB.pub);
+        // The second waits for the lock. The first is released inside the
+        // lock's hold limit (1500 ms), so it still registers.
+        second = registerAsAdmin(concId, keyB.pub);
+        await new Promise((r) => setTimeout(r, 300));
       },
     );
     expect(paused, "the pause point did not fire").toBe(true);
     expect(winner.status, JSON.stringify(winner.body)).toBe(200);
+    const loser = await second;
     expect(loser?.status).toBe(409);
-    expect(["agent_key_not_pending", "registration_conflict"]).toContain(String(loser?.body?.error));
+    expect(loser?.body?.error).toBe("agent_key_not_pending");
 
     const row = await rowIn("Agent", concId);
     expect([keyA.pub, keyB.pub]).toContain(row.publicKey);

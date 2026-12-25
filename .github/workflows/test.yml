@@ -1203,7 +1203,8 @@ jobs:
 
   # flair#3489 slices 1, 2b-i, 2b-ii, 2c-iii, 3 and 5 — the Agent write lock
   # integration file, the admin-mutation creation file, the first-use principal
-  # file, the Agent verbs' lock file, the ordinary PATCH's race file and the
+  # file, the Agent verbs' lock file, the DELETE and registration lock file, the
+  # PATCH's and the PUT's race files, the key rotation's lock file and the
   # federation merge's commit check file run on both Harper versions. The tests install
   # neither version: this job installs harper@<matrix> with `sfw npm install`
   # into its own prefix and points the lifecycle helper at it
@@ -1265,6 +1266,9 @@ jobs:
           creation_report="$RUNNER_TEMP/agent-admin-creation-${{ matrix.harper }}.xml"
           verb_report="$RUNNER_TEMP/agent-verb-lock-${{ matrix.harper }}.xml"
           race_report="$RUNNER_TEMP/agent-patch-race-${{ matrix.harper }}.xml"
+          delete_report="$RUNNER_TEMP/agent-delete-register-lock-${{ matrix.harper }}.xml"
+          put_race_report="$RUNNER_TEMP/agent-put-race-${{ matrix.harper }}.xml"
+          rotate_report="$RUNNER_TEMP/agent-rotate-key-lock-${{ matrix.harper }}.xml"
           merge_report="$RUNNER_TEMP/federation-merge-commit-check-${{ matrix.harper }}.xml"
           set +e
           bun test --reporter=junit --reporter-outfile="$first_use_report" test/integration/mcp-first-use-principal-3489.test.ts
@@ -1277,6 +1281,12 @@ jobs:
           verb_status=$?
           bun test --reporter=junit --reporter-outfile="$race_report" test/integration/agent-patch-race-2696.test.ts
           race_status=$?
+          bun test --reporter=junit --reporter-outfile="$delete_report" test/integration/agent-delete-register-lock-3489.test.ts
+          delete_status=$?
+          bun test --reporter=junit --reporter-outfile="$put_race_report" test/integration/agent-put-race-2696.test.ts
+          put_race_status=$?
+          bun test --reporter=junit --reporter-outfile="$rotate_report" test/integration/agent-rotate-key-lock-3151.test.ts
+          rotate_status=$?
           bun test --reporter=junit --reporter-outfile="$merge_report" test/integration/federation-merge-commit-check-3489.test.ts
           merge_status=$?
           set -e
@@ -1402,6 +1412,60 @@ jobs:
           node scripts/ci/check-agent-write-lane.mjs report "$race_report" \
             "(a) an administrator's role \"admin\" committed while the agent's PATCH naming role \"agent\" is paused stays committed" \
             "(b) an administrator's deactivation committed while the agent's PATCH is paused leaves the agent deactivated"
+          node scripts/ci/check-agent-write-lane.mjs report "$delete_report" \
+            "DELETE holds at agent-verb-after-read, own PATCH waits" \
+            "DELETE holds at agent-verb-before-commit, own PATCH waits" \
+            "own PATCH holds at agent-verb-after-read, DELETE waits" \
+            "own PATCH holds at agent-verb-before-commit, DELETE waits" \
+            "DELETE holds at agent-verb-after-read, status command waits" \
+            "DELETE holds at agent-verb-before-commit, status command waits" \
+            "status command holds at agent-admin-mutation-after-read, DELETE waits" \
+            "DELETE holds at agent-verb-after-read, registration waits" \
+            "DELETE holds at agent-verb-before-commit, registration waits" \
+            "registration holds at agent-key-register, DELETE waits" \
+            "registration holds at agent-key-register-commit, DELETE waits" \
+            "registration holds at agent-key-register-read-back, DELETE waits" \
+            "registration holds at agent-key-register, status command waits" \
+            "registration holds at agent-key-register-commit, status command waits" \
+            "registration holds at agent-key-register-read-back, status command waits" \
+            "status command holds at agent-admin-mutation-after-read, registration waits" \
+            "negative control: against an always-free lock build the second writer of every pair is admitted during the hold" \
+            "DELETE held 0 s before the key, own PATCH commits meanwhile" \
+            "DELETE held 11 s before the key, own PATCH commits meanwhile" \
+            "DELETE held 0 s before the key, status command commits meanwhile" \
+            "DELETE held 11 s before the key, status command commits meanwhile" \
+            "DELETE held 0 s before the key, registration commits meanwhile" \
+            "DELETE held 11 s before the key, registration commits meanwhile" \
+            "own PATCH held 0 s before the key, DELETE commits meanwhile" \
+            "own PATCH held 11 s before the key, DELETE commits meanwhile" \
+            "status command held 0 s before the key, DELETE commits meanwhile" \
+            "registration held 0 s before the key, DELETE commits meanwhile" \
+            "registration held 11 s before the key, DELETE commits meanwhile" \
+            "a stored row and an absent one answer 200, and the id is absent" \
+            "a row whose id is outside today's rule is removed" \
+            "a row another writer stores before the staged DELETE commits stands, and the answer is 409 without a fence" \
+            "a row stored at a version ahead of the clock is not removed, and the answer says so" \
+            "If-Match: a stale precondition removes nothing where Harper checks it, and the DELETE applies where the header is ignored" \
+            "DELETE without an id, with a query instead of one, and with a prefix is refused 400 and removes no row" \
+            "MQTT: an administrator's retained empty publish removes the one agent it names, and is refused when it names none" \
+            "an agent and a caller without credentials are refused, over HTTP and in process, and a trusted internal call removes the row" \
+            "an administrator whose role is removed while the DELETE of its own row waits is refused 403, and one whose row is gone is answered 200" \
+            "a DELETE whose hold expires answers 503 agent_busy and removes nothing" \
+            "a registration whose hold expires before its commit answers 409 registration_conflict, stores nothing, and a retry registers" \
+            "while the lock stays held, a DELETE answers 503 agent_busy, a registration 409 registration_conflict, and nothing changes" \
+            "a waiting DELETE or registration makes a non-administrator's PATCH answer agent_busy, and neither gives way to a waiting command" \
+            "a fenced id: a DELETE is admitted, a registration is refused until an administrator's recheck" \
+            "a registration whose key does not read back answers unconfirmed and marks the id, and a recheck clears the mark"
+          node scripts/ci/check-agent-write-lane.mjs report "$put_race_report" \
+            "(a) a deletion committed after the PUT's first read and before its re-read leaves the agent deleted" \
+            "agent-put:reject-invalid-kind-on-gone-target" \
+            "agent-put:reject-target-changed-to-surface" \
+            "agent-put-array:reject-failed-read" \
+            "agent-put-array:reject-failed-re-read" \
+            "(b) a key rotation committed after the PUT's first read and before its re-read keeps the rotated publicKey"
+          node scripts/ci/check-agent-write-lane.mjs report "$rotate_report" \
+            "(a) a second rotation of the same agent refuses while the first is paused; the lock is still held after the public-key write" \
+            "(b) two agents' keys in the SAME directory: agent-c rotates while agent-b holds its paused lock"
           node scripts/ci/check-agent-write-lane.mjs report "$merge_report" \
             "status: the change stands against an older record" \
             "promote: the change stands against an older record" \
@@ -1421,6 +1485,9 @@ jobs:
           if [ "$creation_status" -ne 0 ]; then exit "$creation_status"; fi
           if [ "$verb_status" -ne 0 ]; then exit "$verb_status"; fi
           if [ "$race_status" -ne 0 ]; then exit "$race_status"; fi
+          if [ "$delete_status" -ne 0 ]; then exit "$delete_status"; fi
+          if [ "$put_race_status" -ne 0 ]; then exit "$put_race_status"; fi
+          if [ "$rotate_status" -ne 0 ]; then exit "$rotate_status"; fi
           exit "$merge_status"
 
   test-integration-heavy:

@@ -15,17 +15,21 @@
  * decides: it admits only an admin and re-reads the row, failing closed on
  * absent evidence.
  *
- * The write runs under the per-agent lock (resources/key-lock.ts, the pairing
- * composition in resources/Federation.ts) inside ONE owned transaction
+ * The write runs under the per-agent write lock (resources/agent-write-lock.ts:
+ * an administrator's priority, the hold limit, and the outcome fence without an
+ * exemption) inside ONE owned transaction
  * (resources/request-transaction.ts): a fresh read, the exactly-`pending` /
  * local / non-deactivated checks, then the key, the private audit row and the
  * OrgEvent (`detail`: fingerprint; `refId` and `summary`: target id) are staged together, the COMMITTED Agent row is confirmed
  * (resources/write-back.ts) before the commit, and the stored key is read back
- * AFTER the commit. The lock serializes registrations for that agent within one
- * Harper process; raw operations-API writes and other processes do not take it.
+ * AFTER the commit, still under the lock. The lock serializes the writes of that
+ * agent that take it, within one Harper process; raw operations-API writes and
+ * other processes do not take it.
  * The post-commit read-back detects surviving differences in compared fields
  * or identity; a commit-time pending check is a follow-up.
- * The response is returned only when the read-back is equal.
+ * The response is returned only when the read-back is equal; an answer with
+ * outcome `unconfirmed` marks the id until an administrator's recheck reads a
+ * stored record or the server restarts.
  *
  * Accepted credentials: Basic admin or a verified Ed25519 agent with the admin
  * annotation. A Harper Bearer token is refused.
@@ -34,8 +38,7 @@ import { Resource, databases } from "harper";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveAgentAuth } from "./agent-auth.js";
-import { withKeyLock } from "./key-lock.js";
-import { agentLockKey } from "./agent-write-lock.js";
+import { markAgentWriteOutcomeUnknown, withAgentWriteLock } from "./agent-write-lock.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { CommittedRowChanged, confirmCommittedRow, verifyCommittedFields } from "./write-back.js";
 import { txnPausePoint } from "./txn-pause-point.js";
@@ -61,9 +64,8 @@ import {
   keyFingerprint,
 } from "../src/lib/agent-key-register.js";
 
-/** Attempts and spacing of the per-agent lock, mirroring the pairing claim. */
-const LOCK_ATTEMPTS = 40;
-const LOCK_WAIT_MS = 25;
+/** The hold limit passed before the commit began: the staged writes are discarded. */
+class HoldExpired extends Error {}
 
 const jsonRefusal = (status: number, error: string, message: string, outcome?: "conflict" | "unconfirmed"): Response =>
   new Response(JSON.stringify({ error, message, ...(outcome ? { outcome } : {}) }), { status, headers: { "content-type": "application/json" } });
@@ -140,13 +142,51 @@ export class AgentKeyRegister extends Resource {
     const fingerprint = await keyFingerprint(registered);
     const operator = operatorOf(req);
 
+    // Read the committed key back, still under the lock, so that no other holder
+    // can change the row first. Null when it is the key that was registered,
+    // otherwise the text of the `unconfirmed` answer.
+    const readBack = async (staged: { registrationId: string; updatedAt: string; basis: Record<string, any> }): Promise<string | null> => {
+      // Test-only: inert unless the fault-injection env opt-in is set and armed.
+      // Placed after the commit and before the read-back, so a test can commit a
+      // competing key change in between and assert the read-back refusal. A DIRECT
+      // string literal (flair#2382); it must stay equal to
+      // AGENT_KEY_REGISTER_READ_BACK_PAUSE_POINT, which the test arms.
+      const readBackPause = txnPausePoint("agent-key-register-read-back");
+      if (readBackPause) await readBackPause;
+
+      // The registration is NON-IDEMPOTENT: it transitions a pending key once and
+      // writes a fresh audit row per attempt. Re-planning from a fresh read is
+      // unsafe after an unconfirmed commit: it can write another audit row. This
+      // handler does not retry; a post-commit mismatch or an unreadable read-back
+      // is answered 503 with outcome `unconfirmed`. Its commit is
+      // confirmed by commit-specific evidence — the AgentKeyRegistration row this
+      // attempt wrote under `registrationId` — together with the staged Agent
+      // fields; value equality alone does not name the attempt that committed.
+      const readBackVerdict = await verifyCommittedFields(table, agentId, staged.basis, { publicKey: registered, updatedAt: staged.updatedAt });
+      let registrationRow: any;
+      let registrationReadable = true;
+      try {
+        registrationRow = await audit.get(staged.registrationId, {});
+      } catch {
+        registrationReadable = false;
+      }
+      if (readBackVerdict === "unreadable" || !registrationReadable) {
+        return "the committed key or its registration audit row could not be read back; the stored state is unconfirmed";
+      }
+      if (readBackVerdict !== "shown" || registrationRow == null || registrationRow.agentId !== agentId) {
+        return "the committed key could not be read back as this registration's row and audit; the stored state is unconfirmed";
+      }
+      return null;
+    };
+
+    let commitMayHaveBegun = false;
     let outcome;
     try {
-      outcome = await withKeyLock(
+      outcome = await withAgentWriteLock(
         table.primaryStore,
-        agentLockKey(agentId),
-        () =>
-          withOwnedTransaction(ctx, async (c: unknown) => {
+        agentId,
+        async (signal) => {
+          const staged = await withOwnedTransaction(ctx, async (c: unknown) => {
             // Fresh read inside the owned transaction.
             const stored = asRow(await table.get(agentId, c));
             if (stored === null) return { kind: "not-found" as const };
@@ -213,14 +253,34 @@ export class AgentKeyRegister extends Resource {
             // where a newer write can discard this write's effect (flair#2656).
             const commitPause = txnPausePoint("agent-key-register-commit");
             if (commitPause) await commitPause;
+            if (signal.aborted) throw new HoldExpired();
+            commitMayHaveBegun = true;
             return { kind: "registered" as const, registrationId, updatedAt: now, basis };
-          }),
-        LOCK_ATTEMPTS,
-        LOCK_WAIT_MS,
+          }).catch((err: unknown) => {
+            // Marked while the lock is held. HoldExpired is thrown before the commit may have begun.
+            if (commitMayHaveBegun && !(err instanceof CommittedRowChanged)) markAgentWriteOutcomeUnknown(agentId);
+            throw err;
+          });
+          if (staged.kind !== "registered") return staged;
+          const unconfirmed = await readBack(staged);
+          if (unconfirmed === null) return staged;
+          markAgentWriteOutcomeUnknown(agentId);
+          return { kind: "unconfirmed" as const, message: unconfirmed };
+        },
+        { admin: true, establishes: false },
       );
     } catch (err) {
       if (err instanceof CommittedRowChanged) {
         return jsonRefusal(409, REGISTRATION_CONFLICT, "the agent row changed while the key was being registered; nothing was changed", "conflict");
+      }
+      if (err instanceof HoldExpired) {
+        return jsonRefusal(409, REGISTRATION_CONFLICT, "the registration held the agent's write lock for too long; nothing was changed; retry");
+      }
+      if (commitMayHaveBegun) {
+        // A failed commit has marked the id under the lock; this is for a failure after it (the lock's release).
+        markAgentWriteOutcomeUnknown(agentId);
+        console.error("[agent-key-register] the registration's commit failed; its outcome is not known", { agentId, err });
+        return jsonRefusal(503, REGISTRATION_UNAVAILABLE, "the registration's commit failed; the stored state is unconfirmed", "unconfirmed");
       }
       // Constant format string + a structured data object (unsafe-formatstring).
       console.error("[agent-key-register] the registration transaction failed; nothing was changed", { agentId, err });
@@ -228,10 +288,13 @@ export class AgentKeyRegister extends Resource {
     }
 
     if (outcome.kind === "busy") {
-      return jsonRefusal(409, REGISTRATION_CONFLICT, "another registration of this agent is in progress; retry");
+      return jsonRefusal(409, REGISTRATION_CONFLICT, "another write to this agent is in progress; retry");
     }
     if (outcome.kind === "unavailable") {
       return jsonRefusal(503, REGISTRATION_UNAVAILABLE, "this instance's Agent store has no per-key lock, so the registration was refused");
+    }
+    if (outcome.kind === "outcome_unknown") {
+      return jsonRefusal(503, "write_outcome_unknown", `the outcome of an earlier write to this agent is not known; nothing was changed; run \`flair principal recheck -- ${agentId}\`, then retry`);
     }
 
     const value = outcome.value;
@@ -251,38 +314,8 @@ export class AgentKeyRegister extends Resource {
       return jsonRefusal(403, value.code, value.code === "surface_principal_dormant" ? SURFACE_PRINCIPAL_DORMANT_MESSAGE : PRINCIPAL_POLICY_INVALID_MESSAGE);
     }
 
-    // value.kind === "registered": read the committed key back and report the
-    // result ONLY when it is equal to the key that was registered.
-
-    // Test-only: inert unless the fault-injection env opt-in is set and armed.
-    // Placed after the commit and before the read-back, so a test can commit a
-    // competing key change in between and assert the read-back refusal. A DIRECT
-    // string literal (flair#2382); it must stay equal to
-    // AGENT_KEY_REGISTER_READ_BACK_PAUSE_POINT, which the test arms.
-    const readBackPause = txnPausePoint("agent-key-register-read-back");
-    if (readBackPause) await readBackPause;
-
-    // The registration is NON-IDEMPOTENT: it transitions a pending key once and
-    // writes a fresh audit row per attempt. Re-planning from a fresh read is
-    // unsafe after an unconfirmed commit: it can write another audit row. This
-    // handler does not retry; a post-commit mismatch or an unreadable read-back
-    // is answered 503 with outcome `unconfirmed`. Its commit is
-    // confirmed by commit-specific evidence — the AgentKeyRegistration row this
-    // attempt wrote under `registrationId` — together with the staged Agent
-    // fields; value equality alone does not name the attempt that committed.
-    const readBackVerdict = await verifyCommittedFields(table, agentId, value.basis, { publicKey: registered, updatedAt: value.updatedAt });
-    let registrationRow: any;
-    let registrationReadable = true;
-    try {
-      registrationRow = await audit.get(value.registrationId, {});
-    } catch {
-      registrationReadable = false;
-    }
-    if (readBackVerdict === "unreadable" || !registrationReadable) {
-      return jsonRefusal(503, REGISTRATION_UNAVAILABLE, "the committed key or its registration audit row could not be read back; the stored state is unconfirmed", "unconfirmed");
-    }
-    if (readBackVerdict !== "shown" || registrationRow == null || registrationRow.agentId !== agentId) {
-      return jsonRefusal(503, REGISTRATION_UNAVAILABLE, "the committed key could not be read back as this registration's row and audit; the stored state is unconfirmed", "unconfirmed");
+    if (value.kind === "unconfirmed") {
+      return jsonRefusal(503, REGISTRATION_UNAVAILABLE, value.message, "unconfirmed");
     }
     return new Response(
       JSON.stringify({ agentId, publicKey: registered, updatedAt: value.updatedAt, registrationId: value.registrationId }),

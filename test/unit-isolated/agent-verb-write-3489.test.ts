@@ -1,7 +1,7 @@
 /**
  * agent-verb-write-3489.test.ts — the answers of resources/agent-verb-write.ts
  * that a real Harper does not produce on demand: an operation that settles
- * without storing anything, a write of the values already stored, a commit that
+ * without storing anything, a removal that leaves the id stored, a write of the values already stored, a commit that
  * fails, and a commit without a numeric version; what a refusal that staged a
  * write does; and when a call on a context with an open section waits or
  * throws. The other answers are pinned
@@ -87,6 +87,40 @@ test("a commit without a numeric version answers 409 stored_row_changed and stor
     expect(await response.json()).toEqual({ error: "stored_row_changed" });
     expect(rows.get(id).runtime).toBe("before");
     expect(agentWriteOutcomeUnknown(id)).toBe(false);
+  }
+});
+
+test("a removal answers done only when the id is absent afterwards, and removes a row that changed since the read", async () => {
+  const cases = [
+    { name: "removed", stored: true, remove: true, answer: null },
+    { name: "absent before", stored: false, remove: true, answer: null },
+    { name: "a changed row, removed", stored: true, changed: true, remove: true, answer: null },
+    { name: "kept as it was", stored: true, remove: false, answer: [500, "agent_write_not_applied"] },
+    { name: "stored anew", stored: true, remove: false, replaced: true, answer: [409, "stored_row_changed"] },
+  ];
+  for (const { name, stored, changed, remove, replaced, answer } of cases) {
+    const id = `removal-${name}`;
+    const rows = new Map<string, any>(stored ? [[id, { id, runtime: "before" }]] : []);
+    const double = agentVerbDouble(rows);
+    (globalThis as any).transaction = double.transaction;
+    const result = await writeAgentVerb(
+      { context: {}, store: double.store, table: { get: async () => null }, id, admin: true, establishes: true, removes: true },
+      async () => {
+        const operation = double.stage(id, { id, runtime: "after" });
+        if (changed) operation.entry = { key: id, value: { id, runtime: "changed" }, version: 9 };
+        if (!replaced) operation.commit = () => { if (remove) rows.delete(id); };
+        return { kind: "written" as const, value: true };
+      },
+    );
+    if (answer === null) {
+      expect(result, name).toEqual({ kind: "done", value: true });
+    } else {
+      expect(result.kind, name).toBe("refusal");
+      const { response } = result as { response: Response };
+      expect([response.status, await response.json()], name).toEqual([answer[0], { error: answer[1] }]);
+    }
+    expect(rows.has(id), name).toBe(!remove);
+    expect(agentWriteOutcomeUnknown(id), name).toBe(false);
   }
 });
 

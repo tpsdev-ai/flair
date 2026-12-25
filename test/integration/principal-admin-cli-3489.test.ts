@@ -853,7 +853,11 @@ describe("a create held past the waiter budget is refused, not admitted (slice 2
       releasePoint("agent-key-register");
       released = true;
       const registered = await registration;
-      expect(registered.status, `registration answered ${registered.status}`).toBe(200);
+      // The registration overran the lock's 1500 ms hold limit, so it registers
+      // nothing.
+      expect(registered.status, `registration answered ${registered.status}`).toBe(409);
+      expect((await registered.json() as any).error).toBe("registration_conflict");
+      expect(await routedRows(id)).toEqual([before]);
     } finally {
       if (!released) releasePoint("agent-key-register");
     }

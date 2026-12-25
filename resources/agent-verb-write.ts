@@ -25,19 +25,22 @@
  *      and value), and only when it is newer than the entry stored there.
  *      Harper runs the operation once inside that write's call and again after a
  *      conflict, each time on the row it finds then; the guard checks every run.
+ *      A removal (`removes`) has no guard: whatever is stored under the id may go.
  *   6. `commitMayHaveBegun` last: before it, a failure wrote nothing; after it,
  *      the outcome may be unknown, so the id is fenced.
  *   7. After settlement the stored row is read again, outside both
  *      transactions: still the row read in step 3 means the write was not
- *      applied (a known outcome, no fence).
+ *      applied (a known outcome, no fence). A removal succeeds only when the id is
+ *      absent then; another row there answers the guard's 409.
  *   8. The key is held until the transaction has settled, on every path.
  *
  * What the verbs decide again under the key: whether a caller admitted as an
  * administrator from its own stored row, writing that row, is still an active
  * administrator, because the lock would otherwise change that outcome. If not,
  * a PATCH goes on as a non-administrator's (so a deactivated caller still stores
- * its other fields, but not `status`), and a PUT, a home stamp or a write-back
- * is refused 403. Not decided again: the authority over another agent's row,
+ * its other fields, but not `status`), and a PUT, a home stamp or a write-back is
+ * refused 403. So is a DELETE, unless that row is gone by then: there is nothing
+ * left to remove. Not decided again: the authority over another agent's row,
  * which is fixed at admission. Of two changes of the same field under the key,
  * the one that takes the key last stands, whichever request arrived first.
  *
@@ -53,8 +56,8 @@
  *
  * Census rule: a file that calls `withAgentWriteLock` calls no Agent verb,
  * except Agent.ts through this helper. No MQTT route resolves to Agent.patch;
- * PUT is reached by retained publishes, so it throws this helper's refusals,
- * except its own 404, which it returns (see Agent.put).
+ * PUT and DELETE are reached by retained publishes, so they throw this helper's
+ * refusals, except PUT's own 404, which it returns (see Agent.put).
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { WriteJournal } from "./write-journal.js";
@@ -77,6 +80,8 @@ export interface AgentVerbWriteOptions {
   readonly admin: boolean;
   /** The fence exemption: true only for an administrator's write that sets a known state. */
   readonly establishes: boolean;
+  /** The verb removes the row, whatever its version: no commit guard, and success needs the id absent afterwards. */
+  readonly removes?: boolean;
 }
 
 /** The row the helper read under the key; every decision input is taken from it. */
@@ -216,7 +221,7 @@ export async function writeAgentVerb<T>(
   await prior;
   const frame: SectionFrame = { context, live: true, parent: sectionChain.getStore() ?? null };
   try {
-    const outcome = await sectionChain.run(frame, () => withAgentWriteLock(store, id, (signal) => runVerb({ context, store, table, id, decide, signal }), {
+    const outcome = await sectionChain.run(frame, () => withAgentWriteLock(store, id, (signal) => runVerb({ context, store, table, id, removes: options.removes === true, decide, signal }), {
       admin,
       establishes,
     }));
@@ -236,11 +241,12 @@ async function runVerb<T>(
     store: any;
     table: any;
     id: string | number;
+    removes: boolean;
     decide: (fresh: AgentVerbRead) => Promise<AgentVerbDecision<T>>;
     signal: AbortSignal;
   },
 ): Promise<AgentVerbResult<T>> {
-  const { context, store, table, id, decide, signal } = args;
+  const { context, store, table, id, removes, decide, signal } = args;
   let commitMayHaveBegun = false;
   let basis: AgentVerbRead = { present: false, row: null, version: "" };
   try {
@@ -274,8 +280,8 @@ async function runVerb<T>(
         const keys = staged.map((entry) => String(entry.operation.key)).join(", ");
         throw new Error(`agent verb write: expected one staged Agent operation, for id ${String(id)}; found ${staged.length} (${keys})`);
       }
-      guardCommit(staged[0], basis);
-      // Test-only: the staged write is guarded; a competing write commits now.
+      if (!removes) guardCommit(staged[0], basis);
+      // Test-only: the write is staged (and guarded); a competing write commits now.
       const guardPause = txnPausePoint("agent-verb-before-commit");
       if (guardPause) await guardPause;
       if (signal.aborted) throw new ExpiredHold();
@@ -286,7 +292,10 @@ async function runVerb<T>(
     if (staged.kind === "refused") return refusalOf<T>(staged.response);
     // The settlement check is uncached and outside both transactions.
     const settled = await store.getEntry(id, { uncachedRead: true });
-    if (sameEntry(basis, settled)) return refusalOf<T>("agent_write_not_applied");
+    const removed = removes && !readOf(settled).present;
+    if (!removed && sameEntry(basis, settled)) return refusalOf<T>("agent_write_not_applied");
+    // The id is stored after a removal: another write put or kept a row there.
+    if (removes && !removed) return refusalOf<T>("stored_row_changed");
     return { kind: "done", value: staged.value };
   } catch (error) {
     // The guard's 409 first — before it would be mistaken for a fence.

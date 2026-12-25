@@ -28,7 +28,7 @@ type Kind =
   | "sql-write" | "federation-receive" | "admin-mutation-client" | "creation-client" | "rotation-client" | "removal-client";
 
 /** Writers the scanner cannot see, inventoried by hand. */
-type DeclaredKind = "inherited-delete" | "delegated-write";
+type DeclaredKind = "delegated-write";
 
 interface Row { file: string; kind: Kind; sites: number; label: string; status: string }
 interface DeclaredRow { file: string; kind: DeclaredKind; sites: number; label: string; status: string; detection: "declared-not-detected" }
@@ -157,9 +157,10 @@ const TABLE: Row[] = [
   { file: "resources/Agent.ts", kind: "super-post", sites: 1, label: "POST", status: "pending-slice-3" },
   { file: "resources/Agent.ts", kind: "super-put", sites: 2, label: "PUT (both forms) through the verb helper", status: "converted-slice-3" },
   { file: "resources/Agent.ts", kind: "super-patch", sites: 2, label: "ordinary PATCH through the verb helper, and the non-object body's unanswered passthrough", status: "converted-slice-3" },
+  { file: "resources/Agent.ts", kind: "super-delete", sites: 1, label: "DELETE through the verb helper", status: "converted-slice-3" },
   { file: "resources/Agent.ts", kind: "agent-table-update", sites: 2, label: "home-stamp and principal write-back PATCH, through the verb helper", status: "converted-slice-3" },
   { file: "resources/AgentSeed.ts", kind: "raw", sites: 1, label: "seed write", status: "pending-slice-4" },
-  { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration", status: "pending-slice-3" },
+  { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration, with the hold limit, the priority and the fence", status: "converted-slice-3" },
   { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included): takes no lock, checks the row it read at its commit", status: "converted-slice-5" },
   { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 0, label: "MCP principal create (now agent-create.ts)", status: "converted-slice-2c-iii" },
@@ -189,7 +190,6 @@ const TABLE: Row[] = [
 
 /** Not matched by any pattern above: listed so the inventory names them, not checked against the source. */
 const DECLARED: DeclaredRow[] = [
-  { file: "resources/Agent.ts", kind: "inherited-delete", sites: 1, label: "DELETE inherited from Harper (allowDelete)", status: "pending-slice-3", detection: "declared-not-detected" },
   { file: "resources/in-process-api.ts", kind: "delegated-write", sites: 2, label: "admin agent create and put through the Agent resource's POST", status: "pending-slice-3", detection: "declared-not-detected" },
 
   { file: "src/lib/agent-home.ts", kind: "delegated-write", sites: 1, label: "home-stamp PATCH over REST, retried on 503 agent_busy and 409 stored_row_changed", status: "converted-slice-3", detection: "declared-not-detected" },
@@ -218,11 +218,13 @@ const CONVERTED_SLICE_2B_I = [
   "src/commands/import.ts\u0000creation-client",
 ];
 
-/** The (file, kind) keys slice 3 converts: PATCH, PUT, the home stamp and the write-back. */
+/** The (file, kind) keys slice 3 converts: PATCH, PUT, DELETE, the home stamp, the write-back and registration. */
 const CONVERTED_SLICE_3 = [
   "resources/Agent.ts\u0000super-patch",
   "resources/Agent.ts\u0000super-put",
+  "resources/Agent.ts\u0000super-delete",
   "resources/Agent.ts\u0000agent-table-update",
+  "resources/AgentKeyRegister.ts\u0000agent-table-update",
 ];
 
 /** The (file, kind) keys slice 2b-ii converts. */
@@ -367,8 +369,8 @@ await databases.flair.Agent.put({ id: "writer" }); /* trailing comment */`;
 /**
  * Three ways to a verb of the Agent RESOURCE: a `super` verb, the registered
  * resource through `.resources.get("Agent")`, or its module. A call through
- * `getMatch` or resources/in-process-api.ts is not seen. The resource's PATCH
- * and PUT take the lock themselves; POST and DELETE are to follow. Not the raw
+ * `getMatch` or resources/in-process-api.ts is not seen. The resource's PATCH,
+ * PUT and DELETE take the lock themselves; POST is to follow. Not the raw
  * table's verbs: they take no lock, and the table above counts them.
  */
 const AGENT_RESOURCE_VERB_RE = /super\.(?:post|put|patch|delete)\s*\(|\.resources\.get\(\s*["'`]Agent["'`]\s*\)|["'`](?:\.{1,2}\/)+(?:resources\/)?Agent\.(?:js|ts)["'`]/;
@@ -377,8 +379,8 @@ const AGENT_RESOURCE_VERB_RE = /super\.(?:post|put|patch|delete)\s*\(|\.resource
 function lockHolderVerb(file: string, source: string): string | null {
   const src = stripComments(source);
   if (!/(?:withAgentWriteLock|writeAgentVerb)\s*[(<]/.test(src)) return null;
-  // Agent.ts is exempt: its PATCH and PUT run `super.patch` and `super.put`
-  // inside the helper's decision callback. Its POST, and a PATCH whose body is
+  // Agent.ts is exempt: its PATCH, PUT and DELETE run their `super` verb inside
+  // the helper's decision callback. Its POST, and a PATCH whose body is
   // not an object, call `super` without the lock.
   if (file === "resources/Agent.ts") return null;
   return src.match(AGENT_RESOURCE_VERB_RE)?.[0] ?? null;

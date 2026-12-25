@@ -492,10 +492,11 @@ fallback is described under the outcomes below.
     made", because each has a server site after a write was staged or
     committed. A server-confirmed unknown write outcome (`503
     write_outcome_unknown`) is reported the same way. The fence
-    behind it is worker-local: it permits status writes and removal, blocks promotion, can
-    disappear when that worker terminates, and is cleared when a recheck on
-    that worker reads the matching row, whether or not its answer then reaches
-    the CLI. Failing to confirm an answer does not by itself create one.
+    behind it is worker-local: it permits status writes and removal, blocks
+    promotion and key registration, can disappear when that worker terminates,
+    and is cleared when a recheck on that worker reads the matching row,
+    whether or not its answer then reaches the CLI. Failing to confirm an answer
+    does not by itself create one.
 - An ordinary `PATCH /Agent/<id>` decides under the same per-id lock the
   administrator commands take: the caller's verdict is resolved once before
   the lock, the row is read again inside a transaction the handler owns, and
@@ -525,15 +526,17 @@ fallback is described under the outcomes below.
   with its refusal and the others are stored. An element whose id has no record,
   or is outside the agent-id rule, is not stored either, and the request can
   still answer 200.
-- The lock covers one Harper process. DELETE, POST, the operations API and a
-  federation merge write without it; key registration takes it, but not the
-  fence or the administrator priority. A federation merge checks the stored row
-  at its commit instead, for every table it syncs except Presence: it writes a
-  record only over the row it read. When that row changed, the merge decides
-  the record once more on the row stored now, within the record's 5-second
-  deadline, and the later `updatedAt` stands. When the row changed again, or was
-  removed, the record is skipped as `merge_target_changed`; a removed row is not
-  created again by that decision.
+- The lock covers one Harper process. POST, the operations API and a federation
+  merge write without it. `DELETE /Agent/<id>` and key registration take it, with
+  an administrator's priority and the hold limit. An administrator's DELETE is
+  admitted on a fenced id; a registration is refused there until
+  `flair principal recheck <id>` reads a stored record or the server restarts.
+  A federation merge checks the stored row at its commit instead, for every
+  table it syncs except Presence: it writes a record only over the row it read.
+  When that row changed, the merge decides the record once more on the row
+  stored now, within the record's 5-second deadline, and the later `updatedAt`
+  stands. When the row changed again, or was removed, the record is skipped as
+  `merge_target_changed`; a removed row is not created again by that decision.
 - When a change made without the lock commits between the read and the
   commit of a PATCH, a PUT, a home stamp or a write-back, that request answers
   `409 stored_row_changed`, or `503 agent_busy` when it has held the lock for
