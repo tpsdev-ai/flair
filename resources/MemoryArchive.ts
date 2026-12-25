@@ -109,6 +109,7 @@ async function rereadAndMerge(
   persistedBasis: unknown,
   archived: boolean,
   callerId: string,
+  claimedClient: unknown,
 ): Promise<Record<string, unknown> | Response> {
   const reread = await Memory.get(id, c);
   const rereadRefusal = asResponse(reread);
@@ -125,6 +126,8 @@ async function rereadAndMerge(
     ...reread,
     archived,
     updatedAt: new Date().toISOString(),
+    // Memory's PUT records it in the provenance; no such field is stored.
+    claimedClient,
   };
   if (archived) {
     // archivedBy is set by the caller. Memory's shared locked PUT body
@@ -154,7 +157,7 @@ export class MemoryArchive extends Resource {
   }
 
   async post(data: any) {
-    const { id, action } = data || {};
+    const { id, action, claimedClient } = data || {};
     if (!id) return json(400, { error: "id required" });
     if (action !== "basement" && action !== "restore") {
       return json(400, { error: "action must be 'basement' or 'restore'" });
@@ -191,7 +194,7 @@ export class MemoryArchive extends Resource {
     // write yet).
     if (rowIsSkill(persistedBasis)) {
       return await withOwnedTransaction(ctx, async (c) => {
-        const merged = await rereadAndMerge(id, c, persistedBasis, archived, auth.agentId);
+        const merged = await rereadAndMerge(id, c, persistedBasis, archived, auth.agentId, claimedClient);
         if (merged instanceof Response) return merged;
         const result = await Memory.put(merged, c);
         return asResponse(result) ?? result;
@@ -218,7 +221,7 @@ export class MemoryArchive extends Resource {
         // refused (409); a read refusal keeps its own status, and a missing row
         // returns 404.
         const c = lockedTransactionContext(tx);
-        const merged = await rereadAndMerge(id, c, persistedBasis, archived, auth.agentId);
+        const merged = await rereadAndMerge(id, c, persistedBasis, archived, auth.agentId, claimedClient);
         if (merged instanceof Response) return merged;
         // Memory.put()'s write body, joined to this transaction: it checks the
         // stored row's owner, so a non-admin caller cannot flip another agent's

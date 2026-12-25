@@ -1519,7 +1519,7 @@ export default {
             const client = clientFor(ctx.agentId);
             // #1970: validate the supersede id and build its path BEFORE the
             // primary write, so a refused id (a URL path dot-segment) can never
-            // let a request out first. The SAME built path is reused for the PUT.
+            // let a request out first. The SAME built path is reused for the PATCH.
             const supersedePath = supersedes ? `/Memory/${encodeRecordId(supersedes)}` : null;
             // D11: no hand-built id. The client's canonical UUID path owns
             // memory ids (`agentId-<uuid>`), so two writes in the same
@@ -1538,12 +1538,10 @@ export default {
               try {
                 const old = await client.memory.get(supersedes);
                 if (old) {
-                  await client.request("PUT", supersedePath, {
-                    ...old,
-                    archived: true,
-                    archivedAt: new Date().toISOString(),
-                    supersededBy: memId,
-                  });
+                  // flair#3524: only what the close changes; a change made since the read stays. `updatedAt` is for
+                  // a server up to v0.64.0, which does not stamp it on this PATCH; federation compares it.
+                  const now = new Date().toISOString();
+                  await client.request("PATCH", supersedePath, { archived: true, archivedAt: now, updatedAt: now });
                   supersedeClosed = true;
                 } else {
                   supersedeClosed = "not-found";

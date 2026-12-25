@@ -1478,7 +1478,7 @@ describe("slice 2 — capture normalisation, ids and outcomes", () => {
       if (call.method === "GET" && call.url.includes(`/Memory/${oldId}`)) {
         return { status: 200, body: { id: oldId, content: "old", agentId: "A" } };
       }
-      if (call.method === "PUT" && call.url.includes(`/Memory/${oldId}`)) {
+      if (call.method === "PATCH" && call.url.includes(`/Memory/${oldId}`)) {
         return { status: 500, body: { error: "boom" } };
       }
       return { status: 200, body: {} };
@@ -1490,6 +1490,25 @@ describe("slice 2 — capture normalisation, ids and outcomes", () => {
     expect(res.details.written).toBe(true);
     expect(res.details.supersedeClosed).toBe(false);
     expect(res.details.errors.length).toBe(1);
+  });
+
+  test("flair#3524: a 409 for a memory that changed meanwhile says what to do next, for the close and for the write", async () => {
+    writeKey("A");
+    const plugin = await loadPlugin();
+    const oldId = "A-old-target";
+    const outcomes: unknown[] = [];
+    for (const refused of ["PATCH", "PUT"]) {
+      installFetchStub((call) => {
+        if (call.method === refused) return { status: 409, body: { error: "stored_row_changed" } };
+        return { status: 200, body: call.method === "GET" ? { id: oldId, content: "old", agentId: "A" } : {} };
+      });
+      const api = createMockApi();
+      plugin.register(api as any);
+      const { details } = await api._resolveTool("memory_store", { agentId: "A" }).execute("1", { text: "remember this", supersedes: oldId });
+      outcomes.push([details.written, details.supersedeClosed, details.errors]);
+    }
+    const told = expect.stringContaining('409: The memory changed during this write. Read it again before you repeat the write. {"error":"stored_row_changed"}');
+    expect(outcomes).toEqual([[true, false, [told]], [false, false, [told]]]);
   });
 });
 
@@ -2952,7 +2971,7 @@ describe("slice 2 round 2 — tombstone, bounds and failed primary writes", () =
     expect(res.details.written).toBe(false);
     expect(res.details.errors.length).toBe(1);
     expect(res.details.supersedeClosed).toBe(false);
-    expect(calls.filter((c) => c.method === "PUT" && c.url.includes("/Memory/old-target")).length).toBe(0);
+    expect(calls.filter((c) => c.method !== "GET" && c.url.includes("/Memory/old-target")).length).toBe(0);
   });
 
   test("F4: a THROWING primary write reports written:false with the error, and no supersede-close", async () => {
@@ -2968,7 +2987,7 @@ describe("slice 2 round 2 — tombstone, bounds and failed primary writes", () =
     const res = await store.execute("1", { text: "remember this", supersedes: "old-target" });
     expect(res.details.written).toBe(false);
     expect(res.details.errors.join(" ")).toMatch(/network down/);
-    expect(calls.filter((c) => c.method === "PUT" && c.url.includes("/Memory/old-target")).length).toBe(0);
+    expect(calls.filter((c) => c.method !== "GET" && c.url.includes("/Memory/old-target")).length).toBe(0);
   });
 
   test("#1970: a superseded id with reserved URL characters reaches the wire as ONE encoded path segment", async () => {
@@ -2986,9 +3005,10 @@ describe("slice 2 round 2 — tombstone, bounds and failed primary writes", () =
     expect(res.details.supersedeClosed).toBe(true);
 
     const encoded = `/Memory/${encodeURIComponent(oldId)}`;
-    const closePut = calls.find((c) => c.method === "PUT" && new URL(c.url).pathname === encoded);
-    expect(closePut).toBeTruthy(); // assertion: the supersede-close PUT path is the encoded id
-    const u = new URL(closePut!.url);
+    const closes = calls.filter((c) => c.method !== "GET" && new URL(c.url).pathname === encoded);
+    // Only what the close changes: a change made after the read stays (flair#3524).
+    expect(closes.map((c) => [c.method, c.body])).toEqual([["PATCH", { archived: true, archivedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), updatedAt: closes[0].body.archivedAt }]]);
+    const u = new URL(closes[0].url);
     expect(u.pathname.split("/").filter(Boolean).length).toBe(2); // assertion: /Memory/<one segment>
     expect(u.search).toBe("");
     expect(u.hash).toBe("");

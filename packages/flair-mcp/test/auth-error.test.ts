@@ -141,3 +141,20 @@ describe("classifyError reports an authority-guard refusal as a refused field (f
     );
   });
 });
+
+/** flair#3524 — the text of flair-client for a memory that changed during a write reaches the tool's answer. */
+describe("classifyError for a 409", () => {
+  test("a memory that changed during the write: what to do next, then the server's body", () => {
+    const body = JSON.stringify({ error: "stored_row_changed", message: "Memory row did not match the expected state" });
+    for (const method of ["PATCH", "PUT"]) {
+      expect(classifyError(new FlairError(method, "/Memory/a%3Ab%20c", 409, body), "http://127.0.0.1:19926"))
+        .toBe(`http_error (409): The memory changed during this write. Read it again before you repeat the write. ${body}`);
+    }
+  });
+
+  test("any other answer is the status and the body, also a body with its own arrows and lines", () => {
+    for (const [status, body] of [[409, '{"error":"skill_head_missing"}'], [404, "a → 409: b\nc"]] as const) {
+      expect(classifyError(new FlairError("PATCH", "/Memory/mem-1", status, body), "http://127.0.0.1:19926")).toBe(`http_error (${status}): ${body}`);
+    }
+  });
+});
