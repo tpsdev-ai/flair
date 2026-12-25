@@ -4,7 +4,8 @@
  * `allowArrayObjects` is enabled.
  */
 import { describe, expect, test } from "bun:test";
-import { BODY_MUST_BE_OBJECT_ERROR, bodyMustBeObject, guardObjectBody } from "../../resources/object-body-guard";
+import { runInNewContext } from "node:vm";
+import { BODY_MUST_BE_OBJECT_ERROR, bodyMustBeObject, guardObjectBody, refuseNonPlainBody } from "../../resources/object-body-guard";
 
 /** The refusal's `error` field, read from its JSON body. */
 async function errorOf(res: Response): Promise<string> {
@@ -55,6 +56,31 @@ describe("guardObjectBody — arrays of records are admitted when allowArrayObje
     expect(guardObjectBody([{ id: "a" }, "b"], { allowArrayObjects: true })!.status).toBe(400);
     expect(guardObjectBody([null], { allowArrayObjects: true })!.status).toBe(400);
     expect(guardObjectBody([["nested"]], { allowArrayObjects: true })!.status).toBe(400);
+  });
+});
+
+describe("refuseNonPlainBody", () => {
+  class Tag { value = { id: "a" }; }
+
+  test("a plain object, also one of another realm or without a prototype, and a list of them pass", () => {
+    const bare = Object.assign(Object.create(null), { id: "a" });
+    for (const body of [{}, { id: "a" }, JSON.parse('{"__proto__": 1}'), bare, runInNewContext("({ id: 'a' })")]) {
+      expect(refuseNonPlainBody(body)).toBeNull();
+      expect(refuseNonPlainBody([body, {}])).toBeNull();
+    }
+    expect(refuseNonPlainBody([])).toBeNull();
+    expect(refuseNonPlainBody(runInNewContext("[{ id: 'a' }]"))).toBeNull();
+  });
+
+  test("anything else is refused, also as an element of a list", async () => {
+    const others = [undefined, null, "text", 7, 7n, true, new Map([["id", "a"]]), new Set(), new Date(), /a/, new Error("a"), Buffer.from("a"), new Float32Array(1), new Tag(), [{}], runInNewContext("new Map()")];
+    for (const other of others) {
+      for (const body of Array.isArray(other) ? [[other]] : [other, [other], [{}, other]]) {
+        const refusal = refuseNonPlainBody(body);
+        expect(refusal?.status, String(other)).toBe(400);
+        expect(await errorOf(refusal!)).toBe(BODY_MUST_BE_OBJECT_ERROR);
+      }
+    }
   });
 });
 

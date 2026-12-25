@@ -35,13 +35,16 @@ const sfx = randomUUID().slice(0, 8);
 const mkAgent = (name: string) => ({ id: `${name}-${sfx}`, keys: nacl.sign.keyPair() });
 const owner = mkAgent("agent-a");
 const other = mkAgent("agent-b");
+const boss = mkAgent("agent-admin");
 const SUB = `subject-${sfx}`;
+const BOSS_SUB = `subject-admin-${sfx}`;
 const HOST_SOURCE = { v: 1 as const, host: "openclaw", kind: "run", id: "run-1a2b3c4d" };
 
 let harper: HarperInstance;
 const dirs: string[] = [];
 let pauseDir = "";
 let client: FlairClient;
+let bossClient: FlairClient;
 
 const adminAuth = () => `Basic ${btoa(`${harper.admin.username}:${harper.admin.password}`)}`;
 
@@ -60,18 +63,19 @@ const rows = (table: string, attribute: string, value: string): Promise<any[]> =
   op({ operation: "search_by_value", database: "flair", table, search_attribute: attribute, search_value: value, get_attributes: ["*"] });
 const stored = async (id: string): Promise<any> => (await rows("Memory", "id", id))[0];
 
-/** One tools/call through the shipped mcpHandler as the owner, with a token of `clientId` when one is given. */
-async function mcpTool(name: string, args: Record<string, unknown>, clientId?: string): Promise<{ isError: boolean; answer: any }> {
+/** One tools/call through the shipped mcpHandler as the owner, or the agent of `sub`, with a token of `clientId` when one is given. */
+async function mcpTool(name: string, args: Record<string, unknown>, clientId?: string, sub = SUB): Promise<{ isError: boolean; answer: any }> {
   const res = await fetch(`${harper.httpURL}/AgentFleet/`, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: adminAuth() },
     body: JSON.stringify({
-      op: "mcpRpc", sub: SUB, scope: "memory:write", clientId,
+      op: "mcpRpc", sub, scope: "memory:write", clientId,
       rpc: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
     }),
     signal: AbortSignal.timeout(40_000),
   });
-  const result = JSON.parse(await res.text()).value?.rpc?.result;
-  expect(result, `${name}: no result`).toBeDefined();
+  const text = await res.text();
+  const result = JSON.parse(text).value?.rpc?.result;
+  expect(result, `${name}: no result: ${text.slice(0, 300)}`).toBeDefined();
   return { isError: result.isError, answer: result.structuredContent };
 }
 
@@ -146,17 +150,23 @@ beforeAll(async () => {
   for (const url of [new URL(harper.httpURL), new URL(harper.opsURL)]) {
     if (url.hostname !== "127.0.0.1" || PROTECTED_PORTS.has(url.port)) throw new Error(`refusing ${url.href}: not this file's own Harper`);
   }
-  await insert("Agent", [owner, other].map((a) => ({
-    id: a.id, name: a.id, kind: "agent", role: "agent", status: "active", publicKey: Buffer.from(a.keys.publicKey).toString("base64"), createdAt: SEEDED_AT,
+  await insert("Agent", [owner, other, boss].map((a) => ({
+    id: a.id, name: a.id, kind: "agent", role: a === boss ? "admin" : "agent", status: "active", publicKey: Buffer.from(a.keys.publicKey).toString("base64"), createdAt: SEEDED_AT,
   })));
-  const keyPath = join(await temp("keys"), `${owner.id}.key`);
-  writeFileSync(keyPath, Buffer.from(owner.keys.secretKey.slice(0, 32)));
-  chmodSync(keyPath, 0o600);
-  client = new FlairClient({ agentId: owner.id, url: harper.httpURL, keyPath, timeoutMs: 40_000 });
-  await provisionIdpIdentityMapping({
-    opsPortOrUrl: Number(new URL(harper.opsURL).port), adminUser: harper.admin.username, adminPass: harper.admin.password,
-    principal: owner.id, principalKind: "agent", idpProvider: "github", idpSubject: SUB,
-  });
+  const keys = await temp("keys");
+  const clientOf = (agent: typeof owner) => {
+    const keyPath = join(keys, `${agent.id}.key`);
+    writeFileSync(keyPath, Buffer.from(agent.keys.secretKey.slice(0, 32)));
+    chmodSync(keyPath, 0o600);
+    return new FlairClient({ agentId: agent.id, url: harper.httpURL, keyPath, timeoutMs: 40_000 });
+  };
+  [client, bossClient] = [clientOf(owner), clientOf(boss)];
+  for (const [principal, idpSubject] of [[owner.id, SUB], [boss.id, BOSS_SUB]]) {
+    await provisionIdpIdentityMapping({
+      opsPortOrUrl: Number(new URL(harper.opsURL).port), adminUser: harper.admin.username, adminPass: harper.admin.password,
+      principal, principalKind: "agent", idpProvider: "github", idpSubject,
+    });
+  }
   // The embedding model is loaded before a write is held.
   await untilProviderAnswers(() => client.memory.write("a first memory", { id: `mem-${sfx}-0` }));
 }, HARPER_START_BUDGET_MS + 60_000);
@@ -305,5 +315,43 @@ describe("archive and restore", () => {
     const theirs = { visibility: "private", tags: ["theirs"], metadata: JSON.stringify({ theirs: 2 }), usageCount: 9 };
     await withChange(() => client.request("PATCH", `/Memory/${id}`, { archived: true, archivedAt: SEEDED_AT, updatedAt: SEEDED_AT }), () => change(id, theirs));
     expect(await stored(id)).toMatchObject({ ...theirs, content: `the first text of ${id}`, archived: true, archivedAt: expect.any(String) });
+  }, 60_000);
+});
+
+describe("a memory that is deleted between the read and the write", () => {
+  const drop = (id: string) => op({ operation: "delete", database: "flair", table: "Memory", ids: [id] });
+
+  for (const caller of ["its owner", "an administrator"]) {
+    const by = () => (caller === "its owner" ? client : bossClient);
+
+    test(`flair-client update() by ${caller} answers 404 and stores nothing`, async () => {
+      const id = await seed();
+      expect((await failure(withChange(() => by().memory.update(id, "the second text"), () => drop(id)))).status).toBe(404);
+      expect(await stored(id)).toBeUndefined();
+    }, 60_000);
+
+    test(`built-in memory_update by ${caller} answers "memory not found" and stores nothing`, async () => {
+      const id = await seed();
+      const answer = await withChange(() => mcpTool("memory_update", { id, content: "the second text" }, undefined, caller === "its owner" ? SUB : BOSS_SUB), () => drop(id));
+      expect(answer).toEqual({ isError: true, answer: { error: "memory not found", status: 404 } });
+      expect(await stored(id)).toBeUndefined();
+    }, 60_000);
+
+    test(`the request with which openclaw-flair closes a superseded memory, by ${caller}, answers 404 and stores nothing`, async () => {
+      const id = await seed();
+      const close = () => by().request("PATCH", `/Memory/${id}`, { archived: true, archivedAt: SEEDED_AT, updatedAt: SEEDED_AT });
+      expect((await failure(withChange(close, () => drop(id)))).status).toBe(404);
+      expect(await stored(id)).toBeUndefined();
+    }, 60_000);
+  }
+
+  test("an administrator's PATCH of a memory that is not stored creates it only when the body names its agentId", async () => {
+    const id = `mem-${sfx}-${++seq}`;
+    for (const agentId of [undefined, null, "", " "]) {
+      expect((await failure(bossClient.request("PATCH", `/Memory/${id}`, { content: "a text", agentId }))).status, String(agentId)).toBe(404);
+      expect(await stored(id)).toBeUndefined();
+    }
+    await bossClient.request("PATCH", `/Memory/${id}`, { content: "a text", agentId: owner.id });
+    expect(await stored(id)).toMatchObject({ id, agentId: owner.id, content: "a text" });
   }, 60_000);
 });

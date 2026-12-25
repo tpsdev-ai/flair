@@ -249,6 +249,42 @@ describe("the field types of an admitted write", () => {
     });
   }
 
+  it("a body that is neither a plain object nor a list of them is refused for an agent and an administrator; the owner refusal comes first", async () => {
+    const { getResource, calls } = guarded();
+    for (const method of ["post", "put", "patch"]) {
+      for (const body of [new Map([["note", "a"]]), null, "text", [{ note: 7 }, new Map()]]) {
+        for (const caller of [AGENT, ADMIN]) {
+          const refusal = await refusalBody(getResource(entry("mine"), ctxWith(caller, body), { method }));
+          expect(refusal).toMatchObject({ status: 400, body: { error: "body_must_be_object" } });
+          expect(refusal.body.message.includes("array")).toBe(method === "put");
+        }
+        expect((await refusalBody(getResource(entry("theirs"), ctxWith(AGENT, body), { method }))).status).toBe(403);
+      }
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("an HTTP request without a body or with an empty one is refused, except for a heartbeat; a call with its data in an argument is not", async () => {
+    const { Table: Presence, calls } = makeTable();
+    const { Table: Memory, calls: memoryCalls } = makeTable();
+    guardOwnerScopedWrites({ Presence, Memory }, { Presence: "agentId", Memory: "agentId" }, deps());
+    const call = (Table: unknown, method: string, context: object) => (Table as any).getResource(entry("mine"), context, { method });
+    // `undefined` is a request without a body, and the promise of it a body that decodes to it.
+    for (const body of [undefined, Promise.resolve(undefined), null, "", Buffer.alloc(0)]) {
+      for (const caller of [AGENT, ADMIN]) {
+        for (const [Table, method] of [[Memory, "post"], [Memory, "put"], [Memory, "patch"], [Presence, "put"], [Presence, "patch"]] as const) {
+          expect((await refusalBody(call(Table, method, { ...ctxWith(caller, body), method: method.toUpperCase() }))).body.error).toBe("body_must_be_object");
+        }
+        expect("ok" in await outcome(call(Presence, "post", { ...ctxWith(caller, body), method: "POST" }))).toBe(true);
+      }
+    }
+    for (const body of ["text", Buffer.from("a"), 0, false]) expect((await refusalBody(call(Presence, "post", { ...ctxWith(AGENT, body), method: "POST" }))).status).toBe(400);
+    expect([calls.length, memoryCalls.length]).toEqual([10, 0]);
+    // No `method` and no `data`: the context of a retained MQTT publish.
+    for (const method of ["post", "put", "patch"]) expect("ok" in await outcome(call(Memory, method, ADMIN))).toBe(true);
+    expect(memoryCalls.length).toBe(3);
+  });
+
   it("a POST to the collection is checked", async () => {
     const { getResource, calls } = guarded();
     expect(await refusalBody(getResource(entry(null, true), ctxWith(AGENT, { note: 7 }), { method: "post" }))).toEqual(REFUSED);

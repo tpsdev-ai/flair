@@ -194,6 +194,29 @@ describe("federation-edge-hardening slice 1 / flair#1965 — Agent.put() keeps t
     await a.patch({ originatorInstanceId: "instance-attacker" });
     expect(agentStore.get("agent-1").originatorInstanceId).toBe("instance-B");
   });
+
+  it("PATCH refuses a body that is neither a plain object nor a list of them with 400 body_must_be_object, and the row stays", async () => {
+    const row = { id: "agent-1", name: "Agent One", displayName: "One" };
+    agentStore.set("agent-1", row);
+    for (const body of [new Map([["displayName", "Two"]]), new Set(["a"]), new Date(), Buffer.from("text"), "text", null, undefined, [new Map()]]) {
+      const a: any = makeAgent(agentCtx("agent-1"));
+      a._targetId = "agent-1";
+      const res: any = await a.patch(body);
+      expect([res.status, (await res.json()).error], String(body)).toEqual([400, "body_must_be_object"]);
+    }
+    expect(agentStore.get("agent-1")).toBe(row);
+  });
+
+  it("PATCH looks at the shape of the body before it looks at the caller", async () => {
+    agentStore.set("agent-2", { id: "agent-2", name: "Agent Two" });
+    const answer = async (body: unknown) => {
+      const a: any = makeAgent(agentCtx("agent-1"));
+      a._targetId = "agent-2";
+      return ((await a.patch(body)) as Response).status;
+    };
+    expect(await answer({ displayName: "Two" })).toBe(403);
+    expect(await answer(new Map([["displayName", "Two"]]))).toBe(400);
+  });
 });
 
 describe("federation-edge-hardening slice 1 — migration-equivalence (no-originatorInstanceId-field Agent rows)", () => {

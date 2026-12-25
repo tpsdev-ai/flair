@@ -651,7 +651,13 @@ async function memoryUpdate(agent: ResolvedAgent, args: any) {
     for (const field of ["embedding", "embeddingModel", "visibility"]) delete merged[field];
     answer = await unwrap(await Cls.put(merged, delegationContext(agent)));
   } else {
-    answer = await unwrap(await Cls.patch((existing as any).id, sent, delegationContext(agent)));
+    try {
+      answer = await unwrap(await Cls.patch((existing as any).id, sent, delegationContext(agent)));
+    } catch (err: any) {
+      // The memory was deleted after the read above: a PATCH does not create it.
+      if (err?.statusCode !== 404) throw err;
+      return { error: "memory not found", status: 404 };
+    }
     // A PATCH that is not refused answers with a body only after a redaction.
     if (answer?.error == null) answer = { id: (existing as any).id, written: true, deduplicated: false, ...answer };
   }

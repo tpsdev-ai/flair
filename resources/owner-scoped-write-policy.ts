@@ -25,7 +25,8 @@
  * `owner_check_unavailable`.
  *
  * A POST, PUT or PATCH that passes, an administrator's included, is then checked
- * for the declared types of its fields (resources/write-field-types.ts, 400).
+ * for a body that is a plain object or a list of them (resources/object-body-guard.ts,
+ * 400), and for the declared types of its fields (resources/write-field-types.ts, 400).
  *
  * The owner rule exempts administrators, trusted internal calls and anonymous
  * callers. Write targets with a non-null, non-false `checkPermission` take
@@ -48,14 +49,16 @@
  * and logs any OWNER_FIELDS table it could not guard.
  *
  * This module imports only helpers from resources/record-owner-guard.ts,
- * resources/principal-policy.ts and resources/write-field-types.ts, which have no
- * Harper or authentication-module dependency, so it is unit-tested directly
+ * resources/principal-policy.ts, resources/object-body-guard.ts and
+ * resources/write-field-types.ts, which have no Harper or authentication-module
+ * dependency, so it is unit-tested directly
  * (test/unit/owner-scoped-write-policy.test.ts);
  * the dependencies it needs are passed in by resources/owner-scoped-writes.ts.
  * test/integration/owner-scoped-writes.test.ts checks the rule on a real Harper.
  *
  */
 import { collectionWriteRefusal, isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
+import { refuseNonPlainBody } from "./object-body-guard.js";
 import { isPrincipalPolicyRefusal } from "./principal-policy.js";
 import { checkFieldTypes } from "./write-field-types.js";
 
@@ -265,7 +268,7 @@ export async function admitOwnerScopedWrite(
 /**
  * Give every table class named in `ownerFields` and present in `tables` its own
  * static `getResource` that admits a permission-marked write through
- * `admitOwnerScopedWrite`, and checks the field types of a verified caller's body
+ * `admitOwnerScopedWrite`, and checks the shape and the field types of a verified caller's body
  * (`checkFieldTypes`), before delegating to the inherited `getResource`.
  * Reads and writes without that marker delegate synchronously. Idempotent.
  * Returns the names of the guarded tables.
@@ -297,7 +300,17 @@ export function guardOwnerScopedWrites(
         return admitOwnerScopedWrite(name, ownerField, method, target, context, deps)
           .then(async (caller) => {
             // An anonymous caller keeps its 401 or 403. A server's own call has the check at commit.
-            if (caller.kind === "agent" && BODY_ID_METHODS.has(method)) checkFieldTypes(table, await readWholeBody(name, context, deps));
+            if (caller.kind === "agent" && BODY_ID_METHODS.has(method)) {
+              const body = await readWholeBody(name, context, deps);
+              // A call that is not an HTTP request, such as a retained MQTT publish, has its data in an argument, not here.
+              const inArgument = body === undefined && typeof (context as { method?: unknown }).method !== "string";
+              // A heartbeat may be empty: Harper reads that as undefined, null, an empty text or no bytes, by its type.
+              const empty = body == null || body === "" || (ArrayBuffer.isView(body) && body.byteLength === 0);
+              const emptyHeartbeat = empty && name === "Presence" && method === "post";
+              const refusal = inArgument || emptyHeartbeat ? null : refuseNonPlainBody(body, method === "put");
+              if (refusal) throw refusal;
+              checkFieldTypes(table, body);
+            }
             return inherited.call(this, target, context, options);
           });
       },

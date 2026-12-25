@@ -3,7 +3,9 @@
  *
  * `content` must be a non-null, non-array object. Arrays of records are admitted
  * when `allowArrayObjects` is enabled. Anything else reaching this guard is
- * refused with `body_must_be_object` (400).
+ * refused with `body_must_be_object` (400). `refuseNonPlainBody` decides on the
+ * body as Harper parsed it, for the owner-scoped tables and a PATCH of an agent
+ * record: there each record must be a plain object.
  */
 
 export const BODY_MUST_BE_OBJECT_ERROR = "body_must_be_object";
@@ -29,6 +31,24 @@ export function bodyMustBeObject(allowArrayObjects = false): Response {
     }),
     { status: 400, headers: { "Content-Type": "application/json" } },
   );
+}
+
+/**
+ * True for an object with the prototype `Object.prototype`, of any realm, or with none; false for a list, a `Map`,
+ * a `Date`, bytes and any other class.
+ */
+function isPlainObject(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
+/**
+ * 400 when `body` is neither a plain object nor a list of them, else null. `namesList` puts the list into the
+ * message, for a PUT.
+ */
+export function refuseNonPlainBody(body: unknown, namesList = false): Response | null {
+  return (Array.isArray(body) ? body : [body]).every(isPlainObject) ? null : bodyMustBeObject(namesList);
 }
 
 /** Whether `value` is an object, also in a list, or a list in a list. */

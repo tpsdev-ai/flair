@@ -14,6 +14,7 @@ import { patchCreateRefusal } from "./table-patch-policy.js";
 import { writeAgentVerb, type AgentVerbWriteOptions } from "./agent-verb-write.js";
 import { wholePathId } from "./path-id.js";
 import { checkFieldTypes } from "./write-field-types.js";
+import { refuseNonPlainBody } from "./object-body-guard.js";
 
 /**
  * A shallow copy of a supplied record, taken before the handler's first await,
@@ -539,6 +540,9 @@ export class Agent extends (databases as any).flair.Agent {
    * Both verbs now share authorizePrincipalWriteOn(), on one verdict per request.
    */
   async patch(content: any, query?: any) {
+    // Before the snapshot, which makes a plain object of any other one.
+    const bodyDenial = refuseNonPlainBody(content);
+    if (bodyDenial) return bodyDenial;
     content = snapshotRecord(content);
     // flair#2359 — refuse an id outside the shared rule before any read or
     // write.

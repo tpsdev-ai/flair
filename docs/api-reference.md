@@ -62,15 +62,25 @@ Flair is a Harper application. Two things become HTTP paths:
      the write commits. `/FeedMemories` has its own answer, described below.
    - **Who:** agents and administrators. Without valid credentials the answer
      stays 401 or 403.
+   - **Body:** one that is neither a plain object nor a list of plain objects, such
+     as a string, bytes, `null` or a CBOR `Map`, also as an element of a list, is
+     refused with 400 `body_must_be_object`. So is a request with neither a body nor
+     a `Content-Length`. A `POST /Presence` may be empty or `null`. Some endpoints,
+     such as `POST /Memory`, refuse a list as well. Harper reads a body of a type that
+     it does not know, such as `text/csv`, and one without a type that is empty or
+     not a JSON object, as an object with `contentType` and `data`; that is not
+     refused here.
    - **What comes first:** an agent that addresses another agent's row, or sends a
      `PUT` to a collection, gets the refusal for that, also with a wrong type. If
      there are other reasons to refuse the write, the answer may name any of them.
+     `PATCH /Agent` looks at the shape of the body first.
    - **Which fields:** the declared ones, also one that the server sets itself,
      such as `updatedAt`. In a list, one such record refuses the whole request.
      An object, also Harper's `{"__op__": "add", "value": 1}`, fits only a field
      of the type `Any`. A `BigInt` field also takes a whole number as text.
-   - **Not checked here:** `null`, a field that the table does not declare, the
-     primary key, `Asset.data` and `Memory.meta`.
+   - **Not checked here:** `null`, also as an element of a list-typed field such as
+     `tags`, a field that the table does not declare, the primary key, `Asset.data`
+     and `Memory.meta`.
    - **Form bodies:** on Harper 5.4.x, a `multipart/form-data` body to these
      tables, except `/Agent`, is refused with 400 `write_body_unreadable`. Send
      JSON.
@@ -105,7 +115,9 @@ target row when that row does not exist. The table's guard answers **404**; a re
 authorization check that refuses the request first answers with its own status
 (MemoryHostSource and MemoryUsage refuse such a PATCH with 403). Where a
 resource permits creation, create the row with POST or PUT, under the
-resource's own create rules; PATCH then updates it.
+resource's own create rules; PATCH then updates it. For a memory, the **404**
+holds for an administrator and a trusted internal call too, unless the body
+names the `agentId`.
 
 **Subscriptions.** An exported table can also be subscribed to on its route:
 SSE (`Accept: text/event-stream`) or WebSocket on `/<Table>/` or
@@ -597,7 +609,7 @@ The pointer is a host-object pointer — versioned JSON `{ v: 1, host, kind, id,
 
 The **binding** (A1-iv item 1): The named application create paths stamp a local `instanceToken`; existing legacy rows may have none. Memory's REST write paths remove client-supplied `instanceToken` and `provenance`. The named update paths retain a stored token when their existing-row read succeeds. The join returns a pointer (or `"withheld"`) only when `memoryId`, `authorId === memory.agentId`, `memoryInstanceToken === memory.instanceToken`, and “not archived” all hold (`b1`–`b5`), so a deleted-and-recreated id, a re-owned row and an archived row all show no pointer.
 
-**Write (`POST /Memory`, `PUT /Memory/<id>`)** — the three pointer inputs (`hostSource`, `hostSourceScope`, `hostSourceVisibility`) are write-body-only and are stripped from the Memory row before persist; only `post()`/`put()` accept them. The Memory row and its pointer row commit together or not at all because they share ONE transaction: a request's open transaction when there is one, and a created one when an internal caller has no request context (`transaction(ctx, cb)`). A pointer that cannot be persisted aborts that transaction, so neither row commits (real-Harper rollback assertions `t1`/`t2`; the transaction helper throws rather than running unwrapped). A partial PUT that omits `visibility` carries the visibility read from the existing row into the written row, so it is preserved sequentially (`p2`); concurrent updates need a conflict check to guarantee preservation. The guard keeps declared Memory attributes and the explicit `UNDECLARED_ALLOWED` fields. Memory's REST write paths remove `instanceToken` and `provenance` from the request body. `originatorInstanceId` is server-stamped too (#1965): a create stamps the local instance id and ignores any body value, an update keeps the stored value, and an administrator's or trusted internal `PATCH` that creates a row is stamped as well (a `PATCH` from any other caller creates no row). The pre-existing row is resolved by the URL-bound target id (never a body `id`); a body id that disagrees with the address, or a stored-row read that fails, refuses the write. It is not client-writable through a resource write; see the `originatorInstanceId` field entry above for the write paths and their per-path stamping rules.
+**Write (`POST /Memory`, `PUT /Memory/<id>`)** — the three pointer inputs (`hostSource`, `hostSourceScope`, `hostSourceVisibility`) are write-body-only and are stripped from the Memory row before persist; only `post()`/`put()` accept them. The Memory row and its pointer row commit together or not at all because they share ONE transaction: a request's open transaction when there is one, and a created one when an internal caller has no request context (`transaction(ctx, cb)`). A pointer that cannot be persisted aborts that transaction, so neither row commits (real-Harper rollback assertions `t1`/`t2`; the transaction helper throws rather than running unwrapped). A partial PUT that omits `visibility` carries the visibility read from the existing row into the written row, so it is preserved sequentially (`p2`); concurrent updates need a conflict check to guarantee preservation. The guard keeps declared Memory attributes and the explicit `UNDECLARED_ALLOWED` fields. Memory's REST write paths remove `instanceToken` and `provenance` from the request body. `originatorInstanceId` is server-stamped too (#1965): a create stamps the local instance id and ignores any body value, an update keeps the stored value, and an administrator's or trusted internal `PATCH` that creates a row, which its body must give an `agentId`, is stamped as well (any other `PATCH` creates no row). The pre-existing row is resolved by the URL-bound target id (never a body `id`); a body id that disagrees with the address, or a stored-row read that fails, refuses the write. It is not client-writable through a resource write; see the `originatorInstanceId` field entry above for the write paths and their per-path stamping rules.
 
 - **A1'** — the pointer is its own table; the Memory schema declares no `hostSource`. Additive with no data migration.
 - **A2** — the server validates and REJECTS (never truncates): `host`/`kind` come from a closed set (`openclaw/run`, `cursor/launch`, `codex/turn`); `id` matches `^[A-Za-z0-9._:/@#-]{1,256}$`; `url` is https only, with NO userinfo (an empty userinfo `https://@host/` is refused), capped at 2048 characters; C0/DEL/C1 controls (U+0000-U+001F, U+007F-U+009F, including U+0085) and the FULL bidi set (U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) are refused anywhere; values are NFC-normalised; unknown keys or any `v` other than 1 are refused. `hostSourceScope: "record"` opts the pointer into the record's own read scope (A3); any wider scope is refused.

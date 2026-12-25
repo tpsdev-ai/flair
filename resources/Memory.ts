@@ -3731,8 +3731,9 @@ export class Memory extends (databases as any).flair.Memory {
         : null;
       // flair#3524: super.patch() refuses to create a row by the record Harper
       // loaded before the lock. The same refusal applies when the read above
-      // found no row; an administrator or an internal caller may create one.
-      const createRefusal = existingForSkill ? null : patchCreateRefusal("Memory", auth);
+      // found no row; an administrator or an internal caller may create one, if
+      // the body names its owner.
+      const createRefusal = existingForSkill ? null : patchCreateRefusal("Memory", String(content.agentId ?? "").trim() ? auth : { kind: "anonymous" });
       if (createRefusal) throw createRefusal;
       // A PATCH that changes the row read above stamps the time; one that changes nothing does not.
       if (Object.keys(content).some((field) => !isDeepStrictEqual(content[field] ?? null, existingForSkill?.[field] ?? null))) {

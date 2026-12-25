@@ -1492,6 +1492,21 @@ describe("slice 2 — capture normalisation, ids and outcomes", () => {
     expect(res.details.errors.length).toBe(1);
   });
 
+  for (const [when, gone] of [["before the close reads it", "GET"], ["between the read and the write of the close", "PATCH"]]) test(`a superseded memory that is deleted ${when} is reported as not found, without an error`, async () => {
+    writeKey("A");
+    const plugin = await loadPlugin();
+    const oldId = "A-old-target";
+    const calls = installFetchStub((call) => {
+      if (call.method === gone) return { status: 404, body: { error: "not found" } };
+      return { status: 200, body: call.method === "GET" ? { id: oldId, content: "old", agentId: "A" } : {} };
+    });
+    const api = createMockApi();
+    plugin.register(api as any);
+    const { details } = await api._resolveTool("memory_store", { agentId: "A" }).execute("1", { text: "remember this", supersedes: oldId });
+    expect([details.written, details.supersedeClosed, details.errors ?? []]).toEqual([true, "not-found", []]);
+    expect(calls.some((call) => call.method === "PATCH")).toBe(gone === "PATCH");
+  });
+
   test("flair#3524: a 409 for a memory that changed meanwhile says what to do next, for the close and for the write", async () => {
     writeKey("A");
     const plugin = await loadPlugin();

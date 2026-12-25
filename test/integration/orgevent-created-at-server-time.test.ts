@@ -758,7 +758,6 @@ describe("what each malformed id or body gets", () => {
   const ATTRIBUTION: Expect = { status: 403, error: "forbidden: authorId must match authenticated agent" };
   const NOT_ADDRESSED: Expect = { status: 403, error: "write_id_not_addressed" };
   const MISMATCH: Expect = { status: 400, error: "id_target_mismatch" };
-  const HARPER_400: Expect = { status: 400, code: "ClientError" };
   const BODY_OBJECT: Expect = { status: 400, error: "body_must_be_object" };
 
   async function expectResponse(res: Response, want: Expect): Promise<void> {
@@ -901,9 +900,7 @@ describe("what each malformed id or body gets", () => {
         }, 30_000);
       }
 
-      const elementWant: Expect = who !== admin
-        ? COLLECTION
-        : label === "an array of primitives" ? BODY_OBJECT : HARPER_400;
+      const elementWant: Expect = who !== admin ? COLLECTION : BODY_OBJECT;
       it(`a collection PUT whose element is ${label}, as ${role}, gets ${elementWant.status} ${elementWant.error ?? elementWant.code}${who !== admin ? " and creates no row" : ""}`, async () => {
         const before = who !== admin ? await countEvents() : 0;
         await expectResponse(await sendRaw(who, "PUT", "/OrgEvent/", `[${raw}]`), elementWant);

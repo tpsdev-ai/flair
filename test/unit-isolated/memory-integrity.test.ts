@@ -2645,6 +2645,18 @@ describe("flair#1965 r2 — Memory PUT resolves the URL-bound target; PATCH crea
       expect(memoryStore.get("mem-patch-internal")).toMatchObject({ agentId: "agent-1", content });
     }
   });
+
+  it("a PATCH of a memory that is not stored, whose body names no agentId, is refused with 404 for an administrator and an internal caller, and stores nothing", async () => {
+    for (const ctx of [agentCtx("agent-1", true), { __flairInternal: true }]) {
+      for (const owner of [{}, { agentId: null }, { agentId: "" }, { agentId: " " }]) {
+        const m: any = makeMemory(ctx);
+        m._targetId = "mem-patch-missing";
+        const err = await m.patch({ archived: true, ...owner }).then(() => null, (thrown: any) => thrown);
+        expect(err?.statusCode, JSON.stringify(owner)).toBe(404);
+        expect(memoryStore.has("mem-patch-missing")).toBe(false);
+      }
+    }
+  });
 });
 
 describe("Memory.patch embedding-space notifications", () => {
