@@ -1,0 +1,310 @@
+/**
+ * write-field-types.test.ts — real Harper: a POST, PUT or PATCH of a verified
+ * caller answers 400 `ValidationError` for a declared field with a value of
+ * another type. The answer names the field, not the value, and nothing is
+ * stored. The shapes that Flair's own clients send are stored.
+ *
+ * Rows are read back through the operations API.
+ *
+ * Build prerequisite: `bun run build && bun run build:cli`.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import nacl from "tweetnacl";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { getModelId } from "../../resources/embeddings-provider.ts";
+import { nodeBin } from "../helpers/node-runtime";
+import { tempDir } from "../helpers/temp-dir";
+import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
+
+const ROOT = join(import.meta.dir, "..", "..");
+const PROTECTED_PORTS = new Set(["9925", "9926", "19925", "19926"]);
+const PAST = "2026-01-01T00:00:00.000Z";
+const TEXT = "zq-submitted-text";
+const NUMBER = 41973.0525;
+
+const agent = (name: string) => {
+  const pair = nacl.sign.keyPair();
+  return { id: `${name}-${randomUUID()}`, publicKey: Buffer.from(pair.publicKey).toString("base64"), secretKey: pair.secretKey };
+};
+type Caller = ReturnType<typeof agent> | "admin" | "anonymous";
+const owner = agent("agent-a");
+const other = agent("agent-b");
+
+let harper: HarperInstance;
+
+const basicAuth = () => `Basic ${btoa(`${harper.admin.username}:${harper.admin.password}`)}`;
+function authorization(who: Caller, method: string, path: string): Record<string, string> {
+  if (who === "anonymous") return {};
+  if (who === "admin") return { Authorization: basicAuth() };
+  const [ts, nonce] = [String(Date.now()), randomUUID()];
+  const signed = nacl.sign.detached(new TextEncoder().encode(`${who.id}:${ts}:${nonce}:${method}:${path}`), who.secretKey);
+  return { Authorization: `TPS-Ed25519 ${who.id}:${ts}:${nonce}:${Buffer.from(signed).toString("base64")}` };
+}
+async function send(who: Caller, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  const res = await fetch(harper.httpURL + path, {
+    method,
+    headers: { "Content-Type": "application/json", ...authorization(who, method, path) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(40_000),
+  });
+  const text = await res.text();
+  let parsed: any = text;
+  try { parsed = JSON.parse(text); } catch { /* the text is compared */ }
+  return { status: res.status, body: text === "" ? null : parsed };
+}
+async function ops(operation: Record<string, unknown>): Promise<any> {
+  const res = await fetch(harper.opsURL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: basicAuth() },
+    body: JSON.stringify({ database: "flair", ...operation }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const text = await res.text();
+  expect(res.status, `${operation.operation}: ${text.slice(0, 300)}`).toBe(200);
+  return JSON.parse(text);
+}
+/** Inserts rows past the resources. A memory gets a vector, so that the server does not add one later. */
+const insert = (table: string, ...records: Record<string, unknown>[]) => ops({ operation: "insert", table, records: records.map((record) =>
+  ({ createdAt: PAST, ...(table === "Memory" ? { embedding: Array(768).fill(0.1), embeddingModel: getModelId() } : {}), ...record })) });
+const stored = async (table: string, id: string): Promise<Record<string, any> | undefined> =>
+  (await ops({ operation: `search_by_${table === "Presence" ? "value" : "id"}`, table, ...(table === "Presence" ? { search_attribute: "agentId", search_value: id } : { ids: [id] }), get_attributes: ["*"] }))[0];
+async function rows(table: string, key = "id"): Promise<Record<string, any>[]> {
+  const all: Record<string, any>[] = await ops({ operation: "search_by_value", table, search_attribute: key, search_value: "*", get_attributes: ["*"] });
+  return all.sort((a, b) => (a[key] < b[key] ? -1 : 1));
+}
+
+/** The fields of each table as the schemas declare them: name -> type, without `!`. */
+const schema: Record<string, Record<string, string>> = {};
+for (const file of readdirSync(join(ROOT, "schemas"))) {
+  for (const [, table, body] of readFileSync(join(ROOT, "schemas", file), "utf8").matchAll(/type\s+(\w+)\s+@table\b[^{]*\{([\s\S]*?)\n\}/g)) {
+    schema[table] = Object.fromEntries([...body.matchAll(/^\s*(\w+)\s*:\s*([\w[\]!]+)(?!.*@primaryKey)/gm)].map(([, name, type]) => [name, type.replaceAll("!", "")]));
+  }
+}
+/** What the answer calls each type, and values that are not of it. */
+const types: Record<string, { words: string; wrong: unknown[] }> = {
+  String: { words: "a string", wrong: [NUMBER, true, { value: TEXT }, [TEXT]] },
+  "[String]": { words: "a list of strings", wrong: [TEXT, [TEXT, NUMBER], [{ value: TEXT }], [[TEXT]]] },
+  Int: { words: "a 32-bit whole number", wrong: [TEXT, NUMBER, 2 ** 31, { value: 1 }] },
+  Float: { words: "a number", wrong: [TEXT, [0.5]] },
+  "[Float]": { words: "a list of numbers", wrong: [TEXT, 0.5, [0.5, TEXT], { value: [0.5] }] },
+  Boolean: { words: "a boolean", wrong: [TEXT, 1] },
+  BigInt: { words: "a whole number", wrong: [TEXT, NUMBER, [1]] },
+};
+/** The answer to a wrong value in `field`; `TEXT` and `NUMBER` are not in it. */
+function expectTypeRefusal(answer: { status: number; body: any }, field: string, type: string, label: string): void {
+  const message = `${field} must be ${types[type].words}`;
+  expect(answer, label).toMatchObject({ status: 400, body: { code: "ValidationError", title: message, detail: [{ path: field, code: "type", message }] } });
+  expect(answer.body.detail, label).toHaveLength(1);
+  expect(JSON.stringify(answer.body), label).not.toContain(TEXT);
+  expect(JSON.stringify(answer.body), label).not.toContain(String(NUMBER));
+}
+
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
+/** The built CLI, with a HOME of its own and no Flair setting of this process. */
+function flair(...args: string[]): Promise<{ code: number | null; output: string }> {
+  const home = tempDir("flair-field-types-home-");
+  const ambient = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(name)));
+  const env = { ...ambient, HOME: home, USERPROFILE: home, NO_COLOR: "1" } as Record<string, string>;
+  return new Promise((resolve, reject) => {
+    const child = spawn(nodeBin({ env }), [join(ROOT, "dist", "cli.js"), ...args], { env, timeout: 90_000 });
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.stderr.on("data", (chunk) => { output += chunk; });
+    child.on("error", reject);
+    child.on("exit", (code) => resolve({ code, output }));
+  });
+}
+
+/** Per table a client can write: a body that a POST or PUT stores, the verbs that are checked, and who can write it if the agent cannot. */
+const tables: Record<string, { body: (who: string, id: string) => Record<string, unknown>; verbs?: string[]; key?: string; id?: (who: string) => string; writer?: "admin" }> = {
+  Memory: { body: (agentId, id) => ({ id, agentId, content: `a note ${id}` }) },
+  Relationship: { body: (agentId, id) => ({ id, agentId, subject: "a", predicate: "knows", object: `b ${id}`, confidence: 0.5, createdAt: PAST }) },
+  Soul: { writer: "admin", id: (who) => `${who}:${randomUUID()}`, body: (agentId, id) => ({ id, agentId, key: id.slice(agentId.length + 1), value: "a value", createdAt: PAST }) },
+  WorkspaceState: { body: (agentId, id) => ({ id, agentId, ref: "main", provider: "git", timestamp: PAST, createdAt: PAST, filesChanged: ["a.ts"] }) },
+  OrgEvent: { body: (authorId, id) => ({ id, authorId, kind: "status", summary: "a summary", targetIds: [authorId], createdAt: PAST }) },
+  Integration: { body: (agentId, id) => ({ id, agentId, platform: "discord", createdAt: PAST }) },
+  Credential: { body: (principalId, id) => ({ id, principalId, kind: "webauthn", webauthnCounter: 1, webauthnTransports: ["usb"], createdAt: PAST }) },
+  Asset: { body: (agentId, id) => ({ id, agentId, contentType: "image/png", data: PNG, createdAt: PAST }) },
+  MemoryGrant: { body: (ownerId, id) => ({ id, ownerId, granteeId: other.id, scope: "read", createdAt: PAST }) },
+  MemoryCandidate: { body: (agentId, id) => ({ id, agentId, claim: "a claim", sourceMemoryIds: ["m1"], generatedAt: PAST, status: "pending" }) },
+  // One row per agent. A POST takes the caller's own.
+  Presence: { key: "agentId", id: (who) => who, body: (agentId) => ({ agentId, currentTask: "a task", activity: "coding", lastHeartbeatAt: 1_790_000_000_000 }) },
+  // A direct PUT or PATCH is an administrator's; a client's POST is checked by its signature.
+  Message: { writer: "admin", body: (from, id) => ({ id, from, to: other.id, seq: 1, kind: "message", body: "a text", createdAt: PAST }) },
+  MemoryUsage: { writer: "admin", body: (agentId, id) => ({ id, agentId, memoryId: "m1", createdAt: PAST }) },
+  // Only a client's PATCH of its own row: the other verbs are an administrator's and are not checked before the commit.
+  Agent: { verbs: ["PATCH"], id: (who) => who, body: (id) => ({ id, name: id, displayName: "a name" }) },
+};
+const body = (table: string, id: string) => tables[table].body(owner.id, id);
+const idFor = (table: string, who: string) => tables[table].id?.(who) ?? `${table.toLowerCase()}-${randomUUID()}`;
+
+beforeAll(async () => {
+  harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "bm25-only" } });
+  for (const url of [harper.httpURL, harper.opsURL]) {
+    if (PROTECTED_PORTS.has(new URL(url).port)) throw new Error(`refusing to run against ${url}: not this test's instance`);
+  }
+  await insert("Agent", ...[owner, other].map(({ id, publicKey }) => ({ id, name: id, role: "agent", publicKey })));
+  // The embedding provider may still be starting: ask again on a 503.
+  const id = idFor("Memory", owner.id);
+  let answer = await send(owner, "PUT", `/Memory/${id}`, tables.Memory.body(owner.id, id));
+  for (let attempt = 0; attempt < 10 && answer.status === 503; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    answer = await send(owner, "PUT", `/Memory/${id}`, tables.Memory.body(owner.id, id));
+  }
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+}, HARPER_START_BUDGET_MS + 60_000);
+afterAll(async () => { if (harper) await stopHarper(harper); }, HARPER_STOP_BUDGET_MS);
+
+describe("a declared field with a value of another type", () => {
+  for (const [table, { verbs = ["POST", "PUT", "PATCH"], key = "id" }] of Object.entries(tables)) {
+    test(`${table}: ${verbs.join(", ")} answer 400 with the field's name, for each declared type, and store nothing`, async () => {
+      const known = idFor(table, owner.id);
+      if (table !== "Agent") await insert(table, body(table, known));
+      const before = await rows(table, key);
+      expect(before.some((row) => row[key] === known)).toBe(true);
+      const checked = new Set<string>();
+      for (const who of [owner, "admin"] as const) {
+        for (const [field, type] of Object.entries(schema[table])) {
+          // An agent's own `status` is refused before its type is read (403).
+          if (!types[type] || (who === owner && field === "status" && table === "Agent")) continue;
+          // Each field gets one wrong value, the first one of each type all of them.
+          const wrong = checked.has(`${type} ${who === owner}`) ? types[type].wrong.slice(0, 1) : types[type].wrong;
+          checked.add(`${type} ${who === owner}`);
+          for (const value of wrong) {
+            for (const method of verbs) {
+              const id = method === "PATCH" ? known : idFor(table, owner.id);
+              const path = method === "POST" ? `/${table}` : `/${table}/${encodeURIComponent(id)}`;
+              const sent = method === "PATCH" ? { [field]: value } : { ...body(table, id), [field]: value };
+              expectTypeRefusal(await send(who, method, path, sent), field, type, `${who === owner ? "owner" : who} ${method} ${path} ${field} ${JSON.stringify(value)}`);
+            }
+          }
+        }
+      }
+      expect(checked.size).toBeGreaterThanOrEqual(2);
+      expect(await rows(table, key)).toEqual(before);
+    }, 120_000);
+  }
+
+  test("a list PUT with one wrong record answers 400 and stores none of them", async () => {
+    for (const table of ["Memory", "Relationship", "Credential", "OrgEvent"]) {
+      const before = await rows(table);
+      const [first, second] = [idFor(table, owner.id), idFor(table, owner.id)];
+      const field = table === "Relationship" ? "confidence" : "createdAt";
+      const list = [body(table, first), { ...body(table, second), [field]: [TEXT] }];
+      expectTypeRefusal(await send("admin", "PUT", `/${table}/`, list), field, schema[table][field], table);
+      expect(await rows(table), table).toEqual(before);
+    }
+  }, 60_000);
+
+  test("another agent's row: the owner refusal, with a wrong type too", async () => {
+    for (const [table, fields] of [["Memory", { content: { value: TEXT } }], ["Relationship", { object: NUMBER }], ["MemoryGrant", { scope: NUMBER }], ["Agent", { displayName: NUMBER }]] as const) {
+      const id = table === "Agent" ? other.id : idFor(table, other.id);
+      if (table !== "Agent") await insert(table, tables[table].body(other.id, id));
+      const row = await stored(table, id);
+      for (const method of table === "Agent" ? ["PATCH"] : ["PUT", "PATCH"]) {
+        const [right, wrong] = [await send(owner, method, `/${table}/${id}`, body(table, id)), await send(owner, method, `/${table}/${id}`, { ...body(table, id), ...fields })];
+        expect(right.status, `${method} ${table}: ${JSON.stringify(right.body)}`).toBe(403);
+        expect(wrong, `${method} ${table}`).toEqual(right);
+      }
+      expect(await stored(table, id), table).toEqual(row);
+    }
+  }, 60_000);
+
+  test("without a verified caller the answer is the one of a request with the right types", async () => {
+    for (const [table, { verbs = ["POST", "PUT", "PATCH"], key = "id" }] of Object.entries(tables)) {
+      const known = (await rows(table, key))[0][key];
+      const field = Object.entries(schema[table]).find(([name, type]) => type === "String" && !/Id$/.test(name) && name !== "from")![0];
+      for (const method of verbs) {
+        const path = method === "POST" ? `/${table}` : `/${table}/${encodeURIComponent(known)}`;
+        const right = await send("anonymous", method, path, body(table, known));
+        expect([401, 403], `${method} ${path}: ${JSON.stringify(right.body)}`).toContain(right.status);
+        expect(await send("anonymous", method, path, { ...body(table, known), [field]: NUMBER }), `${method} ${path} ${field}`).toEqual(right);
+      }
+    }
+  }, 60_000);
+});
+
+describe("what Flair's own clients send is stored", () => {
+  /** The write is stored; returns the row. */
+  async function written(who: Caller, method: string, table: string, id: string, fields: Record<string, unknown>): Promise<Record<string, any>> {
+    const answer = await send(who, method, method === "POST" ? `/${table}` : `/${table}/${encodeURIComponent(id)}`, fields);
+    expect([200, 201, 204], `${method} ${table} ${JSON.stringify(fields).slice(0, 200)}: ${answer.status} ${JSON.stringify(answer.body)}`).toContain(answer.status);
+    return (await stored(table, id))!;
+  }
+
+  for (const [table, { key = "id", verbs = ["POST", "PUT", "PATCH"], writer: who = owner }] of Object.entries(tables)) {
+    test(`${table}: a body with the right types, the stored row sent back whole, and a list where one is declared`, async () => {
+      const id = idFor(table, owner.id);
+      if (verbs.includes("PUT")) await written(who, "PUT", table, id, body(table, id));
+      if (verbs.includes("POST") && table !== "Message") {
+        const posted = table === "Presence" ? id : idFor(table, owner.id);
+        await written(who, "POST", table, posted, body(table, posted));
+      }
+      const row = await stored(table, id);
+      expect(row![key]).toBe(id);
+      for (const method of verbs.filter((verb) => verb !== "POST")) await written("admin", method, table, id, { ...row, ...(table === "Asset" ? { data: PNG } : {}) });
+      const list = Object.keys(schema[table]).find((field) => schema[table][field] === "[String]");
+      for (const value of list ? [["m1", "m2"], [], null] : []) {
+        expect((await written("admin", "PATCH", table, id, { [list!]: value }))[list!], list).toEqual(value);
+      }
+    }, 60_000);
+  }
+
+  test("Memory: `meta` with an object, a vector or null, metadata as a text, and the fields that the server takes out of the body", async () => {
+    const id = idFor("Memory", owner.id);
+    const meta = { seq: 1, processUUID: randomUUID(), hook: "stop", nested: [{ tool: "Bash" }, null] };
+    const row = await written(owner, "PUT", "Memory", id, {
+      ...body("Memory", id), type: "session", durability: "standard", tags: [], meta, metadata: JSON.stringify({ a: 1 }), sessionId: "s1", validTo: null, archived: false,
+      hostSource: { v: 1, host: "cursor", kind: "launch", id: "launch-2bbbbbbb" }, dedup: true, dedupThreshold: 0.95, usedMemoryIds: [], claimedClient: "a client", foreignId: "f1", unknownField: { a: [1] },
+    });
+    expect(row).toMatchObject({ meta, metadata: JSON.stringify({ a: 1 }), tags: [], sessionId: "s1", archived: false });
+    for (const field of ["foreignId", "unknownField", "dedup", "hostSource"]) expect(row).not.toHaveProperty(field);
+    for (const value of [["a", 1], "a text", 7, null]) expect((await written(owner, "PATCH", "Memory", id, { meta: value })).meta).toEqual(value);
+    const vector = Array.from({ length: 768 }, (_, i) => (i % 7 === 0 ? 1 : i / 1000));
+    expect((await written("admin", "PUT", "Memory", id, { ...row, embedding: vector, embeddingModel: "a-model" })).embedding).toHaveLength(768);
+    await written(owner, "PATCH", "Memory", id, { embedding: null, embeddingModel: null });
+  }, 60_000);
+
+  test("a number or null as `confidence`; an undeclared field with an object; the home stamp of an administrator", async () => {
+    const id = idFor("Relationship", owner.id);
+    for (const confidence of [0.25, 1, null]) expect((await written(owner, "PUT", "Relationship", id, { ...body("Relationship", id), confidence })).confidence).toBe(confidence ?? 1);
+    expect(await written(owner, "PATCH", "Relationship", id, { note: { a: [1] } })).toMatchObject({ note: { a: [1] } });
+    expect((await send("admin", "PATCH", `/Agent/${owner.id}`, { id: owner.id, originatorInstanceId: "an-instance", flairStampHome: true })).body).not.toMatchObject({ code: "ValidationError" });
+  }, 60_000);
+
+  test("a required field that is absent is judged at commit, as before", async () => {
+    const { ref: _, ...fields } = body("WorkspaceState", idFor("WorkspaceState", owner.id));
+    expect(await send(owner, "PUT", `/WorkspaceState/${fields.id}`, fields)).toMatchObject({ status: 400, body: { code: "ValidationError", detail: [{ path: "ref", code: "required" }] } });
+  }, 30_000);
+
+  test("backup, then restore: the deleted memories and the other rows are as they were", async () => {
+    const kept = agent("agent-c");
+    await insert("Agent", { id: kept.id, name: kept.id, role: "agent", publicKey: kept.publicKey, subjects: ["a"], displayName: null, admin: false });
+    for (const fields of [{ meta: { a: { b: [1, null] } }, tags: ["one"], usageCount: 3 }, { summary: null, validFrom: PAST, derivedFrom: [] }, { metadata: "{}", archived: true, archivedAt: PAST, archivedBy: kept.id }]) {
+      const id = idFor("Memory", kept.id);
+      await written("admin", "PUT", "Memory", id, { ...tables.Memory.body(kept.id, id), ...fields });
+    }
+    const soul = idFor("Soul", kept.id);
+    await written("admin", "PUT", "Soul", soul, tables.Soul.body(kept.id, soul));
+    // Without what the server stamps on each write.
+    const own = async () => Object.fromEntries(await Promise.all(["Agent", "Memory", "Soul"].map(async (table) =>
+      [table, (await rows(table)).filter((row) => row.agentId === kept.id || row.id === kept.id)
+        .map(({ updatedAt, provenance, instanceToken, originatorInstanceId, embeddedContentHash, __createdtime__, __updatedtime__, ...row }) => row)] as const)));
+    const before = await own();
+    expect([before.Agent.length, before.Memory.length, before.Soul.length]).toEqual([1, 3, 1]);
+
+    const [archive, passFile] = [join(tempDir("flair-field-types-"), "archive.json"), join(tempDir("flair-field-types-"), "admin-pass")];
+    writeFileSync(passFile, `${harper.admin.password}\n`, { mode: 0o600 });
+    const target = ["--url", harper.httpURL, "--admin-pass-file", passFile];
+    const backup = await flair("backup", ...target, "--ops-target", harper.opsURL, "--agents", kept.id, "--output", archive);
+    expect(backup.code, backup.output).toBe(0);
+    await ops({ operation: "delete", table: "Memory", ids: before.Memory.map((row) => row.id) });
+    expect((await own()).Memory).toEqual([]);
+    const restore = await flair("restore", archive, ...target);
+    expect(restore.code, restore.output).toBe(0);
+    expect(await own()).toEqual(before);
+  }, 240_000);
+});

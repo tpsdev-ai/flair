@@ -4,6 +4,7 @@
  *
  * Non-admin Memory writes discard caller-supplied vectors and model stamps that differ from the stored row's.
  * Embedding is computed when the resulting write needs one.
+ * A supplied `embedding` that is not a list of numbers is refused with 400 (write-field-types.ts).
  * Administrator and trusted in-process writes are unchanged.
  * Empty-vector normalization and the re-embed request protocol are unchanged;
  * an ordinary non-admin write strips a supplied stamp even alongside a null or empty embedding.
@@ -274,21 +275,17 @@ function assertOwnInstance(h: HarperInstance): void {
 
   for (const method of ["POST", "PUT", "PATCH"] as const) {
     for (const [label, embedding] of [["string", "x"], ["object", { "0": 1 }]] as const) {
-      test(`${method} discards a non-admin ${label} embedding and stores the server vector`, async () => {
+      test(`${method} refuses a non-admin ${label} embedding and stores nothing`, async () => {
         const id = `s2-value-${randomUUID()}`;
-        const text = TXT(`${method} ${label}`);
         if (method === "PATCH") {
           const created = await h.write("POST", id, { id, agentId: h.agent.id, content: TXT("before value patch"), visibility: "shared" });
           expect(created.status, await created.clone().text()).toBe(201);
         }
-        const res = await h.write(method, id, { id, agentId: h.agent.id, content: text, visibility: "shared", embedding });
-        expect(res.status, await res.clone().text()).toBeLessThan(300);
-        const stored = await h.row(id);
-        expect(stored.content).toBe(text);
-        expect(stored.embedding).not.toEqual(embedding);
-        expect(Array.isArray(stored.embedding)).toBe(true);
-        expect(stored.embeddingModel).toBe(CURRENT_STAMP);
-        expect(cosine(stored.embedding, await h.serverVectorFor(text))).toBeGreaterThan(0.9999);
+        const before = await h.row(id);
+        const res = await h.write(method, id, { id, agentId: h.agent.id, content: TXT(`${method} ${label}`), visibility: "shared", embedding });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ code: "ValidationError", detail: [{ path: "embedding", code: "type" }] });
+        expect(await h.row(id)).toEqual(before);
       }, 60_000);
     }
   }
@@ -369,18 +366,17 @@ describe("flair#2573 slice 2 — crafted-vector writes with a failed embedding b
 
   for (const method of ["POST", "PUT", "PATCH"] as const) {
     for (const [label, embedding] of [["string", "x"], ["object", { "0": 1 }]] as const) {
-      test(`${method} discards a non-admin ${label} embedding with a failed backend`, async () => {
+      test(`${method} refuses a non-admin ${label} embedding with a failed backend`, async () => {
         const id = `s2-no-model-value-${randomUUID()}`;
         if (method === "PATCH") {
           const created = await h.write("POST", id, { id, agentId: h.agent.id, content: TXT("before value patch") });
           expect(created.status, await created.clone().text()).toBe(201);
         }
+        const before = await h.row(id);
         const res = await h.write(method, id, { id, agentId: h.agent.id, content: TXT(`${method} ${label}`), embedding });
-        expect(res.status, await res.clone().text()).toBeLessThan(300);
-        const stored = await h.row(id);
-        expect(stored).not.toBeNull();
-        expect(stored.embedding ?? null).toBeNull();
-        expect(stored.embeddingModel ?? null).toBeNull();
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ code: "ValidationError", detail: [{ path: "embedding", code: "type" }] });
+        expect(await h.row(id)).toEqual(before);
       }, 60_000);
     }
   }

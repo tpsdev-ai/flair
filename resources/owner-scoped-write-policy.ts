@@ -24,7 +24,10 @@
  * read for an addressed owner check fails, the request is refused with
  * `owner_check_unavailable`.
  *
- * This guard exempts administrators, trusted internal calls and anonymous
+ * A POST, PUT or PATCH that passes, an administrator's included, is then checked
+ * for the declared types of its fields (resources/write-field-types.ts, 400).
+ *
+ * The owner rule exempts administrators, trusted internal calls and anonymous
  * callers. Write targets with a non-null, non-false `checkPermission` take
  * the asynchronous guard path, including permission-marked internal calls.
  *
@@ -44,16 +47,17 @@
  * enrolled there. resources/owner-scoped-writes.ts installs the guard at load
  * and logs any OWNER_FIELDS table it could not guard.
  *
- * This module imports only helpers from resources/record-owner-guard.ts and
- * resources/principal-policy.ts, which have no Harper or authentication-module
- * dependency, so it is unit-tested
- * directly (test/unit/owner-scoped-write-policy.test.ts);
+ * This module imports only helpers from resources/record-owner-guard.ts,
+ * resources/principal-policy.ts and resources/write-field-types.ts, which have no
+ * Harper or authentication-module dependency, so it is unit-tested directly
+ * (test/unit/owner-scoped-write-policy.test.ts);
  * the dependencies it needs are passed in by resources/owner-scoped-writes.ts.
  * test/integration/owner-scoped-writes.test.ts checks the rule on a real Harper.
  *
  */
 import { collectionWriteRefusal, isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
 import { isPrincipalPolicyRefusal } from "./principal-policy.js";
+import { checkFieldTypes } from "./write-field-types.js";
 
 /** The caller verdict the guard decides on (resources/agent-auth.ts's AgentAuthVerdict). */
 export type WriteCaller =
@@ -183,7 +187,7 @@ export function bodyIdRefusal(targetId: unknown, body: unknown): Response | null
 }
 
 /**
- * Decide one entry write. Resolves when the write may proceed; rejects with the
+ * Decide one entry write. Resolves to its caller when the write may proceed; rejects with the
  * refusal (a Response, which Harper's REST layer returns as is, or a named
  * error) when it may not.
  *
@@ -201,7 +205,7 @@ export async function admitOwnerScopedWrite(
   target: { id?: unknown; isCollection?: unknown },
   context: unknown,
   deps: OwnerScopedWriteDeps,
-): Promise<void> {
+): Promise<WriteCaller> {
   let caller: WriteCaller;
   try {
     caller = await deps.resolveAuth(context);
@@ -210,7 +214,7 @@ export async function admitOwnerScopedWrite(
     if (isPrincipalPolicyRefusal(err)) throw err;
     throw unverifiedWriteCallerRefusal(table);
   }
-  if (caller.kind !== "agent" || caller.isAdmin === true) return;
+  if (caller.kind !== "agent" || caller.isAdmin === true) return caller;
 
   // A table-specific refusal runs before this guard's collection and ownership
   // branches. When this pre-check can identify a reserved record (a proposed
@@ -223,7 +227,7 @@ export async function admitOwnerScopedWrite(
 
   if (addressesNoSingleRecord(target)) {
     if (STORED_RECORD_METHODS.has(method)) throw collectionWriteRefusal(table);
-    return;
+    return caller;
   }
 
   // Addressed write: the body may name only the addressed record.
@@ -248,12 +252,14 @@ export async function admitOwnerScopedWrite(
   if (isForbiddenOwnerMutation(stored as Record<string, unknown> | null | undefined, ownerField, caller.agentId)) {
     throw ownerMutationRefusal(table);
   }
+  return caller;
 }
 
 /**
  * Give every table class named in `ownerFields` and present in `tables` its own
  * static `getResource` that admits a permission-marked write through
- * `admitOwnerScopedWrite` before delegating to the inherited `getResource`.
+ * `admitOwnerScopedWrite`, and checks the field types of a verified caller's body
+ * (`checkFieldTypes`), before delegating to the inherited `getResource`.
  * Reads and writes without that marker delegate synchronously. Idempotent.
  * Returns the names of the guarded tables.
  */
@@ -282,7 +288,11 @@ export function guardOwnerScopedWrites(
           return inherited.call(this, target, context, options);
         }
         return admitOwnerScopedWrite(name, ownerField, method, target, context, deps)
-          .then(() => inherited.call(this, target, context, options));
+          .then(async (caller) => {
+            // An anonymous caller keeps its 401 or 403. A server's own call has the check at commit.
+            if (caller.kind === "agent" && BODY_ID_METHODS.has(method)) checkFieldTypes(table, await deps.readBody(context));
+            return inherited.call(this, target, context, options);
+          });
       },
     });
     Object.defineProperty(table, OWNER_SCOPED_WRITE_GUARD, { value: true });

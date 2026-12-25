@@ -99,7 +99,7 @@ import type { PointerRow } from "./host-source-visibility.js";
 import { refuseStaleClientWrite, stripClientVersionPassthrough } from "./client-version-gate.js";
 import { refuseReservedSeedWrite, reservedSeedWriteDenial, reservedSeedSubjectDenial, isReservedSeedId, writeTargetIds } from "./seed-reservation.js";
 import { refuseContentSuffixId, refuseMemoryAttributeAddress, refuseSupersedesAttributeAddress, resolveMemoryReferenceId, supersedesTargetMissing, supersedesTargetUnreadable, memoryAttributeSuffixDenial } from "./memory-id-guard.js";
-import { guardObjectBody, refuseObjectFields } from "./object-body-guard.js";
+import { guardObjectBody } from "./object-body-guard.js";
 
 /** flair#1940 A1' — a named 400 for an invalid host pointer (reject, never
  *  truncate). Same shape the pre-A1' inline checks returned. */
@@ -3438,9 +3438,6 @@ export class Memory extends (databases as any).flair.Memory {
     // The server sets the result of the content check and the time of the write.
     delete content._safetyFlags;
     delete content.updatedAt;
-    // Only `meta` holds an object. A caller's `embedding` has a rule of its own (discardSuppliedVector, below).
-    const nested = refuseObjectFields(content, ["meta", "embedding"]);
-    if (nested) return nested;
     const declaredFields = patchDeclaredFields(content);
     // flair#2478 slice 1 — the ordinary PATCH runs in ONE owned transaction whose
     // FIRST operation is the authoritative stored read; the read, the decision

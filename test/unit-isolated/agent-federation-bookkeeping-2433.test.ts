@@ -12,6 +12,9 @@ let verbDouble: AgentVerbDouble;
 let written: Record<string, unknown> | null = null;
 
 class StubAgentTable {
+  // A PATCH asks the table for its declared fields and its validator (resources/write-field-types.ts); none is declared here.
+  static attributes: unknown[] = [];
+  validate() {}
   static primaryStore: Record<string, any>;
   static async get(id: string) {
     return store.get(id) ?? null;

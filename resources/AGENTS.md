@@ -21,6 +21,7 @@ Preserve these boundaries:
 - For non-admin addressed writes, middleware can return the owner refusal before the table guard runs. The table guard checks the body `id` on POST/PUT/PATCH before stored ownership, using Harper's resolved record id (`owner-scoped-write-policy.ts`). For collection PUT/PATCH/DELETE, if reached, the table guard returns the collection refusal; existing DELETE middleware may refuse earlier. Collection POST follows the resource's rules. A custom resource that extends `Resource` applies its own rule. Memory and OrgEvent bind an addressed POST's missing `id` to the addressed id.
 - Resolve identity from the resource context. Keep authenticated HTTP and deliberate internal calls distinct.
 - Compose caller filters inside the authoritative read scope; preserve the row re-check after retrieval.
+- The table guard, and `Agent.patch()` for its own table, check the declared field types of a verified caller's body before the handler (`write-field-types.ts`). A write on another path has only Harper's check at commit.
 - Audit each exposed mutation verb. A `put()` guard does not automatically cover `patch()` or `post()`.
 - Raw table access bypasses custom Resource rules. Use it only with an explicit internal authorization contract.
 - Harper `put()` replaces a row. Use the established full-row merge helpers for partial updates; they do not promise atomic counters. Search hit-tracking is the exception: `resources/hit-tracking.ts` increments `MemoryHitStat` with per-id coalescing and overlays `retrievalCount` / `lastRetrieved` on read.

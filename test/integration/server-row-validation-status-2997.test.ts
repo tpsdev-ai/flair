@@ -173,7 +173,7 @@ describe("flair#2997 — the caller's row keeps its 400", () => {
     expect(await versionsOf(`${A.id}:${key}`)).toHaveLength(0);
   }, 120_000);
 
-  test("a non-string visibility answers 400 invalid_visibility and commits nothing", async () => {
+  test("a non-string visibility answers 400 naming it and commits nothing", async () => {
     const id = nextId("invalid-visibility");
     await ops({
       operation: "upsert", database: "flair", table: "Memory",
@@ -186,7 +186,7 @@ describe("flair#2997 — the caller's row keeps its 400", () => {
     const beforeEvents = await eventsOf(A.id);
     const res = await call(A, "PUT", memPath(id), skillBody(A, id, "v2", { visibility: 123 }));
     expect(res.status, res.text.slice(0, 300)).toBe(400);
-    expect(JSON.parse(res.text).error).toBe("invalid_visibility");
+    expect(JSON.parse(res.text)).toMatchObject({ code: "ValidationError", detail: [{ path: "visibility", code: "type" }] });
 
     expect(await memoryRow(id)).toEqual(beforeRow);
     expect((await memoryRowsBySubject(id)).map((row: any) => row.id), "no successor may survive").toEqual([id]);
