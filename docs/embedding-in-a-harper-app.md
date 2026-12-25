@@ -398,7 +398,7 @@ Run end to end on **Harper 5.1.22**, from a second component loaded into the sam
 | Cross-agent by-id read | `Memory.get(<beta's private id>)` as alpha returns **404**, never 403 — a denied caller cannot enumerate ids |
 | Context-less call | Unfiltered across all agents, via both `search` and `SemanticSearch` (see the warning above) |
 
-Handlers return a `Response` for `401`/`403`/`400` rather than throwing — check for one. Over HTTP, `POST /Memory`, `PUT /Memory/<id>` and `PATCH /Memory/<id>` reach the same resource ([api-reference.md](api-reference.md)).
+Handlers return a `Response` for `401`/`403`/`400` rather than throwing — check for one. `Agent.put()` throws some of them, so catch a `Response` too. The write methods of `Agent` refuse a row object as Harper returns it; pass `{ ...row }`. Over HTTP, `POST /Memory`, `PUT /Memory/<id>` and `PATCH /Memory/<id>` reach the same resource ([api-reference.md](api-reference.md)).
 
 ---
 

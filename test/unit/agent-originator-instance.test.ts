@@ -207,7 +207,7 @@ describe("federation-edge-hardening slice 1 / flair#1965 — Agent.put() keeps t
         const answer = bound(agentCtx("agent-admin", true))[verb](body, undefined);
         // A PUT throws it: Harper takes a returned answer of a retained MQTT publish or of an element of a collection PUT for a success.
         const res: Response = verb === "put" ? await answer.then(() => expect.unreachable("returned, not thrown"), (thrown: Response) => thrown) : await answer;
-        expect([res.status, (await res.json()).error], String(body)).toEqual([400, "body_must_be_object"]);
+        expect([res.status, await res.json()], String(body)).toEqual([400, { error: "body_must_be_object", message: "the write body must be a JSON object" }]);
       }
       expect([...agentStore.values()]).toEqual([row]);
       expect(agentStore.get("agent-1")).toBe(row);
@@ -222,6 +222,17 @@ describe("federation-edge-hardening slice 1 / flair#1965 — Agent.put() keeps t
       }
     });
   }
+
+  it("POST, PUT and PATCH look at the shape of the body before they look at the id", async () => {
+    for (const verb of ["post", "put", "patch"]) {
+      const answer = async (body: unknown) => {
+        const a: any = Object.assign(makeAgent(agentCtx("agent-admin", true)), { _targetId: "bad id" });
+        return (await ((await a[verb](body).catch((thrown: Response) => thrown)) as Response).json()).error;
+      };
+      expect(await answer({ id: "bad id", name: "Agent" }), verb).toBe("invalid_agent_id");
+      expect(await answer(new Map([["id", "bad id"]])), verb).toBe("body_must_be_object");
+    }
+  });
 
   it("PUT and PATCH look at the shape of the body before they look at the caller", async () => {
     agentStore.set("agent-2", { id: "agent-2", name: "Agent Two" });

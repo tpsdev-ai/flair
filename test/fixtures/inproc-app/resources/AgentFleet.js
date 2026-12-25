@@ -597,6 +597,7 @@ async function run(fn) {
     }
     return { ok: true, value: value ?? null };
   } catch (err) {
+    if (err instanceof Response) return { ok: false, thrown: true, status: err.status, body: await err.text().catch(() => "") };
     // Surfaced rather than thrown so a failing assertion in the test reads as
     // the real cause instead of an opaque 500.
     return { ok: false, error: String(err?.message ?? err), errorName: err?.name, code: err?.code ?? null, statusCode: err?.statusCode ?? null };
@@ -650,6 +651,15 @@ export class AgentFleet extends Resource {
           const pending = h[body.verb](record);
           if (body.after) Object.assign(record, body.after);
           return await pending;
+        });
+      case "writeStoredRow":
+        // The row that `Agent.get` returns, written by `verb`: as it is, or,
+        // with `fields`, a copy of it that has them.
+        return run(async () => {
+          const Agent = flair("Agent");
+          const row = await Agent.get(body.id, internalContext());
+          const h = body.verb === "patch" ? await Agent.getResource({ id: body.id }, internalContext(), {}) : await collectionResource(Agent, internalContext());
+          return h[body.verb](body.fields ? { ...row, ...body.fields } : row);
         });
       case "seedAgent":
         // flair#2696 — AgentSeed called in-process through a collection

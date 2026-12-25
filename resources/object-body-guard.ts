@@ -4,8 +4,9 @@
  * `content` must be a non-null, non-array object. Arrays of records are admitted
  * when `allowArrayObjects` is enabled. Anything else reaching this guard is
  * refused with `body_must_be_object` (400). `refuseNonPlainBody` decides on the
- * body as Harper parsed it, for the owner-scoped tables and a PATCH of an agent
- * record: there each record must be a plain object.
+ * body as Harper parsed it, for the owner-scoped tables, and on the record given
+ * to `post()`, `put()` or `patch()` of `Agent`, over HTTP or in process: there
+ * each record must be a plain object.
  */
 
 export const BODY_MUST_BE_OBJECT_ERROR = "body_must_be_object";

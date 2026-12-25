@@ -372,6 +372,16 @@ describe("a body that is neither a plain object nor a list of them", () => {
     }
   }, 30_000);
 
+  test("PUT /Agent/ with null, a string, a number or a boolean in the list: Harper refuses the whole list, and no record is stored", async () => {
+    const row = (await stored("Agent", other.id))!;
+    for (const wrong of [null, TEXT, 7, true]) {
+      const answer = await send("admin", "PUT", "/Agent/", [{ ...row, displayName: "in a refused list" }, wrong]);
+      expect(answer.status, JSON.stringify([wrong, answer.body])).toBe(400);
+      expect(JSON.stringify(answer.body)).not.toContain("body_must_be_object");
+      expect(await stored("Agent", other.id), String(wrong)).toEqual(row);
+    }
+  }, 30_000);
+
   test("another agent's row, and a caller without credentials: the refusal for that, with a Map too", async () => {
     for (const [who, table] of [[owner, "Memory"], [owner, "Presence"], ["anonymous", "Memory"], ["anonymous", "Presence"], ["anonymous", "Agent"]] as const) {
       const id = table === "Memory" ? idFor(table, other.id) : other.id;

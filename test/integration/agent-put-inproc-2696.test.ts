@@ -264,6 +264,20 @@ describe("flair#2084 — an in-process Agent write checks and writes one kind", 
         }
       }, 60_000);
     }
+
+    test(`inproc-agent-${verb}:refuse-the-row-of-Agent.get-accept-a-copy`, async () => {
+      const id = fresh(`${verb}-row`);
+      await seeded(id);
+      const before = await rowIn(id);
+      const refused = await write({ op: "writeStoredRow", verb, id });
+      // Only put() throws its refusal.
+      expect([refused.status, refused.thrown === true, refused.body && JSON.parse(refused.body).error], JSON.stringify(refused)).toEqual([400, verb === "put", "body_must_be_object"]);
+      expect(await rowIn(id)).toEqual(before);
+      // A POST creates a row, so its copy names an id of its own.
+      const target = verb === "post" ? fresh("post-copy") : id;
+      const copied = await write({ op: "writeStoredRow", verb, id, fields: { id: target, displayName: "copied" } });
+      expect(await rowIn(target), JSON.stringify(copied)).toMatchObject({ name: id, status: "active", publicKey: `pk-${id}`, displayName: "copied" });
+    }, 60_000);
   }
 
   test("inproc-agent-writeback:checks-the-kind-it-writes", async () => {
