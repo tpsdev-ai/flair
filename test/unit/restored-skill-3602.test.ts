@@ -1,6 +1,6 @@
 /**
- * restored-skill-3602.test.ts — flair#3602: what `POST /RestoreSkill` accepts as one archived skill, and which rows it
- * writes for each state of the instance (resources/restored-skill.ts).
+ * restored-skill-3602.test.ts — flair#3602: what resources/restored-skill.ts accepts as one archived skill, and which
+ * rows it plans to write for each state of the instance.
  */
 import { describe, expect, test } from "bun:test";
 import { archivedSkillChain, decideSkill } from "../../resources/restored-skill.ts";
@@ -64,6 +64,7 @@ describe("the versions of one archived skill", () => {
       [[closed(1, { validTo: day(9) }), closed(2)], "v1"],
       [[closed(1), closed(2, { validTo: day(9) }), version(3, mark)], "v3"],
       [[version(1, mark), closed(2)], "v2"],
+      [[version(1, mark), closed(2, { validTo: "1969-01-01T00:00:00.000Z" })], "v2"],
       [[version(1, mark), version(2, mark)], "v2"],
       [[closed(2, { validTo: day(5) }), closed(1, { validTo: day(5) })], "v2"],
       [[closed(1), version(2, { expiresAt: day(3) }), closed(3, { supersedes: "v1", validTo: day(9) })], "v2"],
@@ -102,6 +103,7 @@ describe("the versions of one archived skill", () => {
     ["an end that is still to come", [closed(1, { validTo: "2025-06-01T08:00:00.001Z" }), version(2)], { id: "v1", field: "validTo" }],
     ["the same on an archived version", [closed(1, { validTo: "2999-01-01T00:00:00Z", archived: true })], { id: "v1", field: "validTo" }],
     ["an expiry that is no time", [version(1, { expiresAt: "soon" })], { id: "v1", field: "expiresAt" }],
+    ["an expiry without a zone", [version(1, { expiresAt: "2025-05-02T08:00:00" })], { id: "v1", field: "expiresAt" }],
     ["two open versions", [version(1), version(2)], { id: "v1", field: "validTo" }],
     ["two open versions beside a closed one", [closed(1), version(2), version(3, { supersedes: "v1" })], { id: "v2", field: "validTo" }],
     ["a second first version", [closed(1), version(2, { supersedes: "other" })], { id: "v2", field: "supersedes" }],
@@ -140,6 +142,7 @@ describe("what is written", () => {
     ["the archive says removed after a version that is not here", { archived: REMOVED, stored: [version(1)] }, ["removed", ["v2"], ["v1"]], ["removed", ["v1", "v2"]]],
     ["the archive says removed, the last version is not here", { archived: REMOVED, stored: [closed(1)] }, ["updated", ["v2"]], ["updated", ["v2"]]],
     ["the first version is open here and not in the archive", { archived: [closed(2), version(3)], stored: [version(1)] }, ["newer_here", [], [], "v1"], ["updated", ["v2", "v3"], ["v1"]]],
+    ["a version that the archive does not have is closed here", { archived: UPDATED, stored: [closed(1), version(2), closed(3)] }, ["unchanged"], ["unchanged"]],
     ["a newer version is open here", { archived: UPDATED, stored: [closed(1), closed(2), version(3)] }, ["newer_here", [], [], "v3"], ["updated", ["v2"], ["v3"]]],
     ["a newer version is open here, the archive says removed", { archived: REMOVED, stored: [...REMOVED, version(3)] }, ["newer_here", [], [], "v3"], ["removed", [], ["v3"]]],
     ["the skill was removed here", { archived: UPDATED, stored: REMOVED }, ["removed_here", [], [], "v2"], ["updated", ["v2"]]],
@@ -157,6 +160,7 @@ describe("what is written", () => {
     ["the archive says removed, the version is open here by the given time", { archived: [closed(1, { expiresAt: JULY })], stored: [version(1, { expiresAt: JULY })] }, ["removed", [], ["v1"]], ["removed", ["v1"]]],
     ["one id has another text here", { archived: UPDATED, stored: [closed(1, { content: "mine" }), version(2)] }, ["differs_here", [], [], "v1"], ["updated", ["v1"]]],
     ["an open version has another visibility here", { archived: UPDATED, stored: [closed(1), version(2, { visibility: "private" })] }, ["differs_here", [], [], "v2"], ["updated", ["v2"]]],
+    ["a version has another creation time here", { archived: UPDATED, stored: [closed(1), version(2, { createdAt: day(9) })] }, ["differs_here", [], [], "v2"], ["updated", ["v2"]]],
     ["one id is the skill of another agent", { archived: UPDATED, stored: [version(2, { agentId: "bob" })] }, ["id_taken", [], [], "v2"], ["id_taken", [], [], "v2"]],
     ["one id is another skill of the agent", { archived: UPDATED, stored: [version(2, { skillSubjectId: "other" })] }, ["id_taken", [], [], "v2"], ["id_taken", [], [], "v2"]],
     ["one id is an ordinary memory", { archived: UPDATED, stored: [version(2, { tags: ["note"] })] }, ["id_taken", [], [], "v2"], ["id_taken", [], [], "v2"]],
@@ -168,6 +172,8 @@ describe("what is written", () => {
     ["another text in the version that the archive closes", { archived: REMOVED, stored: [closed(1), version(2, { content: "mine" })] }, ["differs_here", [], [], "v2"], ["removed", ["v2"]]],
     ["the same name, and removed here", { archived: UPDATED, stored: REMOVED, sameName: true }, ["same_name_here"], ["same_name_here"]],
     ["the same name, and a newer version", { archived: UPDATED, stored: [closed(1), closed(2), version(3)], sameName: true }, ["same_name_here"], ["same_name_here"]],
+    ["another text, and the same name", { archived: UPDATED, stored: [closed(1, { content: "mine" }), version(2)], sameName: true }, ["differs_here", [], [], "v1"], ["same_name_here"]],
+    ["another agent's row, and the same name", { archived: UPDATED, stored: [version(2, { agentId: "bob" })], sameName: true }, ["id_taken", [], [], "v2"], ["id_taken", [], [], "v2"]],
     ["another agent's row, and another text", { archived: UPDATED, stored: [closed(1, { content: "mine" }), version(2, { agentId: "bob" })] }, ["id_taken", [], [], "v2"], ["id_taken", [], [], "v2"]],
   ];
   for (const [name, state, merge, replace] of table) {

@@ -1,5 +1,5 @@
 /**
- * What `POST /RestoreSkill` (resources/RestoreSkill.ts) accepts as one archived skill, and what it then writes (flair#3602).
+ * What counts as one archived skill, and what restoring it writes (flair#3602).
  * Only the rules: the caller reads the stored rows and does the writing.
  */
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
@@ -67,7 +67,7 @@ export function archivedSkillChain(table: unknown, versions: unknown, now: numbe
   if (open.length > 1) return { id: open[0].id, field: "validTo" };
   // With none open, the one with the latest `validTo` is the current one. One without a `validTo` counts as closed last if
   // no other follows it, else as closed first.
-  const closedAt = ({ id, validTo }: Row) => validTo ? Date.parse(validTo) : versions.some(({ supersedes }) => supersedes === id) ? 0 : Infinity;
+  const closedAt = ({ id, validTo }: Row) => validTo ? Date.parse(validTo) : versions.some(({ supersedes }) => supersedes === id) ? -Infinity : Infinity;
   const current = open[0] ?? chain.reduce((last, version) => closedAt(version) >= closedAt(last) ? version : last);
   return { chain: [...chain.filter((version) => version !== current), current] };
 }
@@ -87,7 +87,7 @@ const differing = (version: Row, row: Row): string[] =>
   differingFields("Memory", { ...ABSENT, ...version, archived: version.archived === true }, { ...row, archived: row.archived === true })
     .filter((field) => version[field] != null || (field !== "visibility" && field !== "createdAt"));
 
-/** Do these fields leave the stored row the same version? One that the archive has closed can have been stored as private (RestoreSkill.ts). */
+/** Do these fields leave the stored row the same version? One that the archive has closed can be stored as private. */
 const sameVersion = (fields: string[], closed: boolean): boolean =>
   fields.every((field) => CLOSING.includes(field) || BOOKKEEPING.includes(field) || (field === "visibility" && closed));
 
