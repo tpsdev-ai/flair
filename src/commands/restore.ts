@@ -19,6 +19,8 @@ import { isPrincipalDeactivated } from "../lib/principal-status.js";
 import { escapeTerminalText } from "../lib/terminal-text.js";
 import { comparePreservedFields } from "../lib/restore-verify.js";
 import { refuseSkillAssignmentWrite, skillSourceIsFilesystemPath } from "../lib/skill-assignment-preflight.js";
+import { SEED_SKILL_ID } from "../lib/skill-seed.js";
+import { isSkillWrite } from "../lib/skill-tag.js";
 import { suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
 import { listAgentCandidates, requireLiveListing, type ApiCall } from "../rem/restore.js";
 import * as render from "../render.js";
@@ -192,6 +194,23 @@ addAdminPassOptions(
       `${label(name, row)}: ${method} failed (HTTP ${status ?? "unavailable"})`;
 
     if (mode === "replace") {
+      // flair#3602 — the server closes a skill on DELETE and refuses the PUT
+      // that would open it again, so a replace would end without the skill. The
+      // shipped skill is the exception: DELETE removes its row instead of closing
+      // it, so the PUT can write it again. The versions of one skill share
+      // `skillSubjectId`. The archive alone decides, so this also stops a
+      // replace into an instance that does not hold the skills.
+      const skills = [...new Set(memories
+        .filter((row) => isSkillWrite(row) && row.id !== SEED_SKILL_ID)
+        .map((row) => String(row.skillSubjectId || row.id)))];
+      if (skills.length > 0) {
+        const named = skills.slice(0, 5).map(escapeTerminalText).join(", ") + (skills.length > 5 ? ` and ${skills.length - 5} more` : "");
+        console.error(`Error: the archive holds ${skills.length} skill${skills.length === 1 ? "" : "s"} (${named}), and this version cannot write a skill back after --replace has deleted it. Restore stopped before any write or delete; nothing was changed.`);
+        console.error("Run the restore without --replace, also into an instance that does not hold these skills: it deletes no skill. It can add a missing skill that was never updated or removed, and it reports each skill version that it cannot write.");
+        process.exitCode = 1;
+        return;
+      }
+
       // A replace replay sends every archived Soul row back whole after
       // deleting the archived ids. The server refuses a Soul write that
       // supplies a non-empty `scopeTag` or `tags` array (flair#1540) or whose

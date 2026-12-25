@@ -35,14 +35,9 @@
 
 import { combineScanResults, scanSkillContent } from "./scan/skill-scanner.js";
 import { refuseNonDurableSourceResponse, skillSourceOf } from "./skill-provenance.js";
+import { SKILL_TAG, isSkillWrite } from "../src/lib/skill-tag.js";
 
-/** The tag that marks a Memory as a skill. */
-export const SKILL_TAG = "skill";
-
-/** Is this write a skill-tagged Memory? */
-export function isSkillWrite(content: any): boolean {
-  return Array.isArray(content?.tags) && content.tags.includes(SKILL_TAG);
-}
+export { SKILL_TAG, isSkillWrite };
 
 /** Scan decoded top-level keys of a valid JSON object. */
 export function skillMetadataHasDuplicateKey(metadata: unknown): boolean {
