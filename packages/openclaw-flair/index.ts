@@ -1538,8 +1538,10 @@ export default {
               try {
                 const old = await client.memory.get(supersedes);
                 if (old) {
-                  // flair#3524: only what the close changes; a change made since the read stays.
-                  await client.request("PATCH", supersedePath, { archived: true, archivedAt: new Date().toISOString() });
+                  // flair#3524: only what the close changes; a change made since the read stays. `updatedAt` is for
+                  // a server up to v0.64.0, which does not stamp it on this PATCH; federation compares it.
+                  const now = new Date().toISOString();
+                  await client.request("PATCH", supersedePath, { archived: true, archivedAt: now, updatedAt: now });
                   supersedeClosed = true;
                 } else {
                   supersedeClosed = "not-found";

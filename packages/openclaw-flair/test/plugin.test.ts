@@ -2988,7 +2988,7 @@ describe("slice 2 round 2 — tombstone, bounds and failed primary writes", () =
     const encoded = `/Memory/${encodeURIComponent(oldId)}`;
     const closes = calls.filter((c) => c.method !== "GET" && new URL(c.url).pathname === encoded);
     // Only the two fields the close changes: a change made after the read stays (flair#3524).
-    expect(closes.map((c) => [c.method, c.body])).toEqual([["PATCH", { archived: true, archivedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) }]]);
+    expect(closes.map((c) => [c.method, c.body])).toEqual([["PATCH", { archived: true, archivedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), updatedAt: closes[0].body.archivedAt }]]);
     const u = new URL(closes[0].url);
     expect(u.pathname.split("/").filter(Boolean).length).toBe(2); // assertion: /Memory/<one segment>
     expect(u.search).toBe("");

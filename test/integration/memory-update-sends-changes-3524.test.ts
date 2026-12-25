@@ -264,7 +264,7 @@ describe("archive and restore", () => {
   test("the request with which openclaw-flair closes a superseded memory archives it and keeps what another client stores after the read", async () => {
     const id = await seed();
     const theirs = { visibility: "private", tags: ["theirs"], metadata: JSON.stringify({ theirs: 2 }), usageCount: 9 };
-    await withChange(() => client.request("PATCH", `/Memory/${id}`, { archived: true, archivedAt: SEEDED_AT }), () => change(id, theirs));
+    await withChange(() => client.request("PATCH", `/Memory/${id}`, { archived: true, archivedAt: SEEDED_AT, updatedAt: SEEDED_AT }), () => change(id, theirs));
     expect(await stored(id)).toMatchObject({ ...theirs, content: `the first text of ${id}`, archived: true, archivedAt: expect.any(String) });
   }, 60_000);
 });
