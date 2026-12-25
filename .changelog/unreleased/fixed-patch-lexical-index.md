@@ -1,1 +1,1 @@
-- **Keyword search knows a memory's new text as soon as the `PATCH` that changed it is answered.** ([#3304](https://github.com/tpsdev-ai/flair/pull/3304))
+- **A `PATCH` that changes a memory's text now updates the keyword search index before it answers.** ([#3304](https://github.com/tpsdev-ai/flair/pull/3304))

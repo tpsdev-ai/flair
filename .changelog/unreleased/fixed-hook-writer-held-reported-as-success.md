@@ -7,6 +7,7 @@
 
   > **Heads-up:** these commands now print the reason and exit 1, not 0, when the
   > settings file is a link to a missing file or another program keeps replacing it.
-  > `flair hook install` does the same when it cannot read Flair's own version, outside
-  > a dry run. Keeping a newer version pin still exits 0. For a link to a missing file,
-  > create that file or remove the link, then run the command again.
+  > Outside a dry run, `flair hook install` does the same when it has a hook to write but
+  > cannot read Flair's own version. Keeping a newer version pin still exits 0. For a
+  > link to a missing file, create that file or remove the link, then run the command
+  > again.

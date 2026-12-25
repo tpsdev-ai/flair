@@ -5,4 +5,5 @@
   > memory before you send the request again. The archive stores nothing on
   > `memory_changed`; `stored_row_changed` can also follow an archive that was stored. The
   > purge deletes nothing on `memory_purge_targets_changed`. On `memory_purge_unconfirmed`
-  > the changed memory stays, and the others are deleted.
+  > the memories in `ids` are still stored and those in `removedIds` are deleted: send
+  > only the `ids` again.

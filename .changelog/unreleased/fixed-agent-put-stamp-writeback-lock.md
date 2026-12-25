@@ -1,4 +1,4 @@
-- **`PUT /Agent/<id>` and `flair agent stamp-home` answer 409 when another write changes the agent's record before they commit.** ([#3567](https://github.com/tpsdev-ai/flair/pull/3567)) The other write stands. The same holds for the write-back that `flair principal add` of 0.64.0 and earlier sends.
+- **`PUT /Agent/<id>` and `flair agent stamp-home` answer 409 when another write changes the agent's record between their read and their commit.** ([#3567](https://github.com/tpsdev-ai/flair/pull/3567)) The other write stands. The same holds for the write-back that `flair principal add` of 0.64.0 and earlier sends.
 
   For a refused Agent row, `flair restore` prints the `error` name of the answer, if it has one, as it does for Soul rows. `flair agent stamp-home --apply` sends a stamp again at once, up to three more times, after `503 agent_busy` or `409 stored_row_changed`.
 

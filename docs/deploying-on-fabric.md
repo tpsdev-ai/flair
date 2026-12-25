@@ -138,7 +138,8 @@ Three things worth knowing about that file:
 ## Ports: the derivation trap
 
 Locally, Flair serves data on `19926` and the ops API on `19925`. For a target with an
-explicit port other than HTTPS 443, the CLI derives **ops = data − 1**.
+explicit port, the CLI derives **ops = data − 1**. Two ports are exceptions: HTTPS 443, see
+below, and HTTP 80, for which it derives `19925`.
 
 A managed endpoint is HTTPS on 443 with no port. **Fabric's ops API runs on the same hostname at port 9925** <!-- docs-freshness-allow: Fabric ops API port, not legacy data port -->, and the CLI derives that port for it:
 

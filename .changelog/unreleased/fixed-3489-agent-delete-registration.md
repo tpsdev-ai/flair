@@ -8,6 +8,6 @@
   > (`/Agent?runtime=x`) and one with a trailing slash (`/Agent/<text>/`) answer
   > `400 agent_delete_requires_id`. Before, they removed every record they matched.
   > `POST /AgentKeyRegister` registers nothing and answers `503 write_outcome_unknown`
-  > while the outcome of an earlier write to that agent is not known (run
-  > `flair principal recheck <id>`), and `409 registration_conflict` when it held the
-  > lock for more than 1.5 seconds before its commit.
+  > while the outcome of an earlier write to that agent is not known (the entry on
+  > changes to one agent's record says what to do), and `409 registration_conflict`
+  > when it held the lock for more than 1.5 seconds before its commit.

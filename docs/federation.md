@@ -334,25 +334,41 @@ push sends](#what-a-push-sends) keep arriving here after a removal.
 Choose the command by the result you need:
 
 - **The id must never sign in here again:** run `flair principal disable <id>`
-  and do not remove the agent. Where `FLAIR_URL` is set, add `--ops-port` with
-  the operations port of the instance you mean: without it, the command acts on
-  the instance `FLAIR_URL` names. A sync does not change the stored status: a
+  and do not remove the agent. A sync does not change the stored status: a
   record that would is skipped whole as `agent_status_not_federated`. A restore
   does: `flair restore` writes the status its archive holds, so after restoring
   an archive written before the agent was disabled, disable the agent again. A
   paired instance that already has the agent keeps its own status, so disable the
   agent on each instance where it must not sign in.
+  Name the instance you mean: a local one with `--ops-port <port>`, its operations
+  port; a remote one with `--instance <url>` and `--admin-pass-file <path>`. Without
+  either, the command acts on the instance that `FLAIR_URL` names, else on the local
+  one.
 - **The agent must be gone:** run `flair agent remove <id>` on every paired
   instance that has it, first on those that sync to this one, then here. When
-  two instances sync to each other, no order fits both: run
-  `flair federation sync disable` on both, remove the agent on both, then run
-  `flair federation sync enable` again.
+  two instances sync to each other, no order fits both: stop the syncs on
+  both (see below), remove the agent on both, then start them again.
   Afterwards, look for the agent on every instance once more: a sync that sent
   older changes again while one instance still had it can have created it on
   another.
 
-`GET /MCPClientMetadata/<id>` still answers for a disabled agent. It answers 404
-once the agent is removed.
+Before you stop the syncs of an instance, note the options of its scheduled
+driver: `flair federation sync disable` removes them, and a plain
+`flair federation sync enable` installs the defaults.
+`flair federation sync status` shows the interval and the path of the scheduler
+file, which holds `FLAIR_TARGET` and `FLAIR_ADMIN_PASS_FILE` (on Linux they are in
+`flair-federation-sync.service` next to it). Then run
+`flair federation sync disable` on the machine that runs the driver, stop
+`flair federation watch` and any job of your own that syncs, and wait until no sync
+is still running.
+
+To start the driver again, give `flair federation sync enable` the options you
+noted: `--interval`, `--target` and `--admin-pass-file`. Leave out an empty target,
+and use `--no-credentials` for an empty password file. Where no driver was
+installed, do not enable one.
+
+Where an issuer is configured, `GET /MCPClientMetadata/<id>` still answers for a
+disabled agent. It answers 404 once the agent is removed.
 
 `flair agent remove` names the paired instances before its prompt: every peer
 that `flair federation status` lists, except revoked ones. When that list cannot
