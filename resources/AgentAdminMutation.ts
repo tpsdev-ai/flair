@@ -18,6 +18,8 @@
  *   {"op":"recheck","id":"alice"}                          — clear the fence
  *   {"op":"insertIdpPrincipal","id":"alice","kind":"human",
  *    "idpProvider":"github","idpSubject":"octocat"}         — IdP principal
+ *   {"op":"restoreAgent","id":"alice","agent":{...},
+ *    "sourceInstanceId":null}                               — archived row, operator only
  *
  * `insertIdpPrincipal` records an IdP identity mapping on the administrator's
  * word. It does not prove the subject: no request is made to the identity
@@ -30,9 +32,10 @@
  * `recheck` writes no Agent row: it reads the row under the lock and clears an
  * outcome-unknown fence (R4), a marker in one worker's memory
  * (resources/agent-write-lock.ts); signed authentication may record a replay
- * nonce. An ordinary refusal carries `error` alone, an unknown outcome carries
- * `error` and `remedy`, and a principal-policy refusal carries `error` and
- * `message`, plus `Retry-After` when its read failed.
+ * nonce. An ordinary refusal carries `error` alone (`invalid_archived_agent` also
+ * names the `field`), an unknown outcome carries `error` and `remedy`, and a
+ * principal-policy refusal carries `error` and `message`, plus `Retry-After`
+ * when its read failed.
  *
  * ADMISSION DEPENDENCY (flair#3489 R2): the credential-evidence check is
  * presence-only, and the super_user branch trusts
@@ -55,6 +58,9 @@ import { idpIdentityProblem } from "../src/lib/idp-identity.js";
 import { isCanonicalEd25519Base64url } from "../src/lib/agent-key-register.js";
 import { AGENT_HOME_FIELD, isForeignAgentHome, pickPrincipalWriteBackFields } from "../src/lib/agent-home-fields.js";
 import { currentInstanceId } from "./instance-identity.js";
+import { configuredAdminAgentIds } from "./agent-admin.js";
+import { archivedAgentProblem, restoredAgentRecord } from "./restored-agent.js";
+import { soulWriteSource } from "./soul-write-policy.js";
 import { adminCommandAdmission } from "../src/lib/agent-admin-admission.js";
 import { CommittedRowChanged, HARPER_MANAGED_FIELDS, committedShowsFields, confirmCommittedRow, sameFullStoredRow } from "./write-back.js";
 import { keepStartTime, withOwnedTransaction } from "./request-transaction.js";
@@ -79,8 +85,8 @@ const WRITE_OUTCOME_REMEDY =
 
 const STATUS_VALUES = ["active", "deactivated"] as const;
 const TIER_VALUES = ["endorsed", "corroborated", "unverified"] as const;
-/** The `for` purposes implemented so far: provisioning (2b-i), rotation and removal (2b-ii), the MCP client grant (2c-i), the IdP principal (2c-ii). */
-const PREPARE_PURPOSES = ["bootstrap", "agentAdd", "addPrincipal", "idpPrincipal", "rotateKey", "remove", "mcpGrant"] as const;
+/** The `for` purposes implemented so far: provisioning (2b-i), rotation and removal (2b-ii), the MCP client grant (2c-i), the IdP principal (2c-ii), the restore of an archived agent (flair#2703). */
+const PREPARE_PURPOSES = ["bootstrap", "agentAdd", "addPrincipal", "idpPrincipal", "rotateKey", "remove", "mcpGrant", "restoreAgent"] as const;
 const PRINCIPAL_KINDS = ["agent", "human"] as const;
 
 /** The creation gate namespace: distinct from the per-Agent key namespace. */
@@ -109,6 +115,7 @@ type ParsedCommand =
       readonly runtime: string | null;
       readonly publicKey: string;
     }
+  | { readonly op: "restoreAgent"; readonly id: string; readonly agent: Record<string, any>; readonly sourceInstanceId: string | null }
   | {
       readonly op: "insertIdpPrincipal";
       readonly id: string;
@@ -193,11 +200,11 @@ function asRow(value: any): Record<string, any> | null {
 
 /**
  * The administrator admission (2.1). Returns a Response to return as-is, or
- * null when the caller is an administrator. Credential evidence is required
- * first; principal-policy refusals pass through unchanged, retry header
- * included.
+ * whether the administrator came with the operator's Basic credential.
+ * Credential evidence is required first; principal-policy refusals pass
+ * through unchanged, retry header included.
  */
-async function admitAdmin(ctx: any): Promise<Response | null> {
+async function admitAdmin(ctx: any): Promise<Response | { operator: boolean }> {
   const req = ctx?.request ?? ctx;
   if (!/^(Basic|TPS-Ed25519)(\s|$)/i.test(readHeader(req, "authorization"))) {
     return refusal(401, "authentication required");
@@ -206,7 +213,8 @@ async function admitAdmin(ctx: any): Promise<Response | null> {
   if (decided instanceof Response) return decided;
   const verdict = admitPrincipalWrite(decided as { kind?: unknown; isAdmin?: unknown });
   const admission = adminCommandAdmission(verdict, (decided as { kind?: unknown } | null | undefined)?.kind);
-  return admission.kind === "admit" ? null : refusal(admission.status, admission.code);
+  if (admission.kind !== "admit") return refusal(admission.status, admission.code);
+  return { operator: soulWriteSource(ctx, decided as any) === "operator" };
 }
 
 /**
@@ -247,6 +255,7 @@ function parseCommand(data: any): ParsedCommand | Response {
     op !== "insertAgent" &&
     op !== "addPrincipal" &&
     op !== "insertIdpPrincipal" &&
+    op !== "restoreAgent" &&
     op !== "rotateKey" &&
     op !== "remove"
   ) {
@@ -273,6 +282,7 @@ function parseCommand(data: any): ParsedCommand | Response {
     : op === "insertAgent" ? ["id", "mode", "op", "publicKey"]
     : op === "addPrincipal" ? ["admin", "defaultTrustTier", "id", "kind", "name", "op", "publicKey", "runtime"]
     : op === "insertIdpPrincipal" ? ["id", "idpProvider", "idpSubject", "kind", "op"]
+    : op === "restoreAgent" ? ["agent", "id", "op", "sourceInstanceId"]
     : op === "rotateKey" ? ["expectedVersion", "id", "op", "publicKey"]
     : op === "remove" ? ["expectedPublicKey", "expectedVersion", "id", "op"]
     : ["id", "op"];
@@ -336,6 +346,12 @@ function parseCommand(data: any): ParsedCommand | Response {
       runtime: body.runtime as string | null,
       publicKey: body.publicKey as string,
     };
+  }
+  if (op === "restoreAgent") {
+    const agent = asRow(body.agent);
+    const source = body.sourceInstanceId;
+    if (agent === null || (source !== null && (typeof source !== "string" || source === ""))) return refusal(400, "invalid_agent_command");
+    return { op, id, agent, sourceInstanceId: source as string | null };
   }
   if (op === "insertIdpPrincipal") {
     // The administrator's word records a mapping; it does not prove the
@@ -1035,11 +1051,12 @@ async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: 
 }
 
 /**
- * Run one `insertAgent`, `addPrincipal` or `insertIdpPrincipal` command while
- * the creation gate and the Agent lock are held (section 2). Only insertAgent's
- * bootstrap and ordinary modes check the roster, in a fresh context. The basis read,
- * the one staged create or write-back and the journal entry that names it all
- * run in one owned transaction; the basis is confirmed before and after
+ * Run one `insertAgent`, `addPrincipal`, `insertIdpPrincipal` or
+ * `restoreAgent` command while the creation gate and the Agent lock are held
+ * (section 2). Only insertAgent's bootstrap and ordinary modes check the
+ * roster, in a fresh context. The basis read, the one staged create or
+ * write-back and the journal entry that names it all run in one owned
+ * transaction; the basis is confirmed before and after
  * staging, and the committed row is verified after settlement. R3: the sole
  * Agent operation must carry a `before` equal to the pre-stage basis (absent
  * for a create, the full stored row for a write-back).
@@ -1047,7 +1064,7 @@ async function prepareCommand(table: any, command: Extract<ParsedCommand, { op: 
 async function executeCreationHeld(
   table: any,
   store: unknown,
-  command: Extract<ParsedCommand, { op: "insertAgent" | "addPrincipal" | "insertIdpPrincipal" }>,
+  command: Extract<ParsedCommand, { op: "insertAgent" | "addPrincipal" | "insertIdpPrincipal" | "restoreAgent" }>,
   ctx: any,
   signal: AbortSignal,
 ): Promise<HeldOutcome> {
@@ -1119,9 +1136,8 @@ async function executeCreationHeld(
           effect = "updated";
           ack = "update_hashes";
         } else {
-          // insertAgent and insertIdpPrincipal never take the write-back
-          // branch: any existing row means the create cannot record what it
-          // was asked to record.
+          // No other command takes the write-back branch: any existing row
+          // means the create cannot record what it was asked to record.
           if (basis !== null) {
             return { kind: "refused" as const, status: 409, code: "agent_already_exists" };
           }
@@ -1136,6 +1152,8 @@ async function executeCreationHeld(
                 )
               : command.op === "insertIdpPrincipal"
                 ? idpPrincipalSeedRecord(command, now, await currentInstanceId())
+              : command.op === "restoreAgent"
+                ? restoredAgentRecord(command.agent, command.sourceInstanceId, now, await currentInstanceId())
                 : principalSeedRecord(command, now, await currentInstanceId());
           effect = "inserted";
           ack = "inserted_hashes";
@@ -1256,22 +1274,26 @@ export class AgentAdminMutation extends Resource {
     // from the request context and completes before any validation, read or
     // acquisition. (Caller policy resolution may itself read a row.)
     const snapshot = snapshotCommandInput(data);
-    const denied = await admitAdmin(ctx);
-    if (denied !== null) return denied;
+    const admitted = await admitAdmin(ctx);
+    if (admitted instanceof Response) return admitted;
 
     // Addressed POSTs are not this collection command.
     if (urlBoundId(this) !== null) return refusal(400, "invalid_agent_command");
 
     const command = parseCommand(snapshot);
     if (command instanceof Response) return command;
+    // A restore chooses creation time, home and sync stamps, which no other command allows.
+    if ((command.op === "prepare" ? command.for : command.op) === "restoreAgent" && !admitted.operator) return refusal(403, "operator_required");
 
     const table = (databases as any).flair?.Agent;
     if (!table || typeof table.get !== "function" || typeof table.update !== "function") {
       return refusal(503, "agent_write_unavailable");
     }
-    const creates = command.op === "insertAgent" || command.op === "addPrincipal" || command.op === "insertIdpPrincipal";
+    const creates = command.op === "insertAgent" || command.op === "addPrincipal" || command.op === "insertIdpPrincipal" || command.op === "restoreAgent";
     if (creates && typeof table.create !== "function") return refusal(503, "agent_write_unavailable");
     if (command.op === "remove" && typeof table.delete !== "function") return refusal(503, "agent_write_unavailable");
+    const field = command.op === "restoreAgent" ? archivedAgentProblem(table, command.id, command.agent) : null;
+    if (field !== null) return jsonResponse(400, { error: "invalid_archived_agent", field });
     // Captured once, before acquisition: the lock, both journal checks and the
     // post-settlement verification must all see this store.
     const store = table.primaryStore;
@@ -1413,6 +1435,8 @@ export class AgentAdminMutation extends Resource {
     };
     // insertAgent alone answers the stored-row version a grant's rollback binds to (2c-i).
     if (command.op === "insertAgent") body.version = mutated.version ?? null;
+    // FLAIR_ADMIN_AGENTS makes the signed requests of an id an administrator's, also when its role is not `admin`.
+    if (command.op === "restoreAgent") body.configured_admin = configuredAdminAgentIds().has(command.id);
     return jsonResponse(200, body);
   }
 }
