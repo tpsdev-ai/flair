@@ -199,6 +199,9 @@ describe("a declared field with a value of another type", () => {
       const field = table === "Relationship" ? "confidence" : "createdAt";
       const list = [body(table, first), { ...body(table, second), [field]: [TEXT] }];
       expectTypeRefusal(await send("admin", "PUT", `/${table}/`, list), field, schema[table][field], table);
+      const refused = await send(owner, "PUT", `/${table}/`, [body(table, first)]);
+      expect(refused.status, `${table}: ${JSON.stringify(refused.body)}`).toBe(403);
+      expect(await send(owner, "PUT", `/${table}/`, list), table).toEqual(refused);
       expect(await rows(table), table).toEqual(before);
     }
   }, 60_000);

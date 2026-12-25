@@ -277,6 +277,7 @@ describe("the field types of an admitted write", () => {
     const { getResource } = guarded();
     expect((await refusalBody(getResource(entry("theirs"), ctxWith(AGENT, { note: 7 }), { method: "put" }))).status).toBe(403);
     expect((await refusalBody(getResource(entry("mine"), ctxWith(AGENT, { id: "theirs", note: 7 }), { method: "put" }))).status).toBe(403);
+    expect((await refusalBody(getResource(entry(null, true), ctxWith(AGENT, [{ note: 7 }]), { method: "put" }))).status).toBe(403);
   });
 
   it("an anonymous caller, an internal call and a DELETE are not checked", async () => {

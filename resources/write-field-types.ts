@@ -12,7 +12,7 @@ export const CHECKED_FIELD_TYPES: Readonly<Record<string, string>> = Object.free
   String: "string", ID: "string", Boolean: "boolean", Float: "number", Int: "32-bit whole number", Long: "whole number", BigInt: "whole number",
 });
 
-/** Throws a 400 that names the first field with a wrong type, never its value. `body` is a record or a list of records; a buffer or a stream passes. */
+/** Throws a 400 that names the first field with a wrong type, never its value. `body` is a record or a list of records; a buffer passes. */
 export function checkFieldTypes(table: any, body: unknown): void {
   if (typeof table.prototype?.validate !== "function") throw new ServerRowValidatorMissingError(table.name);
   for (const record of Array.isArray(body) ? body : [body]) {
