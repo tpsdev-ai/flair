@@ -43,6 +43,9 @@ const launchctlChanges: string[] = [];
 const directSpawns: string[][] = [];
 let jobLoaded = false;
 let kickstartFails = false;
+/** The health wait of the launchd attempt runs out: the clock moves past its deadline. */
+let healthWaitRunsOut = false;
+let clockOffset = 0;
 mock.module("node:os", () => ({ ...require("node:os"), homedir: () => home }));
 mock.module("node:child_process", () => ({
   ...childProcess,
@@ -100,6 +103,10 @@ const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: un
   }
   if (stack.includes("waitForHealth")) {
     waitAttempts += 1;
+    if (healthWaitRunsOut && directSpawns.length === 0) {
+      clockOffset += 120_000;
+      return new Response("not ready", { status: 503 });
+    }
     if (outcome === "redirect" && waitAttempts === 1) {
       healthSequence.push("reachability-wait:503");
       return new Response("not ready", { status: 503 });
@@ -225,6 +232,8 @@ beforeEach(() => {
   exitCodes.length = 0;
   jobLoaded = false;
   kickstartFails = false;
+  healthWaitRunsOut = false;
+  clockOffset = 0;
 });
 
 afterEach(async () => {
@@ -292,17 +301,22 @@ describe("a launchd start whose server answers is not undone by a later step (fo
       expect(directSpawns).toEqual([]);
     });
 
-    test(`flair ${verb}: a job that launchd does not start is unloaded, and Flair starts directly`, async () => {
-      outcome = "refused";
-      await startProbed("refused");
-      fixture();
-      delete process.env.FLAIR_SOCKET_GROUP;
-      kickstartFails = true;
-      const text = await runStart(verb);
-      expect(text).toContain("launchd could not start the job");
-      expect(launchctlChanges.slice(-3)).toEqual(["bootstrap", "kickstart", "bootout"]);
-      expect(directSpawns).toHaveLength(1);
-      expect(exitCodes).toEqual([]);
-    });
+    for (const failure of ["kickstart", "health wait"]) {
+      test(`flair ${verb}: after a failed ${failure} the job is unloaded, and Flair starts directly`, async () => {
+        outcome = "refused";
+        await startProbed("refused");
+        fixture();
+        delete process.env.FLAIR_SOCKET_GROUP;
+        kickstartFails = failure === "kickstart";
+        healthWaitRunsOut = failure === "health wait";
+        const realNow = Date.now;
+        const clock = spyOn(Date, "now").mockImplementation(() => realNow() + clockOffset);
+        const text = await runStart(verb).finally(() => clock.mockRestore());
+        expect(text).toContain("launchd could not start the job");
+        expect(launchctlChanges.slice(-3)).toEqual(["bootstrap", "kickstart", "bootout"]);
+        expect(directSpawns).toHaveLength(1);
+        expect(exitCodes).toEqual([]);
+      });
+    }
   }
 });
