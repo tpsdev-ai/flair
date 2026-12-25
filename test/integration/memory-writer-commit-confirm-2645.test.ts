@@ -426,7 +426,7 @@ describe("flair#2645 — Memory writers under a newer full write", () => {
     expect(await memoryRow(id), "a refused write changed the row").toEqual(before);
   }, 180_000);
 
-  it("federation merge: a newer full write committed after its read is refused as merge_target_changed", async () => {
+  it("federation merge: a newer full write committed after its read stands, and the older record does not change it", async () => {
     const id = nextId("federation");
     await seedRow(id, "federation v1");
     const NEWER = "federation v2-committed-by-the-competitor";
@@ -439,8 +439,9 @@ describe("flair#2645 — Memory writers under a newer full write", () => {
     expect(released).toBe("go");
     const body = await response.json() as any;
     expect(response.status, JSON.stringify(body).slice(0, 300)).toBe(200);
-    expect(body.merged, JSON.stringify(body)).toBe(0);
-    expect(body.skippedReasons?.merge_target_changed, JSON.stringify(body)).toBe(1);
+    // Decided once more on the row stored now (flair#3489), the older record loses.
+    expect(body.merged, JSON.stringify(body)).toBe(1);
+    expect(body.refused, JSON.stringify(body)).toEqual([]);
     expect((await memoryRow(id))?.content, "the newer committed write was overwritten by the merge").toBe(NEWER);
   }, 120_000);
 });

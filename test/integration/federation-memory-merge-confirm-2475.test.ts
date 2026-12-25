@@ -11,8 +11,9 @@
  * The Memory merge now compares the WHOLE stored row against the row its plan
  * read before writing, as the other synced tables already do (flair#2450). A
  * change committed at `federation-merge-pre` — after the merge's read and
- * before its in-transaction read — skips the record by name
- * (merge_target_changed), so the changed field keeps the competitor's value.
+ * before its in-transaction read — writes nothing, and the record is decided
+ * once more on the row stored now (flair#3489), so the changed field keeps the
+ * competitor's value unless the record carries that field with a later stamp.
  *
  * Test-only pause points (resources/txn-pause-point.ts) hold the merge while
  * this test commits the competitor through the real HTTP route.
@@ -169,14 +170,15 @@ const push = (id: string) => federatedPush({
 });
 
 describe("flair#2475 — the Memory merge confirms the stored row (real Harper)", () => {
-  it("a field-only change committed at federation-merge-pre is not reverted and the record is skipped by name", async () => {
+  it("a field-only change committed at federation-merge-pre is not reverted, and the record is stored beside it", async () => {
     const id = `fmm-pre-${Date.now()}`;
     await insertRow("Memory", seed(id));
 
     // The competitor writes through the operations API, which takes no per-id
     // lock: an owner HTTP PATCH would be refused `memory_busy` while the merge
     // holds the lock (covered by federation-reindex-lock-2478.test.ts). This
-    // case keeps the whole-row skip coverage for a lock-bypassing writer.
+    // case keeps the whole-row comparison's coverage for a lock-bypassing
+    // writer: the record is decided once more on the changed row (flair#3489).
     const { response, released, paused } = await withPaused("federation-merge-pre", () => push(id), async () => {
       await ops({ operation: "update", database: "flair", table: "Memory", records: [{ id, visibility: "private" }] });
     });
@@ -188,9 +190,9 @@ describe("flair#2475 — the Memory merge confirms the stored row (real Harper)"
 
     const row = await readRow("Memory", id);
     expect(row?.visibility, "the field-only change was reverted by the stale merge").toBe("private");
-    expect(row?.content, "the skipped merge still landed its content").toBe(`original ${id}`);
-    expect(body.merged, JSON.stringify(body)).toBe(0);
-    expect(body.skippedReasons?.merge_target_changed, JSON.stringify(body)).toBe(1);
+    expect(row?.content, "the second decision did not land its content").toBe(`merged ${id}`);
+    expect(body.merged, JSON.stringify(body)).toBe(1);
+    expect(body.refused, JSON.stringify(body)).toEqual([]);
 
     expect(paused, "(diagnostic) the pre-window pause was not hit").toBe(true);
     expect(released).toBe("go");

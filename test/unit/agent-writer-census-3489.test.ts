@@ -160,7 +160,7 @@ const TABLE: Row[] = [
   { file: "resources/Agent.ts", kind: "agent-table-update", sites: 2, label: "home-stamp and principal write-back PATCH, through the verb helper", status: "converted-slice-3" },
   { file: "resources/AgentSeed.ts", kind: "raw", sites: 1, label: "seed write", status: "pending-slice-4" },
   { file: "resources/AgentKeyRegister.ts", kind: "agent-table-update", sites: 1, label: "registration", status: "pending-slice-3" },
-  { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included)", status: "pending-slice-5" },
+  { file: "resources/Federation.ts", kind: "federation-receive", sites: 1, label: "inbound row merge (Agent included): takes no lock, checks the row it read at its commit", status: "converted-slice-5" },
   { file: "resources/XAA.ts", kind: "raw", sites: 1, label: "IdP principal create", status: "pending-slice-4" },
   { file: "resources/mcp-handler.ts", kind: "raw", sites: 0, label: "MCP principal create (now agent-create.ts)", status: "converted-slice-2c-iii" },
   { file: "resources/agent-create.ts", kind: "agent-table-create", sites: 1, label: "the first-use principal's staged creates (Agent and Credential)", status: "converted-slice-2c-iii" },
@@ -299,7 +299,7 @@ test("every detected Agent write site is listed exactly once, with its count", (
     const key = `${row.file}\u0000${row.kind}`;
     expect(listed.has(key), `duplicate census row ${row.file} ${row.kind}`).toBe(false);
     listed.set(key, row);
-    expect(row.status).toMatch(/^(pending-slice-[2-5]|pending-2a-cli|converted-slice-(2a|2b-i|2b-ii|2c-i|2c-ii|2c-iii|3))$/);
+    expect(row.status).toMatch(/^(pending-slice-[2-4]|pending-2a-cli|converted-slice-(2a|2b-i|2b-ii|2c-i|2c-ii|2c-iii|3|5))$/);
   }
   const unlisted = [...found.keys()].filter((key) => !listed.has(key));
   expect(unlisted, "unlisted Agent write sites").toEqual([]);

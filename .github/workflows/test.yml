@@ -1198,10 +1198,10 @@ jobs:
             exit 1
           fi
 
-  # flair#3489 slices 1, 2b-i, 2b-ii, 2c-iii and 3 — the Agent write lock
+  # flair#3489 slices 1, 2b-i, 2b-ii, 2c-iii, 3 and 5 — the Agent write lock
   # integration file, the admin-mutation creation file, the first-use principal
-  # file, the Agent verbs' lock file and the ordinary PATCH's race file run on
-  # both Harper versions. The tests install
+  # file, the Agent verbs' lock file, the ordinary PATCH's race file and the
+  # federation merge's commit check file run on both Harper versions. The tests install
   # neither version: this job installs harper@<matrix> with `sfw npm install`
   # into its own prefix and points the lifecycle helper at it
   # (`FLAIR_TEST_HARPER_BIN_DIR`, `FLAIR_TEST_EXPECT_HARPER_VERSION`). The run
@@ -1262,6 +1262,7 @@ jobs:
           creation_report="$RUNNER_TEMP/agent-admin-creation-${{ matrix.harper }}.xml"
           verb_report="$RUNNER_TEMP/agent-verb-lock-${{ matrix.harper }}.xml"
           race_report="$RUNNER_TEMP/agent-patch-race-${{ matrix.harper }}.xml"
+          merge_report="$RUNNER_TEMP/federation-merge-commit-check-${{ matrix.harper }}.xml"
           set +e
           bun test --reporter=junit --reporter-outfile="$first_use_report" test/integration/mcp-first-use-principal-3489.test.ts
           first_use_status=$?
@@ -1273,6 +1274,8 @@ jobs:
           verb_status=$?
           bun test --reporter=junit --reporter-outfile="$race_report" test/integration/agent-patch-race-2696.test.ts
           race_status=$?
+          bun test --reporter=junit --reporter-outfile="$merge_report" test/integration/federation-merge-commit-check-3489.test.ts
+          merge_status=$?
           set -e
           node scripts/ci/check-agent-write-lane.mjs report "$first_use_report" \
             "L1 two concurrent first calls create one principal" \
@@ -1396,11 +1399,26 @@ jobs:
           node scripts/ci/check-agent-write-lane.mjs report "$race_report" \
             "(a) an administrator's role \"admin\" committed while the agent's PATCH naming role \"agent\" is paused stays committed" \
             "(b) an administrator's deactivation committed while the agent's PATCH is paused leaves the agent deactivated"
+          node scripts/ci/check-agent-write-lane.mjs report "$merge_report" \
+            "status: the change stands against an older record" \
+            "promote: the change stands against an older record" \
+            "rotateKey: the change stands against an older record" \
+            "remove: the change stands against an older record" \
+            "PATCH role: the change stands against an older record" \
+            "a record stamped later than the change is stored beside it by the second decision" \
+            "past the record's deadline there is no second decision, and the next sync stores the record" \
+            "an administrator's change that starts after the merge and commits first stands beside a later record" \
+            "a row that changes in both decisions leaves the record skipped as merge_target_changed" \
+            "Soul: the later change stands against an older record" \
+            "Relationship: the later change stands against an older record" \
+            "Memory: the later change stands against an older record" \
+            "Message: a message consumed here stays consumed"
           if [ "$first_use_status" -ne 0 ]; then exit "$first_use_status"; fi
           if [ "$lock_status" -ne 0 ]; then exit "$lock_status"; fi
           if [ "$creation_status" -ne 0 ]; then exit "$creation_status"; fi
           if [ "$verb_status" -ne 0 ]; then exit "$verb_status"; fi
-          exit "$race_status"
+          if [ "$race_status" -ne 0 ]; then exit "$race_status"; fi
+          exit "$merge_status"
 
   test-integration-heavy:
     name: Integration Tests (heavy)

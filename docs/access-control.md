@@ -525,14 +525,22 @@ fallback is described under the outcomes below.
   with its refusal and the others are stored. An element whose id has no record,
   or is outside the agent-id rule, is not stored either, and the request can
   still answer 200.
-- DELETE, POST, the operations API and a federation merge write without this
-  lock; key registration takes it, but not the fence or the administrator
-  priority. When a change made without the lock commits between the read and the
+- The lock covers one Harper process. DELETE, POST, the operations API and a
+  federation merge write without it; key registration takes it, but not the
+  fence or the administrator priority. A federation merge checks the stored row
+  at its commit instead, for every table it syncs except Presence: it writes a
+  record only over the row it read. When that row changed, the merge decides
+  the record once more on the row stored now, within the record's 5-second
+  deadline, and the later `updatedAt` stands. When the row changed again, or was
+  removed, the record is skipped as `merge_target_changed`; a removed row is not
+  created again by that decision.
+- When a change made without the lock commits between the read and the
   commit of a PATCH, a PUT, a home stamp or a write-back, that request answers
   `409 stored_row_changed`, or `503 agent_busy` when it has held the lock for
-  too long, and the change stands. A change made without the lock can still be
-  lost under one of these four when it started before that request and commits
-  after it, and both write the same field; a PUT writes every field.
+  too long, and the change stands. A change made without the lock, other than a
+  federation merge's, can still be lost under one of these four when it started
+  before that request and commits after it, and both write the same field; a PUT
+  writes every field.
 - In the `AgentAdminMutation` handler, a request needs credential evidence in
   `Authorization`: a `Basic` value or a `TPS-Ed25519` signed request. A request
   carrying neither answers `401 authentication required` before any row is

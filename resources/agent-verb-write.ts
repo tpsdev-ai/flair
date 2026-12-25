@@ -41,10 +41,10 @@
  * which is fixed at admission. Of two changes of the same field under the key,
  * the one that takes the key last stands, whichever request arrived first.
  *
- * Not covered: a writer that does not take the key (the operations API, a
- * federation merge, and the verbs still to be converted), started before this
- * write and committed after it. Harper can then apply that write below this one,
- * field by field.
+ * Not covered: a writer that does not take the key (the operations API and the
+ * verbs still to be converted), started before this write and committed after
+ * it. Harper can then apply that write below this one, field by field. A
+ * federation merge takes no key either; it checks the row at its own commit.
  *
  * The guard's own error is tested BEFORE the unknown-outcome branch. The lanes
  * in AgentAdminMutation.ts test it the other way round on purpose; copying

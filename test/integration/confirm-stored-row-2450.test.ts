@@ -19,11 +19,13 @@
  * the whole row. The helper's final confirmation compares the whole
  * committed row with its in-transaction read.
  * A mismatch seen by the applicable check refuses the write.
- * `_reindex` answers 409 stored_row_changed; a merge is skipped by
- * name (merge_target_changed). Harper has no compare-and-set on a table write, so
+ * `_reindex` answers 409 stored_row_changed; a merge decides the record once
+ * more on the row stored now, and skips it by name (merge_target_changed) when
+ * that row is gone or changed again (flair#3489). Harper has no compare-and-set on a table write, so
  * a change committed AFTER the final confirm read — taken inside the same
  * transaction, before its commit — is not seen by that read
- * (resources/write-back.ts). `_reindex` owns its transaction and reads the
+ * (resources/write-back.ts); the merge also checks the row at its commit
+ * (federation-merge-commit-check-3489.test.ts). `_reindex` owns its transaction and reads the
  * committed row back after the commit (flair#2656). A missing row or a mismatch
  * in identity or staged application fields yields 409 stored_row_changed.
  * A failed read yields 503 write_outcome_unknown (the flair#2656 cases below).
@@ -452,16 +454,18 @@ for (const c of CASES) {
       expect(released).toBe("go");
     }, 60_000);
 
-    it("a same-id UPDATE is not overwritten and the record is skipped by name", async () => {
+    // The record is decided once more on the row stored now (flair#3489), where
+    // the later updatedAt stands: this UPDATE is stamped after the record.
+    it("a same-id UPDATE stamped later is not overwritten by the record", async () => {
       const id = `csr2-${c.table.toLowerCase()}-rep-${Date.now()}`;
       await insertRow(c.table, c.seed(id, "original"));
       const { response, released, paused } = await withPaused("federation-merge", () => push(id, `merged ${id}`), async () => {
-        await updateRow(c.table, c.replace(id));
+        await updateRow(c.table, { ...c.replace(id), updatedAt: new Date().toISOString() });
       });
       // Behaviour first, as in the DELETE case above.
       const body = await response.json() as any;
-      expect(body.merged, JSON.stringify(body)).toBe(0);
-      expect(body.skippedReasons?.merge_target_changed, JSON.stringify(body)).toBe(1);
+      expect(body.merged, JSON.stringify(body)).toBe(1);
+      expect(body.refused, JSON.stringify(body)).toEqual([]);
       const row = await readRow(c.table, id);
       expect(c.readField(row), `the competing ${c.table} row is overwritten by the stale merge`).toBe("replaced");
       expect(paused, `the ${c.table} merge was not paused`).toBe(true);
@@ -495,18 +499,18 @@ for (const c of CASES) {
       data: { id, ...c.landed(id) },
     });
 
-    it("the merge is skipped after a same-id UPDATE between reads", async () => {
+    it("a same-id UPDATE between reads that is stamped later is not overwritten by the record", async () => {
       const id = `csr2-${c.table.toLowerCase()}-pre-${Date.now()}`;
       await insertRow(c.table, c.seed(id, "original"));
       const stored = await readRow(c.table, id);
       const { response, released, paused } = await withPaused("federation-merge-pre", () => push(id), async () => {
-        await updateRow(c.table, c.staleReplace(id, stored));
+        await updateRow(c.table, { ...c.staleReplace(id, stored), updatedAt: new Date().toISOString() });
       });
       const body = await response.json() as any;
       // Behaviour first, so a run that never reached the pause still reports the
       // merge outcome, not the missing pause (see the mutation note in the PR).
-      expect(body.merged, JSON.stringify(body)).toBe(0);
-      expect(body.skippedReasons?.merge_target_changed, JSON.stringify(body)).toBe(1);
+      expect(body.merged, JSON.stringify(body)).toBe(1);
+      expect(body.refused, JSON.stringify(body)).toEqual([]);
       const row = await readRow(c.table, id);
       expect(c.readField(row), `the competing ${c.table} row is overwritten by the stale merge`).toBe("replaced");
       if (c.table === "Message") {

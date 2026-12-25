@@ -27,6 +27,7 @@ import { signBody, signBodyFresh } from "../../resources/federation-crypto.js";
 import { createFakeReplayNonceTable } from "../helpers/fake-replay-store.ts";
 import { installFakeHarperTransaction } from "../helpers/fake-harper-txn.ts";
 import { memoryLockDouble } from "../helpers/memory-lock-double.ts";
+import { rowStore } from "../helpers/staged-write-double.ts";
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
 // A Basic or Bearer header leaves only through the credential guard (flair#3232):
@@ -40,6 +41,12 @@ let peerStore: Map<string, any>;
 let memoryStore: Map<string, any>;
 let syncLogStore: Map<string, any>;
 let writeRace: "conflict" | "unconfirmed" | undefined;
+let competingWrites = 0;
+
+/** Another writer changes the row while a merge write is being staged. */
+function compete(id: string): void {
+  if (writeRace === "conflict") memoryStore.set(id, { ...memoryStore.get(id), content: `competing-${++competingWrites}` });
+}
 
 function emptyGen() {
   async function* gen() {}
@@ -49,6 +56,8 @@ function emptyGen() {
 const harperTxn = installFakeHarperTransaction((id: string, payload: { row: any }) => {
   memoryStore.set(id, { ...payload.row, ...(writeRace === "unconfirmed" ? { content: "competing" } : {}) });
 });
+
+const memoryPrimaryStore = { ...memoryLockDouble(), ...rowStore(() => memoryStore) };
 
 mock.module("harper", () => ({
   Resource: class {},
@@ -64,20 +73,21 @@ mock.module("harper", () => ({
         search: () => emptyGen(),
       },
       Memory: {
-        primaryStore: memoryLockDouble(),
+        primaryStore: memoryPrimaryStore,
         get: async (id: string) => memoryStore.get(id) ?? null,
         put: async (r: any) => {
-          if (writeRace === "conflict") memoryStore.set(r.id, { ...memoryStore.get(r.id), content: "competing" });
+          compete(r.id);
           // flair#2441: the merge's Memory write is a write-back inside an owned
           // transaction — stage it so the committed re-read still sees the
           // committed store row (as real Harper does).
-          if (harperTxn.stage(r.id, { row: r })) return r;
+          if (harperTxn.stage(r.id, { row: r }, memoryPrimaryStore)) return r;
           memoryStore.set(r.id, { ...r });
           return r;
         },
         update: async (id: string, patch: Record<string, unknown>) => {
           const row = { ...memoryStore.get(id), ...patch };
-          if (!harperTxn.stage(id, { row })) memoryStore.set(id, row);
+          compete(id);
+          if (!harperTxn.stage(id, { row }, memoryPrimaryStore)) memoryStore.set(id, row);
         },
         search: () => emptyGen(),
       },
@@ -155,6 +165,7 @@ beforeEach(() => {
   memoryStore = new Map();
   syncLogStore = new Map();
   writeRace = undefined;
+  competingWrites = 0;
 });
 
 for (const outcome of ["conflict", "unconfirmed"] as const) {
@@ -167,7 +178,12 @@ for (const outcome of ["conflict", "unconfirmed"] as const) {
     expect(result.merged).toBe(0);
     expect(result.skipped).toBe(outcome === "conflict" ? 1 : 0);
     expect(result.indeterminate).toEqual(outcome === "unconfirmed" ? [{ table: "Memory", id: "race" }] : []);
-    if (outcome === "conflict") expect(result.refused).toContainEqual({ table: "Memory", id: "race", reason: "merge_target_changed" });
+    if (outcome === "conflict") {
+      expect(result.refused).toContainEqual({ table: "Memory", id: "race", reason: "merge_target_changed" });
+      // The first decision and the one further decision each met a change.
+      expect(competingWrites).toBe(2);
+      expect(memoryStore.get("race").content).toBe("competing-2");
+    }
   });
 }
 
