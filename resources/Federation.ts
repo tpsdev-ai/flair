@@ -1619,10 +1619,11 @@ export class FederationSync extends Resource {
               // change only through a record whose batch-verified sender
               // (`instanceId`) is the row's stored home; a record from another
               // sender that would change either is skipped whole. So is any
-              // record that would change either on a row that is an
-              // administrator here (agentIsAdmin, on the row read in this
-              // transaction). The merge does not set or change the
-              // `role: "admin"` / `admin: true` fields.
+              // record that would change the key (its bytes, not only its text
+              // form) or the home of a row that is an administrator here
+              // (agentIsAdmin, on the row read in this transaction). The merge
+              // does not set or change the `role: "admin"` / `admin: true`
+              // fields.
               if (record.table === "Agent") {
                 // flair#2084: a receiver row whose kind may not act is not
                 // changed, read in this transaction.

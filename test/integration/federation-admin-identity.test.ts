@@ -14,11 +14,14 @@
  *     is refused whole as agent_admin_identity_not_federated and the row stays
  *     as it is; one that names neither is merged; the administrator is one by
  *     its role or by FLAIR_ADMIN_AGENTS;
+ *   - the stored key in another text form is merged and still signs in;
  *   - the same records for an agent that is no administrator are merged;
- *   - a record from another peer keeps its reason agent_identity_not_from_home;
+ *   - a record from another peer keeps its reason agent_identity_not_from_home,
+ *     and a changed status or a stored pending key keeps its own;
  *   - the rest of a batch is merged, and the home sends a refused record once;
  *   - an agent that is no administrator any more takes the home's next record;
- *   - the rotation command on the receiver sets such an administrator's key.
+ *   - the operator's steps in docs/federation.md: a key changed at the home and
+ *     stored on the receiver, and a key changed on the receiver.
  *
  * Fixtures are neutral; both Harpers are loopback, ephemeral and HOME-isolated.
  * Build prerequisite: `bun run build`.
@@ -97,6 +100,15 @@ async function adminOnlyAs(id: string, keys: nacl.SignKeyPair): Promise<number> 
   const [ts, nonce] = [String(Date.now()), randomUUID()];
   const signature = nacl.sign.detached(new TextEncoder().encode(`${id}:${ts}:${nonce}:GET:${path}`), keys.secretKey);
   return (await send(receiver, receiver.httpURL, "GET", path, undefined, `TPS-Ed25519 ${id}:${ts}:${nonce}:${Buffer.from(signature).toString("base64")}`)).status;
+}
+
+/** The server's rotation command, as `flair agent rotate-key` sends it. */
+async function rotate(h: HarperInstance, id: string, keys: nacl.SignKeyPair): Promise<void> {
+  const command = (body: Row) => send(h, h.httpURL, "POST", "/AgentAdminMutation", body);
+  const prepared = await command({ op: "prepare", id, for: "rotateKey" });
+  expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
+  const answer = await command({ op: "rotateKey", id, publicKey: b64url(keys.publicKey), expectedVersion: prepared.body.version });
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
 }
 
 /** One signed batch of Agent records from a peer. */
@@ -187,6 +199,31 @@ test("a record from a peer that is not the administrator's home keeps its own re
   expect(answer.refused).toEqual(refusedAs("agent_identity_not_from_home", id));
 }, 60_000);
 
+test.each<[string, string, Row, Row]>([
+  ["a changed status", "agent_status_not_federated", {}, { status: "deactivated" }],
+  ["a stored pending key", "agent_pending_key_not_federated", { publicKey: "pending" }, {}],
+])("a record of the home with a new key and %s keeps the reason %s", async (_what, reason, storedFields, sentFields) => {
+  const id = `fai-${reason}-${sfx}`;
+  await insert(receiver, "Agent", agent(id, nacl.sign.keyPair(), { ...ADMIN, ...storedFields }));
+  const before = await stored(id);
+  const answer = await batch(HOME, agent(id, nacl.sign.keyPair(), { displayName: "after", updatedAt: iso(), ...sentFields }));
+  expect(answer.refused).toEqual(refusedAs(reason, id));
+  expect(await stored(id)).toStrictEqual(before);
+}, 60_000);
+
+test("the administrator's stored key in another text form is merged, and the agent still signs in", async () => {
+  const id = `fai-form-${sfx}`;
+  const keys = nacl.sign.keyPair();
+  const key = Buffer.from(keys.publicKey);
+  await insert(receiver, "Agent", agent(id, keys, { ...ADMIN, publicKey: key.toString("hex") }));
+  for (const form of ["base64url", "base64", "hex"] as const) {
+    const answer = await batch(HOME, agent(id, keys, { publicKey: key.toString(form), displayName: form, updatedAt: iso() }));
+    expect(answer).toMatchObject({ merged: 1, refused: [] });
+    expect(await stored(id)).toMatchObject({ publicKey: key.toString(form), displayName: form, ...ADMIN });
+    expect(await adminOnlyAs(id, keys)).toBe(200);
+  }
+}, 60_000);
+
 test("the records of a batch beside a refused one are merged", async () => {
   const [admin, plain] = [`fai-batch-admin-${sfx}`, `fai-batch-plain-${sfx}`];
   const [adminKeys, plainKeys] = [nacl.sign.keyPair(), nacl.sign.keyPair()];
@@ -220,18 +257,37 @@ test("the home sends a refused record once; its next one is merged when the agen
   expect(await stored(id)).toMatchObject({ displayName: "after", publicKey: b64url(second.publicKey), role: "agent", admin: false });
 }, 120_000);
 
-test("the rotation command on the receiver sets the key of an administrator whose home is another instance, and the key stays", async () => {
+test("a key changed at the home and stored on the receiver signs in there, and the home's next change is merged", async () => {
+  const id = `fai-stored-${sfx}`;
+  const [first, second] = [nacl.sign.keyPair(), nacl.sign.keyPair()];
+  await insert(home, "Agent", agent(id, first, { updatedAt: iso() }));
+  expect(await push()).toEqual({ pushed: 1, skipped: 0 });
+  await update(receiver, { id, ...ADMIN });
+
+  await rotate(home, id, second);
+  await update(home, { id, displayName: "after", updatedAt: iso() });
+  expect(await push()).toEqual({ pushed: 0, skipped: 1 });
+  expect([await adminOnlyAs(id, first), await adminOnlyAs(id, second)]).toEqual([200, 401]);
+
+  await update(receiver, { id, publicKey: b64url(second.publicKey), updatedAt: iso() });
+  expect([await adminOnlyAs(id, first), await adminOnlyAs(id, second)]).toEqual([401, 200]);
+  expect(await push(), "the refused record is not sent again").toEqual({ pushed: 0, skipped: 0 });
+  await update(home, { id, runtime: "headless", updatedAt: iso() });
+  expect(await push()).toEqual({ pushed: 1, skipped: 0 });
+  expect(await stored(id)).toMatchObject({ displayName: "after", runtime: "headless", publicKey: b64url(second.publicKey), ...ADMIN });
+}, 120_000);
+
+test("a key changed on the receiver stays, and the home's records are merged again once the home has it", async () => {
   const id = `fai-rotated-${sfx}`;
   const [keys, rotated] = [nacl.sign.keyPair(), nacl.sign.keyPair()];
   await insert(receiver, "Agent", agent(id, keys, ADMIN));
-  const command = (body: Row) => send(receiver, receiver.httpURL, "POST", "/AgentAdminMutation", body);
-  const prepared = await command({ op: "prepare", id, for: "rotateKey" });
-  expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
-  const answer = await command({ op: "rotateKey", id, publicKey: b64url(rotated.publicKey), expectedVersion: prepared.body.version });
-  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  await rotate(receiver, id, rotated);
   expect(await adminOnlyAs(id, rotated)).toBe(200);
 
   const out = await batch(HOME, agent(id, keys, { displayName: "after", updatedAt: iso() }));
   expect(out.refused).toEqual(refusedAs(REASON, id));
   expect(await stored(id)).toMatchObject({ displayName: "before", publicKey: b64url(rotated.publicKey), originatorInstanceId: HOME });
+
+  expect(await batch(HOME, agent(id, rotated, { displayName: "after", updatedAt: iso() }))).toMatchObject({ merged: 1, refused: [] });
+  expect(await stored(id)).toMatchObject({ displayName: "after", publicKey: b64url(rotated.publicKey) });
 }, 60_000);

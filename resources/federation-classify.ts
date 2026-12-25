@@ -5,6 +5,7 @@
  * spinning up Harper's database module. The same SkipReason names are used
  * in SyncLog.skippedReasons so operators can grep for them.
  */
+import { decodeAgentPublicKey, storedAgentKeyMatches } from "../src/lib/agent-public-key.js";
 import { effectiveAgentStatus } from "./agent-status-guard.js";
 import { ADMIN_ROLE } from "./agent-admin.js";
 
@@ -78,8 +79,8 @@ export type SkipReason =
   // receiver's FLAIR_ADMIN_AGENTS names (non-retryable).
   | "agent_admin_id_not_federated"
   // An inbound Agent record from the row's stored home that would change the
-  // publicKey or home of an existing row that is an administrator on the
-  // receiver (non-retryable). A record from another sender keeps
+  // key or home of an existing row that is an administrator on the receiver
+  // (non-retryable). A record from another sender keeps
   // agent_identity_not_from_home.
   | "agent_admin_identity_not_federated"
   // Emitted by FederationSync.post before the row is read: the payload's id is
@@ -500,17 +501,22 @@ export function agentIdentityRefusal(
 }
 
 /**
- * The refusal for an inbound Agent record that would change the `publicKey` or
- * home of an existing row that is an administrator on this instance, whoever
- * the sender is, else null. `localIsAdmin` is resources/agent-admin.ts's
- * agentIsAdmin() for that row.
+ * The refusal for an inbound Agent record that would change the key or home of
+ * an existing row that is an administrator on this instance, whoever the sender
+ * is, else null. The stored key in another text form (hex, base64 or base64url)
+ * is no change; a value that is no key is compared as text.
+ * `localIsAdmin` is resources/agent-admin.ts's agentIsAdmin() for that row.
  */
 export function agentAdminIdentityRefusal(
   record: SyncRecord,
   local: Record<string, any> | null,
   localIsAdmin: boolean,
 ): SkipReason | null {
-  return localIsAdmin && inboundChangesAgentIdentity(record, local) ? "agent_admin_identity_not_federated" : null;
+  if (!localIsAdmin || local == null) return null;
+  const sentKey = decodeAgentPublicKey(record.data?.publicKey);
+  const sameKey = sentKey !== null && storedAgentKeyMatches(local.publicKey, sentKey);
+  const compared = sameKey ? { ...record, data: { ...record.data, publicKey: local.publicKey } } : record;
+  return inboundChangesAgentIdentity(compared, local) ? "agent_admin_identity_not_federated" : null;
 }
 
 /**
