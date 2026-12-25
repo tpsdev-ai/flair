@@ -365,10 +365,11 @@ are in `flair-federation-sync.service` next to it). Then run
 `flair federation watch` and any job of your own that syncs, and wait until no sync
 is still running.
 
-If `flair federation sync disable` prints an `Unload:` line, the command that stops the
-driver failed. Check whether the driver is still loaded:
+Check each time that the driver is gone. `flair federation sync disable` removes the
+scheduler files even when it cannot stop the driver; it then prints an `Unload:` line,
+but a second call does not.
 `launchctl print gui/$(id -u)/dev.flair.federation.sync` on macOS answers
-`Could not find service` when it is not, and
+`Could not find service` when it is gone, and
 `systemctl --user is-active flair-federation-sync.timer` on Linux answers `inactive`.
 If it is still loaded, stop it with
 `launchctl bootout gui/$(id -u)/dev.flair.federation.sync` or
