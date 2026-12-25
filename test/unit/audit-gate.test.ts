@@ -773,6 +773,7 @@ describe("vendor-pinned npm-install nodes", () => {
           sources: ["npm-install"],
           approvedBy: "fixture",
           introducedBy: "harper -> fastify",
+          version: "5.11.3",
           reason: "Fixture pin in harper's shrinkwrap.",
           added: "2026-09-03",
           expires: "2027-03-02",
@@ -1221,10 +1222,10 @@ describe("several allowlist entries for one advisory, per source and per locatio
 
   const ACROSS = [
     entry(GLOB, "glob", "remediation-available", ["bun"], "harper -> @fastify/static -> glob"),
-    entry(GLOB, "glob", "vendor-pinned", ["npm-install"], "harper -> @fastify/static -> glob", { removeWhen: "harper's shrinkwrap resolves a patched glob" }),
+    entry(GLOB, "glob", "vendor-pinned", ["npm-install"], "harper -> @fastify/static -> glob", { version: "13.0.6", removeWhen: "harper's shrinkwrap resolves a patched glob" }),
     entry(GLOB, "glob", "vendor-pinned", ["npm-install-adk"], ADK_GLOB, { version: "10.5.0" }),
     entry(MINIMATCH, "minimatch", "remediation-available", ["bun"], "harper -> @fastify/static -> glob -> minimatch"),
-    entry(MINIMATCH, "minimatch", "vendor-pinned", ["npm-install"], "harper -> @fastify/static -> glob -> minimatch", { removeWhen: "harper's shrinkwrap resolves a patched minimatch" }),
+    entry(MINIMATCH, "minimatch", "vendor-pinned", ["npm-install"], "harper -> @fastify/static -> glob -> minimatch", { version: "10.2.4", removeWhen: "harper's shrinkwrap resolves a patched minimatch" }),
     entry(MINIMATCH, "minimatch", "vendor-pinned", ["npm-install-adk"], `${ADK_GLOB} -> minimatch`, { version: "9.0.9" }),
   ];
   const ACROSS_REPORTS = {
@@ -3331,6 +3332,7 @@ describe("hoistedNode allowlist schema", () => {
     sources: ["npm-install"],
     approvedBy: "reviewer-a",
     introducedBy: "harper -> pkg-a",
+    version: "1.0.0",
     reason: "Fixture entry for the hoisted-node schema tests.",
     added: "2026-09-03",
     expires: "2026-12-02",

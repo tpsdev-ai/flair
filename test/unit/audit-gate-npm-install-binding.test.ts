@@ -790,7 +790,7 @@ describe("the harper-under-harper naming check stays strict", () => {
       ...baseEntry(subject),
       class: "vendor-pinned",
       sources: ["npm-install"],
-      version: undefined,
+      version: subject.version,
       introducedBy: "other -> harper -> validate.js",
     };
     const res = runGate({
@@ -885,14 +885,51 @@ describe("the npm-install binding predicate is deny-by-default", () => {
     expect(problems).toContain('sources exactly ["npm-install"]');
   });
 
-  it("leaves a vendor-pinned npm-install record exempt", () => {
-    const problems = problemsFor({
+  it("requires an exact version on a vendor-pinned npm-install record while leaving its chain exempt (#3419)", () => {
+    const withoutVersion = problemsFor({
       ...npmEntry(SUBJECTS[0]!),
       class: "vendor-pinned",
       version: undefined,
       introducedBy: "@tpsdev-ai/flair -> tar; @tpsdev-ai/flair -> other -> tar",
     });
-    expect(problems).not.toContain("npm-install exception");
+    expect(withoutVersion).toContain('must declare the exact "version"');
+    expect(withoutVersion).not.toContain("exactly one dependency chain");
+
+    const rangeVersion = problemsFor({
+      ...npmEntry(SUBJECTS[0]!),
+      class: "vendor-pinned",
+      version: "^7.5.24",
+    });
+    expect(rangeVersion).toContain('must declare the exact "version"');
+
+    const oneElementArray = problemsFor({
+      ...npmEntry(SUBJECTS[0]!),
+      class: "vendor-pinned",
+      version: ["7.5.24"],
+    });
+    expect(oneElementArray).toContain("at least two distinct exact versions");
+
+    const dupArray = problemsFor({
+      ...npmEntry(SUBJECTS[0]!),
+      class: "vendor-pinned",
+      version: ["7.5.24", "7.5.24"],
+    });
+    expect(dupArray).toContain("must not duplicate version");
+
+    const validArray = problemsFor({
+      ...npmEntry(SUBJECTS[0]!),
+      class: "vendor-pinned",
+      version: ["3.1.0", "4.2.1"],
+    });
+    expect(validArray).toBe("");
+
+    const validSingle = problemsFor({
+      ...npmEntry(SUBJECTS[0]!),
+      class: "vendor-pinned",
+      version: "7.5.24",
+      introducedBy: "@tpsdev-ai/flair -> tar; @tpsdev-ai/flair -> other -> tar",
+    });
+    expect(validSingle).toBe("");
   });
 });
 

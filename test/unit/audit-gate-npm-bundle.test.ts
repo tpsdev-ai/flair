@@ -339,5 +339,34 @@ describe.skipIf(NPM_ABSENT)(
       },
       CASE_BUDGET_MS,
     );
+
+    it(
+      "refuses a bundled copy whose version moved from the entry's reviewed version (#3419)",
+      () => {
+        const { listed } = npmInstalls();
+        expect(check(listed, "bundle-a", BUNDLE_A, "1.0.0", { version: "1.0.0" })).toEqual([]);
+        const problems = check(listed, "bundle-a", BUNDLE_A, "1.0.0", { version: "1.0.1" }).join("\n");
+        expect(problems).toContain(BUNDLE_A);
+        expect(problems).toContain("installed version 1.0.0");
+        expect(problems).toContain("reviewed at 1.0.1");
+        expect(check(listed, "bundle-a", BUNDLE_A, "1.0.0", { version: ["1.0.0", "2.0.0"] })).toEqual([]);
+        const arrayProblems = check(listed, "bundle-a", BUNDLE_A, "1.0.0", { version: ["1.0.1", "2.0.0"] }).join("\n");
+        expect(arrayProblems).toContain("reviewed at 1.0.1 or 2.0.0");
+      },
+      CASE_BUDGET_MS,
+    );
+
+    it(
+      "refuses a hoisted vendor-pinned copy whose version moved from the entry's reviewed version (#3419)",
+      () => {
+        const { hoisted } = npmInstalls();
+        expect(check(hoisted, "dep-h", DEP_H, "1.0.0", { hoistedNode: DEP_H, version: "1.0.0" })).toEqual([]);
+        const problems = check(hoisted, "dep-h", DEP_H, "1.0.0", { hoistedNode: DEP_H, version: "1.0.1" }).join("\n");
+        expect(problems).toContain(DEP_H);
+        expect(problems).toContain("resolves version 1.0.0");
+        expect(problems).toContain("reviewed at 1.0.1");
+      },
+      CASE_BUDGET_MS,
+    );
   },
 );
