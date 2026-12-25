@@ -124,6 +124,7 @@ const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: un
   throw new Error(`unexpected /Health caller:\n${stack}`);
 }) as unknown as typeof fetch);
 
+const { setHttpListenerOwnerReadForTests } = await import("../../src/lib/http-listener-owner.ts");
 const { buildRepairPlist, launchdLabel, launchdPlistPath, program } = await import("../../src/cli.ts");
 
 afterAll(() => {
@@ -282,6 +283,7 @@ describe("a launchd start whose server answers is not undone by a later step (fo
   afterEach(() => {
     if (savedGroup === undefined) delete process.env.FLAIR_SOCKET_GROUP;
     else process.env.FLAIR_SOCKET_GROUP = savedGroup;
+    setHttpListenerOwnerReadForTests(null);
   });
 
   for (const [verb, message] of [
@@ -302,7 +304,7 @@ describe("a launchd start whose server answers is not undone by a later step (fo
       expect(directSpawns).toEqual([]);
     });
 
-    for (const failure of ["kickstart", "health wait"]) {
+    for (const failure of ["kickstart", "health wait", "owner check"]) {
       test(`flair ${verb}: after a failed ${failure} the job is unloaded, and Flair starts directly`, async () => {
         outcome = "refused";
         await startProbed("refused");
@@ -310,6 +312,11 @@ describe("a launchd start whose server answers is not undone by a later step (fo
         delete process.env.FLAIR_SOCKET_GROUP;
         kickstartFails = failure === "kickstart";
         healthWaitRunsOut = failure === "health wait";
+        // Only the check of the launchd attempt fails; the one after the direct start has no listener table.
+        if (failure === "owner check") setHttpListenerOwnerReadForTests(() => {
+          if (directSpawns.length === 0) throw new Error("fixture owner check failure");
+          return { kind: "unavailable", reason: "fixture", remedy: "fixture" };
+        });
         const realNow = Date.now;
         const clock = spyOn(Date, "now").mockImplementation(() => realNow() + clockOffset);
         const text = await runStart(verb).finally(() => clock.mockRestore());

@@ -108,7 +108,7 @@ function failureReason(err: unknown): string {
 }
 
 function refuse(stage: DaemonSidecarFailureStage, reason: string): DaemonSidecarPublication {
-  return { published: false, stage, reason };
+  return { published: false, stage, reason: escapeTerminalText(reason) };
 }
 
 /** Unlink this attempt's temp path; no other name in the directory is touched. */
