@@ -38,8 +38,8 @@ flair init --target https://<cluster>.<org>.harperfabric.com \
 ```
 
 - `--force` is required — this writes to a live instance.
-- `--remote` marks it a federation **hub** and creates the `flair_pair_initiator` role; without it, pairing later fails role-not-found.
-- `--agent-id <id>` registers that agent through the server's administrator command. It needs `https`, or `http` on `127.0.0.1` or `localhost`, with one host for both endpoints (`127.0.0.1` and `localhost` count as one), and a target without a path. With an existing id, init goes on only when the stored key is the local one. When the result is unknown, init prints a command that resumes without provisioning again. If the instance already has other agents and this one was not stored, that command stops and names `flair agent add`.
+- `--remote` marks it a federation **hub** and creates the `flair_pair_initiator` role; `flair federation token` does both too, if that is not done yet.
+- `--agent-id <id>` registers that agent through the server's administrator command. It needs `https` on a host that is not loopback, or `http` on `127.0.0.1` or `localhost`, with one host for both endpoints (`127.0.0.1` and `localhost` count as one), and a target without a path. With an existing id, init goes on only when the stored key is the local one. When the result is unknown, init prints a command that resumes without provisioning again. If the instance already has other agents and this one was not stored, that command stops and names `flair agent add`.
 - Before attempting to set `admin`'s password, init saves the chosen or generated password locally in a mode-`0600` file; `--flair-admin-pass` chooses your own. The final credential path is `~/.tps/secrets/flair-fabric-hdb`. Init attempts this save only when it selects the branch that will try to create or update `admin`; an existing `super_user` cluster administrator is reused without writing a password file. With no file present the password is written directly and kept even if the deployment is refused; with one present, the new value is staged beside it and moved into place after the cluster accepts it and the staged copy verifies. If the cluster accepts the change but the saved copy cannot be confirmed, init prints the recovery step.
 
 ### Operations endpoint
@@ -127,7 +127,7 @@ Agents authenticate with **Ed25519 per-agent keys** — the same model as standa
 ### Register an agent
 
 ```bash
-# Register an agent — --ops-target is required (see Port derivation trap above)
+# Register an agent — --ops-target overrides the derived endpoint (see Operations endpoint above)
 flair agent add mybot --target "$FLAIR_URL" --ops-target <ops-url>
 ```
 

@@ -84,7 +84,8 @@ flair mcp enable \
   credential-destination check refuses a non-loopback target that does not use
   https, and for a loopback target it requires one Harper process to own both
   ports. A create over plain http to a remote host is not sent.
-- A create refuses a provider name that is longer than 64 characters, is
+- A create refuses an empty provider name or subject, and an unpaired surrogate
+  in either. It refuses a provider name that is longer than 64 characters, is
   `mcp-oauth`, or contains a colon, whitespace or a control character, and a
   subject that is longer than 255 characters, starts or ends with whitespace, or
   contains a control character. An issuer URL is therefore not a provider name.
@@ -213,9 +214,16 @@ A principal with no stored record at either read is not refused by this check.
 `FLAIR_MCP_JIT_PROVISION` is off by default; `1`, `true`, `yes` or `on` turns
 it on. It changes the "no mapping" case: instead of refusing, Flair creates a
 principal for the login on its first call to a known tool and maps the login to
-it. The principal and its credential are written together or not at all, and a
-creation that cannot be confirmed is an `unavailable` answer the caller can
-retry. The new principal is a non-admin agent with trust tier `unverified`, and
+it. The principal and its credential are written together or not at all. The
+call is refused with code `-32000` and a message starting `unavailable:`, and
+the caller can retry, when another request is still creating the login's
+principal or when the creation cannot be confirmed. It is refused with code
+`-32001` when a Credential row is stored under the id derived from the login but
+does not map it; the message names that row. `flair principal link` and
+`flair mcp enable` do not wait for a first call of the same login that is still
+running: map a login before its first call.
+
+The new principal is a non-admin agent with trust tier `unverified`, and
 its id has the form `agt_mcp_<login>_<8 hex digits>`, where characters other
 than letters and digits become `_` and the login part is cut to 24 characters.
 Its credential records the provider as `mcp-oauth`, and its id is derived from
@@ -512,12 +520,17 @@ fallback is described under the outcomes below.
   the same field made under this lock, the one that takes the lock last stands,
   whichever request arrived first.
   `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`,
-  `409 stored_row_changed` and `500 agent_write_not_applied` are the answers
-  these checks add; the lock is held until the write has settled.
+  `409 stored_row_changed`, `500 stored_row_lookup_failed` (the row could not be
+  read under the lock) and `500 agent_write_not_applied` are the answers
+  these checks give; the lock is held until the write has settled.
+  An administrator's PATCH that creates a row for an id that was deleted earlier
+  can answer `409 stored_row_changed` when Harper removes the deleted entry
+  between the read and the commit; the same PATCH sent again stores it.
 - `PUT /Agent/<id>`, the home stamp (`flair agent stamp-home --apply`) and the
   principal write-back decide under the same lock, on a row read there, and can
-  give the same answers. On a fenced id an administrator's PUT is admitted; the
-  home stamp and the write-back are refused. A caller admitted as an
+  give the same answers. On a fenced id an administrator's PUT is admitted; a
+  trusted in-process PUT, the home stamp and the write-back are refused with
+  `503 write_outcome_unknown`. A caller admitted as an
   administrator from its own stored row that writes that same row must still be
   an active administrator on the row read under the lock, or the request is
   refused 403; the authority over another principal's row is not decided again.
@@ -526,17 +539,21 @@ fallback is described under the outcomes below.
   with its refusal and the others are stored. An element whose id has no record,
   or is outside the agent-id rule, is not stored either, and the request can
   still answer 200.
-- The lock covers one Harper process. POST, the operations API and a federation
-  merge write without it. `DELETE /Agent/<id>` and key registration take it, with
-  an administrator's priority and the hold limit. An administrator's DELETE is
+- The lock covers one Harper process. Each node of a cluster has its own, so it
+  does not order the writes of two nodes. `POST /Agent`, `POST /AgentSeed`, a
+  `jwt-bearer` grant that creates a principal, the operations API and a
+  federation merge write without it. `DELETE /Agent/<id>` and key registration
+  take it, with an administrator's priority and the hold limit. An
+  administrator's DELETE is
   admitted on a fenced id; a registration is refused there until
   `flair principal recheck <id>` reads a stored record or the server restarts.
   A federation merge checks the stored row at its commit instead, for every
   table it syncs except Presence: it writes a record only over the row it read.
   When that row changed, the merge decides the record once more on the row
-  stored now, within the record's 5-second deadline, and the later `updatedAt`
-  stands. When the row changed again, or was removed, the record is skipped as
-  `merge_target_changed`; a removed row is not created again by that decision.
+  stored now, and the later `updatedAt` stands. It starts this second decision
+  only in the first 5 seconds of its work on the record. When the row changed
+  again, or was removed, the record is skipped as `merge_target_changed`; a
+  removed row is not created again by that decision.
 - When a change made without the lock commits between the read and the
   commit of a PATCH, a PUT, a home stamp or a write-back, that request answers
   `409 stored_row_changed`, or `503 agent_busy` when it has held the lock for
@@ -886,15 +903,16 @@ paired, the command names the paired instances before the prompt, also with
 `--force`. A paired instance that still has the agent and syncs to this one can
 create it here again: when the agent's record changes there, or when that sync
 starts again from an older point. If the id must never sign in here again, use
-`flair principal disable` instead. To remove the agent for good, remove it on
+`flair principal disable` instead (with `--ops-port` where `FLAIR_URL` is set).
+To remove the agent for good, remove it on
 every paired instance too. See [removing or disabling an agent on a paired
 instance](federation.md#removing-or-disabling-an-agent-on-a-paired-instance).
 
-`flair restore` does not create a removed agent again: it reports the archived
-Agent row as failed and exits non-zero, and still writes the archive's Memory
-and Soul rows (see [restore](standalone-local.md#backup--restore)). It does
-write the archived status of an agent that still exists: an archive written
-before `flair principal disable` makes that agent active again.
+`flair restore` creates a removed agent again when the archive holds it, with
+its archived public key, and writes its Memory and Soul rows (see
+[restore](standalone-local.md#backup--restore)). An agent that is still there
+and deactivated stays deactivated, also when the archive was written before
+`flair principal disable`.
 
 The command also cleans up an id whose `Agent` record is already gone. That
 state is normal: on the server, `flair mcp revoke` deletes the record only, and
@@ -910,7 +928,8 @@ these reads and the delete that follows it.
 
 If no `Memory`, `Soul` or pointer row is left either, it deletes nothing, prints
 `no agent '<id>' exists; nothing was deleted.` and exits 1. Without
-`--keep-keys` it also names the key files that are still there.
+`--keep-keys` it also names the key files that are still there. For an id
+outside the agent-id rule the command does not look for key files.
 
 #### 5. A bot reaches another OAuth-protected MCP server as itself
 
@@ -995,7 +1014,8 @@ the server provisioned for that subject, is not stopped by it.
 its manifest entry. It leaves the agent's `Memory` and `Soul` rows in place: to
 delete those too, run `flair agent remove bob-the-bot` first. Revoke then finds
 no record, and finishes the local cleanup only if the instance publishes the
-issuer the client was granted with. If the server is too old for the `remove`
+issuer the client was granted with. That comparison is by issuer alone, so give
+every instance its own. If the server is too old for the `remove`
 command, revoke refuses with the upgrade sentence and the client stays active;
 until the upgrade, `flair principal disable bob-the-bot` stops the tool calls
 described above.

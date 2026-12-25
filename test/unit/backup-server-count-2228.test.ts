@@ -30,6 +30,7 @@ function fullCounts() {
       "search_by_value:Agent:*": { body: agents.map(a => ({ id: a.id })) },
       "search_by_value:Memory:*": { body: memories.map(({ id, agentId }) => ({ id, agentId })) },
       "search_by_value:Soul:*": { body: souls.map(({ id, agentId }) => ({ id, agentId })) },
+      "search_by_value:Instance:*": { body: [{ id: "flair_backed_up" }] },
     } as Record<string, Reply>,
   };
 }
@@ -205,12 +206,39 @@ describe("backup verifies received rows against an independent server count (fla
     expect(result.stderr).toContain("array");
   });
 
+  // flair#2703: restore tells the agents of the backed-up instance by its id.
+  for (const [name, rows] of [["no row", []], ["two rows", [{ id: "flair_a" }, { id: "flair_b" }]]] as const) {
+    test(`an instance with ${name} in its Instance table has no id to name`, async () => {
+      const result = await runBackup({ ops: { "search_by_value:Instance:*": { body: rows } } });
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(result.output, "utf-8")).instanceId).toBeNull();
+    });
+  }
+
+  for (const [name, body, said] of [
+    ["is no list", { not: "rows" }, "Instance: expected a row array"], ["is null", null, "Instance: expected a row array"],
+    ["holds a row without an id", [{}], "Instance read: row 1 of 1 carries no usable id"],
+    ["holds one beside a good row", { results: [{ id: "flair_a" }, {}] }, "Instance read: row 2 of 2 carries no usable id"],
+  ] as const) {
+    test(`an Instance answer that ${name} refuses publication`, async () => {
+      const result = await runBackup({ ops: { "search_by_value:Instance:*": { body } } });
+      expectNoPublication(result);
+      expect(result.stderr).toContain(said);
+    });
+  }
+
+  test("a failed Instance read refuses publication", async () => {
+    const result = await runBackup({ ops: { "search_by_value:Instance:*": { status: 503, body: { error: "unavailable" } } } });
+    expectNoPublication(result);
+    expect(result.stderr).toContain("Instance: HTTP 503");
+  });
+
   test("equal counts publish the archive unchanged", async () => {
     const result = await runBackup();
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain("Backup complete");
     const archive = JSON.parse(readFileSync(result.output, "utf-8"));
-    expect(archive).toMatchObject({ version: 1, source: restOrigin, agents, memories, souls });
+    expect(archive).toMatchObject({ version: 1, source: restOrigin, instanceId: "flair_backed_up", agents, memories, souls });
     expect(result.requests.ops).toContain("describe_table:Agent");
     expect(result.requests.ops).toContain("search_by_value:Memory:*");
     expect(result.requests.ops).toContain("search_by_value:Soul:*");

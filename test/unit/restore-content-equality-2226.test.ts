@@ -402,7 +402,8 @@ describe("restore verifies preserved content (#2226)", () => {
       const result = await run(archive, [], ["--dry-run"]);
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain("Dry run complete — no changes made");
-      expect(result.calls).toHaveLength(0);
+      // Only the read of the archived Agent (flair#2703).
+      expect(result.calls).toEqual([{ method: "GET", path: "/Agent/flint" }]);
     });
   });
 });

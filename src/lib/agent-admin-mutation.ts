@@ -35,8 +35,8 @@ import { InstanceGuardRefusal } from "./guarded-instance-fetch.js";
 /** The default request budget. */
 export const AGENT_ADMIN_MUTATION_TIMEOUT_MS = 10_000;
 
-/** The `prepare` purposes this CLI implements: provisioning, rotation, removal, the MCP client grant and the IdP principal. */
-export type AgentPreparePurpose = "bootstrap" | "agentAdd" | "addPrincipal" | "idpPrincipal" | "rotateKey" | "remove" | "mcpGrant";
+/** The `prepare` purposes this CLI implements: provisioning, rotation, removal, the MCP client grant, the IdP principal and the restore of an archived agent. */
+export type AgentPreparePurpose = "bootstrap" | "agentAdd" | "addPrincipal" | "idpPrincipal" | "rotateKey" | "remove" | "mcpGrant" | "restoreAgent";
 
 /** The closed creation command shapes (2b-i). */
 export type AgentAdminMutationCommand =
@@ -242,7 +242,7 @@ export function verifyAgentPrepareBody(body: unknown, command: Extract<AgentAdmi
       ? { verdict: "prepared" as const, mode: null, version: null }
       : { verdict: "invalid" as const, reason: "the response does not name the machine-client mode for a grant" };
   }
-  if (command.for === "addPrincipal" || command.for === "idpPrincipal") {
+  if (command.for === "addPrincipal" || command.for === "idpPrincipal" || command.for === "restoreAgent") {
     return mode === null ? { verdict: "prepared" as const, mode: null, version: null } : { verdict: "invalid" as const, reason: "the response names a creation mode for a write-back purpose" };
   }
   if (mode !== "bootstrap" && mode !== "ordinary") {
@@ -648,7 +648,7 @@ export function prepareRequestProblem(command: unknown): string | null {
   if (Object.keys(body).sort().join(",") !== "for,id,op") return "the request is not the closed prepare shape";
   if (body.op !== "prepare") return "the request is not a prepare command";
   if (typeof body.id !== "string" || body.id.length === 0) return "the request has an invalid id";
-  if (body.for !== "bootstrap" && body.for !== "agentAdd" && body.for !== "addPrincipal" && body.for !== "idpPrincipal" && body.for !== "rotateKey" && body.for !== "remove" && body.for !== "mcpGrant") {
+  if (body.for !== "bootstrap" && body.for !== "agentAdd" && body.for !== "addPrincipal" && body.for !== "idpPrincipal" && body.for !== "rotateKey" && body.for !== "remove" && body.for !== "mcpGrant" && body.for !== "restoreAgent") {
     return "the request names an unimplemented purpose";
   }
   // Removal accepts any exact nonempty string id (R7); the server refuses an

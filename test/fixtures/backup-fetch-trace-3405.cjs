@@ -6,6 +6,7 @@ const rows = {
   Agent: [{ id: "agent-a", name: "Agent A", publicKey: "test-public-key", createdAt: "2026-01-01T00:00:00.000Z" }],
   Memory: [{ id: "memory-a", agentId: "agent-a", content: "hello", createdAt: "2026-01-01T00:00:00.000Z" }],
   Soul: [{ id: "soul-a", agentId: "agent-a", key: "identity", value: "Agent A", createdAt: "2026-01-01T00:00:00.000Z" }],
+  Instance: [{ id: "flair_fixture" }],
 };
 
 globalThis.fetch = async (input, init = {}) => {
