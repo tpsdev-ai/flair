@@ -1,4 +1,5 @@
 import { MEMORY_AUTHORITY_FIELDS, MEMORY_CANDIDATE_AUTHORITY_FIELDS, authorityFieldRefusalBody } from "../packages/flair-client/src/authority-fields.js";
+import { PROMOTION_BINDING_FIELDS, applyPromotionBinding } from "./promotion-binding.js";
 
 /** Workflow verdicts can only be stamped by their trusted raw-table paths.
  * Keep unchanged echoes compatible with full-row clients, and preserve omitted
@@ -15,6 +16,15 @@ export async function guardAuthorityFields(
   table: keyof typeof AUTHORITY_FIELDS,
 ): Promise<Response | null> {
   const existing = await getExisting() as Record<string, unknown> | undefined;
+  // flair#3584: a Memory write whose four approval fields are exactly what a read
+  // of the stored row shows counts as not sending them. A read shows an approval
+  // that does not match the stored text as nulls; the stored values decide below.
+  if (table === "Memory") {
+    const shown = applyPromotionBinding(existing);
+    if (PROMOTION_BINDING_FIELDS.every((field) => content[field] === shown?.[field])) {
+      for (const field of PROMOTION_BINDING_FIELDS) delete content[field];
+    }
+  }
   for (const field of AUTHORITY_FIELDS[table]) {
     if (Object.hasOwn(content, field) && content[field] !== existing?.[field]) {
       return new Response(authorityFieldRefusalBody(field), {

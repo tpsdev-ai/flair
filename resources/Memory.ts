@@ -2862,10 +2862,17 @@ export class Memory extends (databases as any).flair.Memory {
     const inPlace = inPlaceTarget === undefined ? null
       : await resolveStoredRow(null, "Memory", { id: String(inPlaceTarget) }, () => super.get(), {});
     if (inPlace?.denial) return inPlace.denial;
+    const ctx = (this as any).getContext?.();
+    const auth: AgentAuthVerdict = await resolveAgentAuth(ctx);
+    // Anonymous HTTP must NOT write. Pre-flip the global gate rejected no-auth
+    // upstream; with the non-rejecting gate, each write path self-enforces (same
+    // rule search() applies to reads).
+    if (auth.kind === "anonymous") {
+      return UNAUTH();
+    }
     const authorityDenial = await guardAuthorityFields(() => inPlace ? inPlace.row : super.get(), content, "Memory");
     if (authorityDenial) return authorityDenial;
     // Rate limiting — use authenticated agent ID, not client-supplied body field
-    const ctx = (this as any).getContext?.();
     const authenticatedAgent: string | undefined = ctx?.request?.tpsAgent;
     if (authenticatedAgent) {
       const rl = checkRateLimit(authenticatedAgent, "general");
@@ -2876,15 +2883,7 @@ export class Memory extends (databases as any).flair.Memory {
     // resolveAgentAuth (reads the gate's tpsAgent annotation) — NOT context.user
     // .username, which is the fallback "admin" super_user while de-elevation is
     // dormant and would wrongly 403 every agent's own write. internal/admin → pass.
-    let auth: AgentAuthVerdict;
     {
-      auth = await resolveAgentAuth(ctx);
-      // Anonymous HTTP must NOT write. Pre-flip the global gate rejected no-auth
-      // upstream; with the non-rejecting gate, each write path self-enforces (same
-      // rule search() applies to reads).
-      if (auth.kind === "anonymous") {
-        return UNAUTH();
-      }
       // flair#1383: an identified pre-0.18.0 flair-client silently drops
       // writes client-side (including against another agent's shared
       // memories). Refuse the write path loudly; missing version is not
@@ -3527,13 +3526,13 @@ export class Memory extends (databases as any).flair.Memory {
           discardSuppliedVector(content as Record<string, any>, auth, { vector, stamp }, existingForSkill);
         }
       }
-      // Authorize inside the transaction: the authority then owner guards decide
+      // Authorize inside the transaction: the owner then authority guards decide
       // on the row read above. `super.get()` would return the record Harper
       // loaded before this request took the lock (flair#3524).
-      const authorityDenial = await guardAuthorityFields(() => existingForSkill, content, "Memory");
-      if (authorityDenial) return authorityDenial;
       const denial = await guardOwnerFieldImmutable(this, () => existingForSkill, content, "agentId");
       if (denial) return denial;
+      const authorityDenial = await guardAuthorityFields(() => existingForSkill, content, "Memory");
+      if (authorityDenial) return authorityDenial;
       // Preserve stored visibility on updates before applying write policy: a
       // null is no change (PATCH merges), and a present value goes through the
       // same validator and ephemeral-tier guard as put(). A PATCH that creates
