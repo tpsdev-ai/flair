@@ -124,7 +124,8 @@ type Memory @table(database: "flair") {
                                # 3-tier compression chain: subject (one-line) → summary (paragraph) → content (full)
   validFrom: String @indexed   # ISO timestamp — when this fact became true
   validTo: String @indexed     # ISO timestamp — when this fact stopped being true (null = still valid)
-  _safetyFlags: [String]       # content safety flags from scanContent()
+  _safetyFlags: [String]       # Flags of the content check (content, summary) and, for a skill, of the SkillScan (skill:...).
+                               # A client's write cannot set them; federation keeps the peer's.
   provenance: String           # JSON blob (memory-provenance slice 1; claimed.client added by flair#718): { v, verified: { agentId, timestamp, receivedAt }, claimed?: { model, client } }
                                # Server-STAMPED (receivedAt is the server's receipt time, never client-writable — flair#1940 A4).
   # flair#1940 A1' — The Memory schema does not declare a pointer attribute.

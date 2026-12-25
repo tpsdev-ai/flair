@@ -31,6 +31,12 @@ export function bodyMustBeObject(allowArrayObjects = false): Response {
   );
 }
 
+/** 400 when a field of `content` other than `except` holds an object, also in a list; else null. Echoes the field's name only. */
+export function refuseObjectFields(content: Record<string, unknown>, except: readonly string[] = []): Response | null {
+  const field = Object.keys(content).find((name) => !except.includes(name) && [content[name]].flat().some(isObjectRecord));
+  return field === undefined ? null : Response.json({ error: "memory_field_type", message: `${field} does not take an object` }, { status: 400 });
+}
+
 /**
  * Refuse a write body that is neither an object nor an allowed array of records.
  *

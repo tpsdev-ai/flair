@@ -183,6 +183,27 @@ describe("the content check of a memory write", () => {
     expect(flags(await patched(kept.id, { content: FLAGGED, _safetyFlags: [] }))).toEqual(["prompt_injection"]);
   }, 60_000);
 
+  test("PATCH: a field that holds an object, also in a list, is refused, `meta` and `embedding` excepted, and the row stays", async () => {
+    const row = await seed({ tags: ["kept"], _safetyFlags: ["exfiltration"] });
+    const object = { value: "a text" };
+    for (const [field, value] of [["content", object], ["summary", object], ["trigger", object], ["tags", object], ["tags", ["new", object]], ["usageCount", object], ["expiresAt", object]] as const) {
+      expect(await send(owner, "PATCH", `/Memory/${row.id}`, { subject: "new", [field]: value }), field)
+        .toMatchObject({ status: 400, body: { error: "memory_field_type", message: `${field} does not take an object` } });
+    }
+    expect(await stored(row.id)).toEqual(row);
+    expect(await patched(row.id, { meta: object, embedding: object })).toMatchObject({ meta: object, embedding: row.embedding });
+  }, 60_000);
+
+  test("PATCH: a field that is not stored is dropped, also when it holds an object", async () => {
+    const row = await seed({ _safetyFlags: ["exfiltration"] });
+    const value = { value: "a text" };
+    const after = await patched(row.id, { tags: ["new"], _safetyFlags: value, updatedAt: value, instanceToken: value, provenance: value, embeddedContentHash: value, unknownField: value });
+    const { __updatedtime__: _now, updatedAt, ...rest } = after;
+    const { __updatedtime__: _then, updatedAt: _past, ...before } = row;
+    expect(rest).toEqual({ ...before, tags: ["new"] });
+    expect(updatedAt).toBeString();
+  }, 60_000);
+
   test("PATCH: a further run checks the row as it is then", async () => {
     for (const { before, meanwhile, expected } of changes) {
       const row = await seed({ content: before });
@@ -206,7 +227,15 @@ describe("the content check of a memory write", () => {
     expect(await fed({ id: row.id, content: text })).toMatchObject({ content: text, _safetyFlags: null });
   }, 60_000);
 
-  test("FeedMemories: the text that is stored is redacted, also when the body holds it in a list", async () => {
+  test("FeedMemories: a text that is an object, or a list with one in it, is refused, and nothing is stored", async () => {
+    for (const [fields, content] of [[{ id: `mem-${randomUUID()}` }, { value: "a text" }], [{ id: `mem-${randomUUID()}` }, ["a text", { value: "a text" }]], [skill(), { value: "a text" }]] as const) {
+      const answer = await send(owner, "POST", "/FeedMemories", { agentId: owner.id, ...fields, content });
+      expect(answer).toMatchObject({ status: 400, body: { error: "memory_field_type" } });
+      expect(await stored(fields.id)).toBeUndefined();
+    }
+  }, 60_000);
+
+  test("FeedMemories: the text is stored as a string and redacted", async () => {
     const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
     for (const content of [`a note with ${token}`, [`a list with ${token}`]]) {
       const row = await fed({ content });
@@ -228,6 +257,16 @@ describe("the content check of a memory write", () => {
     const second = await fed({ id: first.id, tags: ["skill"], trigger: "when it applies next" });
     expect(second).toMatchObject({ supersedes: first.id, content: FLAGGED, _safetyFlags: ["prompt_injection"] });
     expect(flags(await fed({ id: second.id, tags: ["skill"], content: "a new procedure" }))).toBeNull();
+  }, 60_000);
+
+  test("a skill: a write under the id of a removed version is checked with the text it takes from the live one", async () => {
+    for (const [method, path] of [["POST", "/Memory"], ["PUT", "/Memory/"], ["POST", "/FeedMemories"]] as const) {
+      const first = await fed(skill());
+      const live = await fed({ id: first.id, tags: ["skill"], summary: FLAGGED });
+      await ops({ operation: "delete", table: "Memory", ids: [first.id] });
+      const again = await written(method, method === "PUT" ? path + first.id : path, skill({ id: first.id }));
+      expect(again, `${method} ${path}`).toMatchObject({ supersedes: live.id, summary: FLAGGED, _safetyFlags: ["prompt_injection"] });
+    }
   }, 60_000);
 
   test("PUT, POST and FeedMemories: the result of the content check is set by the server only", async () => {
@@ -351,7 +390,7 @@ describe("in strict mode", () => {
   }, 60_000);
 
   test("a skill of another agent: without a write grant the answer is the 403, whatever its text is", async () => {
-    for (const content of [FLAGGED, "a clean procedure"]) {
+    for (const content of [FLAGGED, "a clean procedure", ""]) {
       const theirs = await seed({ ...skill({ content }), agentId: other.id, visibility: "private", durability: "persistent" });
       const answers = [];
       for (const path of ["/Memory", "/FeedMemories"]) answers.push(await send(owner, "POST", path, { agentId: owner.id, tags: ["skill"], supersedes: theirs.id }));
