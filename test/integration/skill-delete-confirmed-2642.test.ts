@@ -131,7 +131,7 @@ async function withPaused(point: string, trigger: () => Promise<Response>, compe
   return { response, released, paused };
 }
 
-/** Commit a newer full record to the skill row, outside the version write lock. */
+/** Commit a newer full record without an end date to the skill row, outside the version write lock. */
 async function commitNewerSkillWrite(
   id: string,
   content: string,
@@ -141,12 +141,13 @@ async function commitNewerSkillWrite(
   expect(current, "the skill row is missing before the competing write").not.toBeNull();
   await ops({
     operation: "put", database: "flair", table: "Memory",
-    records: [shape({ ...current, content, updatedAt: now() })],
+    records: [shape({ ...current, validTo: null, content, updatedAt: now() })],
   });
   expect((await memoryRow(id))?.content, "the competing write is not visible while the DELETE is paused").toBe(content);
 }
 
-const closePoints = ["skill-close-staged", "skill-delete-retry-first", "skill-delete-retry-second", "skill-delete-retry-third"];
+/** After the DELETE's commit, then in each of its repeated closes: a write before the commit makes the DELETE run again (flair#3524). */
+const closePoints = ["skill-delete-confirm", "skill-delete-retry-first", "skill-delete-retry-second", "skill-delete-retry-third"];
 
 async function withPausedCloses(points: string[], trigger: () => Promise<Response>, compete: (index: number) => Promise<void>) {
   for (const point of points) {

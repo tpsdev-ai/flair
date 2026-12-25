@@ -37,7 +37,7 @@ const BaseMemory = Object.getPrototypeOf(Memory);
 
 /** Every staged Memory write: its row, whether it closes the row, and its transaction's time. */
 let staged: Array<{ id: string; closes: boolean; time: number | undefined }> = [];
-/** Closes to accept without staging them, as Harper drops one that lost to a newer write. */
+/** Closes to stage without effect, as Harper drops one that lost to a newer write. */
 let closesToDrop = 0;
 let spies: Array<{ mockRestore(): void }> = [];
 
@@ -52,7 +52,10 @@ beforeEach(() => {
     spyOn(table, "put").mockImplementation(async (row: any, ctx: any) => {
       const closes = typeof row.validTo === "string";
       staged.push({ id: row.id, closes, time: ctx?.transaction?.timestamp });
-      if (closes && closesToDrop-- > 0) return { ...row };
+      if (closes && closesToDrop-- > 0) {
+        ctx.transaction.addWrite({ key: row.id, store: table.primaryStore, chainsStagedState: true, commit() {}, stored: () => table.primaryStore.getEntry(row.id) });
+        return { ...row };
+      }
       return put(row, ctx);
     }),
     spyOn(BaseMemory.prototype, "patch").mockImplementation(async function (this: any, content: any) {

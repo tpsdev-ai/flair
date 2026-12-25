@@ -72,14 +72,15 @@ async function holdSkill(start: () => Promise<Response>): Promise<{ release: () 
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Commit a newer full record to the skill row through the operations API
- *  (lock-bypassing), keeping every identity field, so the staged close loses. */
+/** Commit a newer full record without an end date to the skill row through the
+ *  operations API (lock-bypassing), keeping every identity field: after the
+ *  update's commit it opens the closed version again. */
 async function commitNewerSkill(id: string, content: string): Promise<void> {
   const current = await h.readRow(id);
   expect(current, "the skill row is missing before the competing write").not.toBeNull();
   await h.ops({
     operation: "put", database: "flair", table: "Memory",
-    records: [{ ...current, content, updatedAt: new Date().toISOString() }],
+    records: [{ ...current, validTo: null, content, updatedAt: new Date().toISOString() }],
   });
   expect((await h.readRow(id))?.content, "the competing write is not visible while the write is paused").toBe(content);
 }
@@ -231,14 +232,11 @@ describe("flair#2950 — a deferred confirmation retry and its compensation take
     const id = "msw-confirm-retry-held";
     const successorId = "msw-confirm-retry-held-successor";
     await seedSkill(id);
-    h.arm("skill-close-staged");
     h.arm("skill-update-confirm");
     const pending = h.signed(owner, "PUT", memPath(successorId), skillBody(successorId, "v2", owner, { supersedes: id }));
-    await h.assertPaused("skill-close-staged");
-    // The staged close loses to this newer full write; confirmation must re-apply it.
-    await commitNewerSkill(id, "competitor-before-confirmation");
-    await h.release("skill-close-staged");
     await h.assertPaused("skill-update-confirm");
+    // This newer full write opens the closed version again; confirmation must re-apply the close.
+    await commitNewerSkill(id, "competitor-before-confirmation");
     const releaseHolder = await holdPredecessorLock(id);
     await h.release("skill-update-confirm");
     await sleep(600);
@@ -260,13 +258,10 @@ describe("flair#2950 — a deferred confirmation retry and its compensation take
     const id = "msw-compensation-held";
     const successorId = "msw-compensation-held-successor";
     await seedSkill(id);
-    h.arm("skill-close-staged");
     h.arm("skill-update-confirm");
     const pending = h.signed(owner, "PUT", memPath(successorId), skillBody(successorId, "v2", owner, { supersedes: id }));
-    await h.assertPaused("skill-close-staged");
-    await commitNewerSkill(id, "competitor-before-compensation");
-    await h.release("skill-close-staged");
     await h.assertPaused("skill-update-confirm");
+    await commitNewerSkill(id, "competitor-before-compensation");
     const releaseHolder = await holdPredecessorLock(id);
     await h.release("skill-update-confirm");
     // The retry's lock budget expires first; the compensation then waits on the

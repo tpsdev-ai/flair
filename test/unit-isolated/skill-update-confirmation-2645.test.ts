@@ -186,7 +186,7 @@ beforeEach(() => {
   supersedeOnSuccessorConfirmation = false; followingDelete = null;
   (globalThis as any).transaction = async (ctx: any, cb: (txn: any) => Promise<any>) => {
     const writes: any[] = [];
-    const txn: any = { open: 1, saveCommits: false, getReadTxn: () => ({ getTimestamp: () => 1 }), versions: new Map(versions), memories: new Map(memories), pointers: new Map(pointers), addWrite: (write: any) => { const prior = [...writes].reverse().find((value) => value.store === write.store && value.key === write.key); if (prior) write.priorWrite = prior; writes.push(write); if (currentWriteJournal()) stagedOperations.push(write); write.commit(1, write.entry === undefined ? write.store.getEntry(write.key) : write.entry); return write; } };
+    const txn: any = { open: 1, saveCommits: false, writes, getReadTxn: () => ({ getTimestamp: () => 1 }), versions: new Map(versions), memories: new Map(memories), pointers: new Map(pointers), addWrite: (write: any) => { const prior = [...writes].reverse().find((value) => value.store === write.store && value.key === write.key); if (prior) write.priorWrite = prior; writes.push(write); if (currentWriteJournal()) stagedOperations.push(write); write.commit(1, write.entry === undefined ? write.store.getEntry(write.key) : write.entry); return write; } };
     txn.versions = journalMap(versions, primaryStore, txn);
     txn.memories = journalMap(memories, memoryTable.primaryStore, txn);
     txn.pointers = journalMap(pointers, pointerTable.primaryStore, txn);
@@ -644,6 +644,27 @@ test("of two closes of one row only the newest is undone, in three attempts at m
     expect([undone, tries]).toEqual([changes === 2, 3]);
     expect(memories.get(open.id)).toEqual(changes === 2 ? { ...reopened, content: "theirs-2" }
       : { ...open, content: "theirs-3", updatedAt: "closed", validTo: "closed" });
+  }
+});
+
+test("the closes of two rows share the two repeats of one undo (#3569)", async () => {
+  const { withOwnedTransaction } = await import("../../resources/request-transaction.ts");
+  for (const changesPerRow of [1, 2]) {
+    const rows: Row[] = ["first", "second"].map((id) => ({ id, agentId: "writer", content: "before", createdAt: "2020-01-01T00:00:00.000Z" }));
+    const journal = new WriteJournal();
+    for (const row of rows) {
+      memories.set(row.id, row);
+      await journal.run(() => withOwnedTransaction({}, (shared: any) => memoryTable.put({ ...row, validTo: "closed" }, shared)));
+    }
+    let tries = 0;
+    const undone = await journal.undo({}, (ctx, fn) => {
+      const id = memories.get("second")?.validTo ? "second" : "first"; // the newest close first
+      if (memories.get(id)!.content.length < "before".length + changesPerRow) memories.set(id, { ...memories.get(id), content: `${memories.get(id)!.content}+` });
+      tries++;
+      return withOwnedTransaction(ctx, fn);
+    });
+    expect([undone, tries]).toEqual([changesPerRow === 1, 4]);
+    expect(rows.map(({ id }) => memories.get(id)?.validTo ?? null)).toEqual(changesPerRow === 1 ? [null, null] : ["closed", null]);
   }
 });
 

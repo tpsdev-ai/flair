@@ -24,7 +24,8 @@ import { applyFederationBookkeeping, applyOriginatorInstanceId, resolveStoredRow
 import { resolveReadScope } from "./memory-read-scope.js";
 import { reservedSeedFeedWriteDenial, reservedSeedSubjectDenial, writeTargetIds } from "./seed-reservation.js";
 import { refuseContentSuffixId, refuseMemoryAttributeAddress, refuseSupersedesAttributeAddress } from "./memory-id-guard.js";
-import { WriteBackConflictError, writeBackCommittedRow } from "./write-back.js";
+import { WriteBackConflictError, storedRowChangedRefusal, writeBackCommittedRow } from "./write-back.js";
+import { refuseChangedRow, repeatChangedWrite, repeatMayWrite, replayWriteBody, uncloneableWriteBodyResponse, type RepeatBasis } from "./changed-row-repeat.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import { stripInlinePointerFields } from "./host-source-visibility.js";
@@ -60,7 +61,16 @@ export class FeedMemories extends Resource {
     return allowVerified((this as any).getContext?.());
   }
 
+  /** A skill version whose rows change before its commit is written again from fresh reads (flair#3524). */
   async post(content: any) {
+    const uncloneable = uncloneableWriteBodyResponse(content);
+    if (uncloneable) return uncloneable;
+    const outcome = await repeatChangedWrite("FeedMemories", String(content?.id ?? content?.supersedes ?? ""), content, replayWriteBody(content),
+      async (body, basis) => ({ kind: "done" as const, value: await this.ingest(body, basis) }));
+    return outcome.kind === "done" ? outcome.value : null;
+  }
+
+  private async ingest(content: any, basis?: RepeatBasis) {
     const ctx = (this as any).getContext?.();
     const auth = await resolveAgentAuth(ctx);
 
@@ -120,9 +130,10 @@ export class FeedMemories extends Resource {
     }
 
     // Guard against body-supplied id targeting another agent's record.
-    const resolvedExisting = await resolveStoredRow(this, "Memory", content, () => null);
+    const resolvedExisting = await resolveStoredRow(this, "Memory", content, () => null, {});
     if (resolvedExisting.denial) return resolvedExisting.denial;
     const existingRecord = resolvedExisting.row;
+    if (!repeatMayWrite(basis, existingRecord)) return storedRowChangedRefusal("Memory");
     const urlTargetId = (this as any).getId?.();
     if (content && typeof content === "object" && content.id == null &&
       (typeof urlTargetId === "string" || typeof urlTargetId === "number")) {
@@ -300,6 +311,7 @@ export class FeedMemories extends Resource {
             agentId,
             heldMemoryIds: attemptIds,
             head: (shared) => resolveSkillHead(subjectId, addressedId, shared),
+            closes: basis?.closes,
             plan: async (head, shared) => {
               if (head && !heldIds.has(String(head.id))) {
                 headMoved = true;
@@ -347,7 +359,7 @@ export class FeedMemories extends Resource {
                 return null;
               },
             },
-          });
+          }).catch((err) => ({ ok: false as const, response: refuseChangedRow(err, addressed, false) }));
           if (!outcome.ok) {
             if (headMoved) return HEAD_MOVED;
             // flair#2927: record the attempted ids outcome-unknown when storage

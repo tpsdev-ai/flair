@@ -30,7 +30,7 @@ const { Memory, _resetLocalInstanceIdCacheForTests } = await installMemoryHarper
 // sits beneath the per-id Memory write lock. Reaching it takes two same-id PUTs
 // at once, so this file swaps in a lock that does not serialize. The skill
 // branch under the real lock is reviewed in part 2 of flair#2478.
-(databasesMock.flair.Memory as any).primaryStore = nonSerializingLockDouble();
+(databasesMock.flair.Memory as any).primaryStore = { ...(databasesMock.flair.Memory as any).primaryStore, ...nonSerializingLockDouble() };
 const { FeedMemories } = await import("../../resources/MemoryFeed.ts");
 const { createEmbeddingStampMigration } = await import("../../resources/migrations/embedding-stamp.ts");
 const { resolveSkillManifest, resolvableSkillRows, SKILL_ROW_SELECT } = await import("../../resources/skill-manifest.ts");
@@ -135,7 +135,7 @@ test("concurrent identical seed upgrades append only one update", async () => {
   // first one wrote, and its text is no change (flair#3524).
   const memory = databasesMock.flair.Memory as any;
   const unserialized = memory.primaryStore;
-  memory.primaryStore = memoryLockDouble();
+  memory.primaryStore = { ...unserialized, ...memoryLockDouble() };
   try {
     const results = await Promise.all([
       writer(body.id, { ...operator, request: { ...operator.request } }).put({ ...body }),

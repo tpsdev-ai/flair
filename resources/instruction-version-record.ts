@@ -620,6 +620,9 @@ export async function recordVersion(
   } catch (err) {
     if (callerTransaction) callerTransaction.abort();
     if (err instanceof RowMutationDenied) return { ok: false, response: err.response };
+    // Nothing is stored; the verb answers for the row that changed, or runs again
+    // (flair#3524). By name: write-back.ts is not among this module's imports.
+    if ((err as any)?.name === "CommittedRowChanged") throw err;
     // Rows this append builds are validated before staging: their caller-derived
     // fields are coerced to the schema's types where they are assigned, so a
     // schema failure on one is a server defect. A Harper ValidationError that

@@ -1,6 +1,8 @@
 // Mocked transactions exercise rollback under the subject-type lock.
 import { describe, expect, test, beforeEach, mock } from "bun:test";
+import { journalMap } from "../helpers/journal-map.ts";
 import { memoryLockDouble } from "../helpers/memory-lock-double.ts";
+import { rowStore } from "../helpers/staged-write-double.ts";
 
 type Row = Record<string, any>;
 const store = new Map<string, Row>();       // InstructionVersion rows
@@ -52,7 +54,7 @@ const OrgEventTable = {
 
 const MemoryTable = {
   validate() {},
-  primaryStore: memoryLockDouble(),
+  primaryStore: { ...memoryLockDouble(), ...rowStore(() => memoryStore) },
   async put(row: Row, ctx?: any) {
     (ctx?.transaction?.memories ?? memoryStore).set(row.id, { ...row });
     return row;
@@ -87,8 +89,9 @@ function mockTransaction(ctx: any, cb: (txn: any) => any): any {
   const txn: any = {
     open: 1, saveCommits: false, aborted: false,
     getReadTxn: () => ({ getTimestamp: () => 1 }),
-    addWrite(write: any) { write.commit(1, null); return write; },
-    versions: new Map(store), memories: new Map(memoryStore), pointers: new Map(pointers), events: new Map(eventStore),
+    writes: [],
+    addWrite(write: any) { this.writes.push(write); write.commit(1, null); return write; },
+    versions: new Map(store), pointers: new Map(pointers), events: new Map(eventStore),
     abort() { this.open = 0; this.aborted = true; },
     commit() {
       this.open = 0;
@@ -98,6 +101,7 @@ function mockTransaction(ctx: any, cb: (txn: any) => any): any {
       eventStore.clear(); for (const [id, row] of this.events) eventStore.set(id, row);
     },
   };
+  txn.memories = journalMap(memoryStore, MemoryTable.primaryStore, txn);
   context.transaction = txn;
   let result: any;
   try { result = cb(txn); } catch (e) { txn.abort(); throw e; }
