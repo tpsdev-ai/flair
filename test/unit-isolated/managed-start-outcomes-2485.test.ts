@@ -103,7 +103,8 @@ const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: un
   }
   if (stack.includes("waitForHealth")) {
     waitAttempts += 1;
-    if (healthWaitRunsOut && directSpawns.length === 0) {
+    if (directSpawns.length > 0) return new Response(FLAIR_HEALTH, { status: 200 });
+    if (healthWaitRunsOut) {
       clockOffset += 120_000;
       return new Response("not ready", { status: 503 });
     }
