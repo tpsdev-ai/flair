@@ -86,12 +86,13 @@ export type SkipReason =
   // not merged.
   | "invalid_visibility"
   | "ephemeral_shared_not_federated"
-  // Emitted by FederationSync.post when row confirmation fails for a planned
-  // merge write.
-  // The initial check compares the whole stored row for every synced table;
-  // the final check compares the committed row with the in-transaction read. A
-  // change committed after that final check is not seen. Nothing was written on
-  // a refusal (flair#2441, flair#2450, flair#2475).
+  // Emitted by FederationSync.post when the stored row is not the one the
+  // merge read. Every synced table compares the whole stored row in the
+  // write's transaction and again before the commit. Every table but Presence
+  // also checks it at the commit, and first decides the record once more on
+  // the row stored now, unless that row is gone or the record's deadline has
+  // passed (flair#3489). Nothing was written on a refusal (flair#2441,
+  // flair#2450, flair#2475).
   | "merge_target_changed"
   // flair#2478 slice 3c: a Memory merge could not take the row's per-id write
   // lock (held, or the id's earlier write outcome is unresolved). Nothing was

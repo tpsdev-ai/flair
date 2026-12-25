@@ -1400,11 +1400,11 @@ jobs:
             "(a) an administrator's role \"admin\" committed while the agent's PATCH naming role \"agent\" is paused stays committed" \
             "(b) an administrator's deactivation committed while the agent's PATCH is paused leaves the agent deactivated"
           node scripts/ci/check-agent-write-lane.mjs report "$merge_report" \
-            "status: the change stands and an older record does not alter the row" \
-            "promote: the change stands and an older record does not alter the row" \
-            "rotateKey: the change stands and an older record does not alter the row" \
-            "remove: the change stands and an older record does not alter the row" \
-            "PATCH role: the change stands and an older record does not alter the row" \
+            "status: the change stands against an older record" \
+            "promote: the change stands against an older record" \
+            "rotateKey: the change stands against an older record" \
+            "remove: the change stands against an older record" \
+            "PATCH role: the change stands against an older record" \
             "a record stamped later than the change is stored beside it by the second decision" \
             "past the record's deadline there is no second decision, and the next sync stores the record" \
             "an administrator's change that starts after the merge and commits first stands beside a later record" \

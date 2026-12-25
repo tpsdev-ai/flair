@@ -530,9 +530,10 @@ fallback is described under the outcomes below.
   fence or the administrator priority. A federation merge checks the stored row
   at its commit instead, for every table it syncs except Presence: it writes a
   record only over the row it read. When that row changed, the merge decides
-  the record once more on the row stored now, and the later `updatedAt` stands.
-  When the row changed again, or was removed, the record is skipped as
-  `merge_target_changed`; a removed row is not created again by that decision.
+  the record once more on the row stored now, within the record's 5-second
+  deadline, and the later `updatedAt` stands. When the row changed again, or was
+  removed, the record is skipped as `merge_target_changed`; a removed row is not
+  created again by that decision.
 - When a change made without the lock commits between the read and the
   commit of a PATCH, a PUT, a home stamp or a write-back, that request answers
   `409 stored_row_changed`, or `503 agent_busy` when it has held the lock for

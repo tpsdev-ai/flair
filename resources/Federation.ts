@@ -1320,8 +1320,9 @@ export class FederationSync extends Resource {
       const planned = mergePresenceReceipt(local, validated.row, receivedAt);
       if (planned.action === "skip") return { reason: planned.reason };
 
-      // As in the generic merge: write-back conflicts aborted before commit are
-      // merge_target_changed; other errors after write-back starts are indeterminate.
+      // Write-back conflicts aborted before commit are merge_target_changed, with
+      // no second decision here. As in the generic merge, other errors after
+      // write-back starts are indeterminate.
       let outcome: any;
       markWriteStarted();
       try {
@@ -1578,9 +1579,9 @@ export class FederationSync extends Resource {
         // agent_status_not_federated before row comparison. For planned writes,
         // every table compares the WHOLE stored row against `local` (the row the
         // merge read and built from): a change to any field committed between that
-        // read and the helper's in-transaction read skips the record as
-        // merge_target_changed. The committed row is checked again before the
-        // commit and at it, so the merge writes only over the row it read.
+        // read and the helper's in-transaction read is a conflict. The committed
+        // row is checked again before the commit and at it, so the merge writes
+        // only over the row it read.
         //
         // flair#2450 set `wholeRow` for Soul, Agent, Relationship and Message;
         // flair#2475 extends it to Memory: Memory's identity fields

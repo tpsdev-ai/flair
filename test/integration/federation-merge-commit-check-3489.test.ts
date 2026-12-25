@@ -5,9 +5,10 @@
 //
 // Each case holds the merge at a named pause point (its last one before the
 // commit, unless the case says otherwise) while another writer commits. The
-// ordinary merges of every table (new, newer and older rows) are covered by
-// confirm-stored-row-2450, federation-memory-merge-confirm-2475 and
-// federation-merge-originator-instance.
+// ordinary merges have their own files. On a real Harper: confirm-stored-row-2450
+// and federation-memory-merge-confirm-2475 (existing rows), federation-receiver-2455
+// and federation-agent-field-scope-2665 (new Memory and Agent rows). With a fake
+// table: federation-merge-originator-instance (new and newer rows).
 //
 // Build prerequisite: dist/resources/*.js (`bun run build`).
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
@@ -281,7 +282,7 @@ afterAll(async () => {
 
 describe("an administrator's change that commits before the merge's commit", () => {
   for (const change of CHANGES) {
-    test(`${change.name}: the change stands and an older record does not alter the row`, async () => {
+    test(`${change.name}: the change stands against an older record`, async () => {
       const { id, fromPeer } = await seedAgent();
       const stamp = past();
       const { answer, stored } = await adminChangeBeforeCommit(change, id, () => push("Agent", id, stamp, fromPeer));
