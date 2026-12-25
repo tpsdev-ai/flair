@@ -40,6 +40,7 @@ const row = { id: "owner-compact-/m", agentId: "owner", durability: "permanent",
 /** Every AgentAdminMutation command this run sent. */
 let mutations: any[];
 const api = async (method: string, path: string, body: any, options: any) => {
+  if (method === "GET" && path === "/FederationPeers") return { peers: [] };
   expect(method).toBe("POST");
   expect(path).toBe("/MemoryPurge");
   expect(options.agentId).toBeNull();

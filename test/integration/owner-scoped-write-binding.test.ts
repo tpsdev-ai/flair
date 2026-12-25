@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 import { ensureFlairAgentRole, ensureFlairAgentUser } from "../../src/cli";
+import { getModelId } from "../../resources/embeddings-provider.ts";
 import { OWNER_FIELDS } from "../../resources/record-owner-guard.js";
 import { ownerScopedInventory, resourceClasses } from "../helpers/owner-scoped-resource-inventory";
 
@@ -58,8 +59,10 @@ async function adminOp(op: Record<string, unknown>): Promise<Response> {
   });
 }
 
+/** A Memory row gets a current embedding stamp: the server's background job embeds a row without one, at any time. */
 async function seed(table: string, rec: Record<string, unknown>): Promise<void> {
-  const r = await adminOp({ operation: "upsert", database: "flair", table, records: [rec] });
+  const stamp = table === "Memory" ? { embedding: Array(768).fill(0.1), embeddingModel: getModelId() } : {};
+  const r = await adminOp({ operation: "upsert", database: "flair", table, records: [{ ...rec, ...stamp }] });
   expect(r.status, `seed ${table} returned ${r.status}: ${await r.clone().text()}`).toBe(200);
 }
 

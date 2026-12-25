@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import nacl from "tweetnacl";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { assertOwnInstance, basicAuthOf, insertMemoryRows } from "../helpers/own-harper-instance";
+import { getModelId } from "../../resources/embeddings-provider.ts";
 import { signBodyFresh } from "../../resources/federation-crypto.js";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
@@ -56,10 +57,12 @@ async function seedGrant(ownerId: string, granteeId: string, scope: string): Pro
     records: [{ id: `${ownerId}:${granteeId}:${scope}`, ownerId, granteeId, scope, createdAt: new Date().toISOString() }],
   });
 }
+/** Stored with a current embedding stamp: the server's background job embeds a row without one, at any time. */
 async function rawRow(id: string, agentId: string, extra: Record<string, unknown> = {}): Promise<void> {
   await insertMemoryRows(harper, [{
     id, agentId, content: `RAW ${id}`, contentHash: id, visibility: "shared", archived: false,
-    instanceToken: randomUUID(), createdAt: "2026-01-01T00:00:00.000Z", ...extra,
+    instanceToken: randomUUID(), createdAt: "2026-01-01T00:00:00.000Z",
+    embedding: Array(768).fill(0.1), embeddingModel: getModelId(), ...extra,
   }]);
 }
 /** The rows stored under the given ids, read back with every attribute. */

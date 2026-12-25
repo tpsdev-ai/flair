@@ -76,6 +76,8 @@ import {
   stampLeftoverLines,
 } from "../lib/agent-home.js";
 import { confirmedPurgeIds } from "../lib/memory-purge-response.js";
+import { formatPeerReadError } from "../lib/peer-read-error.js";
+import { escapeTerminalText } from "../lib/terminal-text.js";
 
 export type AgentCli = {
   api: (method: string, path: string, body?: any, options?: any) => Promise<any>;
@@ -479,6 +481,33 @@ function rotationReplacedKeyMessage(currentPath: string, detail: string, backupP
     ? `The old key backup is ${backupPath}.`
     : "No key existed before this rotation, so this run made no backup.";
   return `Error: ${detail} The private key at ${currentPath} was already replaced. ${backup}`;
+}
+
+/**
+ * What a removal means on a paired instance (flair#3489), printed before it; ""
+ * when no instance is paired. Every peer that is not revoked counts, whatever role
+ * its row names: the server takes a sync from each of them. `disable` is the
+ * command that keeps the id out; "" when no Agent row is stored to disable.
+ */
+async function pairedInstancesNotice(readPeers: () => Promise<any>, disable: string): Promise<string> {
+  let paired: string[];
+  try {
+    const peers = (await readPeers())?.peers;
+    if (!Array.isArray(peers)) throw new Error("the answer holds no list of peers");
+    paired = peers.filter((peer: any) => peer?.status !== "revoked")
+      .map((peer: any) => escapeTerminalText(String(peer?.id || "an instance without an id")));
+  } catch (err) {
+    return `Note: the paired instances could not be read (${formatPeerReadError(err)}). A paired instance that still has the agent can create it here again` +
+      (disable ? `; if the agent must not sign in here again, use \`${disable}\` instead.` : ".");
+  }
+  if (paired.length === 0) return "";
+  return [
+    `Note: this instance is paired with ${paired.join(", ")}. The removal applies to this instance only.`,
+    "   A paired instance that still has the agent and syncs to this one can create it here again:",
+    "   when the agent's record changes there, or when that sync starts again from an older point.",
+    ...(disable ? [`   If the agent must not sign in here again, use \`${disable}\` instead.`] : []),
+    "   To remove it for good, remove it on every paired instance too, first on those that sync to this one.",
+  ].join("\n");
 }
 
 /** Register the `flair agent` command group (flair#1630). */
@@ -1125,7 +1154,7 @@ export function register(program: Command): void {
   addAdminPassOptions(
     agent
       .command("remove <id>")
-      .description("Remove an agent and all its data from Flair")
+      .description("Remove an agent, its memories and its soul entries from this Flair instance")
       .option("--keep-keys", "Do not delete key files from disk")
       .option("--port <port>", "Harper HTTP port")
       .option("--ops-port <port>", "Harper operations API port"),
@@ -1370,11 +1399,20 @@ export function register(program: Command): void {
 
       // Confirmation
       const isInteractive = process.stdin.isTTY;
+      if (!opts.force && !isInteractive) {
+        console.error("Error: stdin is not a TTY. Use --force to skip confirmation.");
+        process.exit(1);
+      }
+      // A sync never creates an id outside the rule, and `principal disable` refuses one.
+      if (isValidAgentId(id)) {
+        // Always with the port: without one, `principal disable` acts on the instance FLAIR_URL names.
+        const disable = `flair principal disable --ops-port ${new URL(instance.opsUrl).port} ${id.startsWith("-") ? "-- " : ""}${id}`;
+        const notice = await pairedInstancesNotice(() => api("GET", "/FederationPeers", undefined, {
+          baseUrl: instance.baseUrl, opsUrl: instance.opsUrl, explicitAdminPass: adminPass, adminUser, agentId: null, deadlineMs: 10_000,
+        }), absentRow ? "" : disable);
+        if (notice) console.log(notice);
+      }
       if (!opts.force) {
-        if (!isInteractive) {
-          console.error("Error: stdin is not a TTY. Use --force to skip confirmation.");
-          process.exit(1);
-        }
         console.log(absentRow
           ? `⚠️  About to permanently delete the rows left for '${id}' (no Agent row exists)`
           : `⚠️  About to permanently remove agent '${agentName}' (${id})`);
