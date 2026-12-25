@@ -403,11 +403,11 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
   const modeOf = (dir: string): number => statSync(dir).mode & 0o7777;
   const printed = (): string[] => warn.mock.calls.map((call: unknown[]) => String(call[0]));
   /** A refusal that names the directory, the cause and the command, changes no mode and writes no record. */
-  function expectRefused(outcome: ReturnType<typeof publishDaemonSidecar>, dir: string, mode: number, command: string, by = ""): string {
+  function expectRefused(outcome: ReturnType<typeof publishDaemonSidecar>, dir: string, mode: number, command: string, lead = "Run"): string {
     expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
     const reason = (outcome as { reason: string }).reason;
     expect(reason).toContain(`data directory ${dir} is ${mode & 0o002 ? "world" : "group"}-writable`);
-    expect(reason).toContain(`Run ${command} ${dir}${by}; the server needs no restart`);
+    expect(reason).toContain(`there. ${lead} ${command} ${dir}; the server needs no restart`);
     expect(modeOf(dir)).toBe(mode);
     expect(readdirSync(dir)).toEqual(["hdb.pid"]);
     expect(printed()).toEqual([]);
@@ -454,14 +454,16 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
     expectRefused(publish(dataDir).outcome, real, 0o775, "chmod g-w");
   });
 
-  test("another user's directory is refused, and the server's user has to own it first; root needs no sudo", () => {
+  const OWNER_FIRST = "Make the user that runs the server its owner (chown), then run";
+
+  test("another user's directory is refused, and the server's user has to own it first, for root too", () => {
     instance(dataDir, 0o775);
     const getuid = spyOn(process, "getuid").mockReturnValue(4242);
     try {
-      expectRefused(publish(dataDir).outcome, dataDir, 0o775, `sudo chown 4242 ${dataDir} && sudo chmod g-w`, " as the user that runs the server");
+      expectRefused(publish(dataDir).outcome, dataDir, 0o775, "chmod g-w", OWNER_FIRST);
       getuid.mockReturnValue(0);
-      const stat = (path: string) => Object.assign(statSync(path), { uid: 4242 });
-      expectRefused(publish(dataDir, { stat }).outcome, dataDir, 0o775, "chmod g-w");
+      const stat = (path: string) => Object.assign(statSync(path), { uid: 0 });
+      expectRefused(publish(dataDir, { stat }).outcome, dataDir, 0o775, "chmod g-w", OWNER_FIRST);
     } finally {
       getuid.mockRestore();
     }
@@ -557,7 +559,7 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
     let getuid: ReturnType<typeof spyOn> | undefined;
     try {
       const outcome = publishDuring(() => { getuid = spyOn(process, "getuid").mockReturnValue(4242); });
-      expectRefused(outcome, dataDir, 0o775, `sudo chown 4242 ${dataDir} && sudo chmod g-w`, " as the user that runs the server");
+      expectRefused(outcome, dataDir, 0o775, "chmod g-w", OWNER_FIRST);
     } finally {
       getuid?.mockRestore();
     }
