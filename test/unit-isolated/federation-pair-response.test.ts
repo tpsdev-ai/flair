@@ -101,7 +101,7 @@ mock.module("harper", () => ({
   },
 }));
 
-const { FederationPair } = await import("../../resources/Federation.ts");
+const { FederationPair, FederationSync } = await import("../../resources/Federation.ts");
 
 function spokeSignedBody(
   pairingToken: string,
@@ -291,5 +291,87 @@ describe("FederationPair.post — several Instance rows refuse BEFORE the token,
     // recorded.
     expect(tokens.get(token)?.consumedBy).toBeUndefined();
     expect(peers.size).toBe(0);
+  });
+});
+
+describe("a request whose instanceId is this instance's own id", () => {
+  const ROW_A = { id: "flair_own_row_a", publicKey: "key-a", role: "hub", status: "active" };
+  const ROW_B = { id: "flair_own_row_b", publicKey: "key-b", role: "hub", status: "active" };
+  const kp = nacl.sign.keyPair();
+  const peer = (id: string) => ({ id, publicKey: Buffer.from(kp.publicKey).toString("base64url"), role: "hub", status: "paired" });
+
+  /** A signed batch of a stored peer. Its one record has no id, so a batch that is read is refused 400. */
+  async function sync(instanceId: string): Promise<{ status: number; error?: string }> {
+    peers.set(instanceId, peer(instanceId));
+    const result = await new (FederationSync as any)().post(signBodyFresh({ instanceId, records: [{ table: "Agent" }], lamportClock: 1 }, kp.secretKey));
+    expect(peers.get(instanceId)).toEqual(peer(instanceId));
+    return { status: result.status, error: (await readBody(result)).error };
+  }
+  const READ = { status: 400, error: "invalid_sync_batch_key" };
+
+  /** The answer to a batch as it is given, with the stored Peer row as it is given. */
+  async function answerTo(body: unknown, stored?: Record<string, unknown>): Promise<number> {
+    peers.clear();
+    if (stored) peers.set(HUB_ID, stored);
+    return (await new (FederationSync as any)().post(body)).status;
+  }
+
+  it("a pairing answers 409 own_instance_id, consumes NO token and writes NO peer", async () => {
+    const token = "pair-token-own-id";
+    tokens.set(token, { id: token, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    const result = await makePair().post(spokeSignedBody(token, { instanceId: HUB_ID }));
+    expect(result.status).toBe(409);
+    expect((await readBody(result)).error).toBe("own_instance_id");
+    expect(tokens.get(token)?.consumedBy).toBeUndefined();
+    expect(peers.size).toBe(0);
+  });
+
+  it("a sync answers 409 own_instance_id before the records are read; another peer's records are read", async () => {
+    expect(await sync(HUB_ID)).toEqual({ status: 409, error: "own_instance_id" });
+    expect(await sync("flair_other")).toEqual(READ);
+  });
+
+  it("with several Instance rows a sync is refused for each of their ids, and only for them", async () => {
+    instanceRows = [ROW_A, ROW_B];
+    for (const row of instanceRows) expect(await sync(String(row.id))).toEqual({ status: 409, error: "own_instance_id" });
+    expect(await sync("flair_other")).toEqual(READ);
+  });
+
+  it("with several Instance rows a pairing with one of their ids answers 409 multiple_instance_rows", async () => {
+    instanceRows = [ROW_A, ROW_B];
+    const result = await makePair().post(spokeSignedBody("unused", { instanceId: ROW_A.id }));
+    expect([result.status, (await readBody(result)).error]).toEqual([409, "multiple_instance_rows"]);
+  });
+
+  it.each([["a list", [HUB_ID]], ["an object", { id: HUB_ID }]])("an instanceId in %s answers 400 on both routes", async (_form, instanceId) => {
+    const token = "pair-token-own-id-form";
+    tokens.set(token, { id: token, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    const paired = await makePair().post(spokeSignedBody(token, { instanceId: instanceId as any }));
+    expect([paired.status, (await readBody(paired)).error]).toEqual([400, "instanceId and publicKey required"]);
+    expect(tokens.get(token)?.consumedBy).toBeUndefined();
+    expect(peers.size).toBe(0);
+    const synced = await new (FederationSync as any)().post(signBodyFresh({ instanceId, records: [], lamportClock: 1 }, kp.secretKey));
+    expect([synced.status, (await readBody(synced)).error]).toEqual([400, "instanceId and records[] required"]);
+  });
+
+  it.each([["one Instance row", null], ["an Instance table that cannot be read", [{}, ROW_A]]])("a sync is checked for its peer and signature first (%s)", async (_state, unreadable) => {
+    if (unreadable) instanceRows = unreadable;
+    const batch = { instanceId: HUB_ID, records: [], lamportClock: 1 };
+    const signed = () => signBodyFresh({ ...batch }, kp.secretKey);
+    expect(await answerTo({ ...batch }, peer(HUB_ID))).toBe(401);
+    expect(await answerTo(signBodyFresh({ ...batch }, nacl.sign.keyPair().secretKey), peer(HUB_ID))).toBe(401);
+    expect(await answerTo(signed())).toBe(403);
+    expect(await answerTo(signed(), { ...peer(HUB_ID), status: "revoked" })).toBe(403);
+    expect(await answerTo(signed(), peer(HUB_ID))).toBe(unreadable ? 503 : 409);
+  });
+
+  it("without an Instance row there is no own id, and the records are read", async () => {
+    instanceRows = [];
+    expect(await sync(HUB_ID)).toEqual(READ);
+  });
+
+  it("a sync answers 503 instance_identity_unreadable when the Instance table cannot be read", async () => {
+    instanceRows = [{}, ROW_A];
+    expect(await sync("flair_other")).toEqual({ status: 503, error: "instance_identity_unreadable" });
   });
 });

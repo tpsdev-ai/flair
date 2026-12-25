@@ -45,7 +45,7 @@ import { signBodyFresh } from "../../resources/federation-crypto.js";
 import { computeContentHash } from "../../resources/relay-lib.js";
 import { runFederationSyncOnce } from "../../src/cli.js";
 import { keystore } from "../../src/keystore.js";
-import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
+import { startHarper, stopHarper, type HarperInstance, HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 
 interface TestAgent { id: string; publicKey: string; secretKey: Uint8Array; }
 function mkAgent(id: string): TestAgent {
@@ -68,7 +68,7 @@ const admin = mkAgent("csr2-admin");
 const peerKeys = nacl.sign.keyPair();
 const PEER = "csr2-peer";
 
-/** Refuse any target that is not the ephemeral instance this file started. */
+/** Refuse any target that is not an ephemeral instance this file started. */
 function assertOwnInstance(h: HarperInstance): void {
   for (const url of [h.httpURL, h.opsURL]) {
     const u = new URL(url);
@@ -78,12 +78,12 @@ function assertOwnInstance(h: HarperInstance): void {
   expect(h.process?.pid).toBeGreaterThan(0);
 }
 
-const basicAuth = () => "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`);
+const basicAuth = (h = harper) => "Basic " + btoa(`${h.admin.username}:${h.admin.password}`);
 
-async function ops(operation: Record<string, unknown>): Promise<any> {
-  const res = await fetch(harper.opsURL, {
+async function ops(operation: Record<string, unknown>, h = harper): Promise<any> {
+  const res = await fetch(h.opsURL, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: basicAuth() },
+    headers: { "Content-Type": "application/json", Authorization: basicAuth(h) },
     body: JSON.stringify(operation),
     signal: AbortSignal.timeout(20_000),
   });
@@ -92,15 +92,15 @@ async function ops(operation: Record<string, unknown>): Promise<any> {
   return text.length > 0 ? JSON.parse(text) : undefined;
 }
 
-async function readRow(table: string, id: string): Promise<any> {
-  const rows = await ops({ operation: "search_by_hash", database: "flair", table, hash_values: [id], get_attributes: ["*"] });
+async function readRow(table: string, id: string, h = harper): Promise<any> {
+  const rows = await ops({ operation: "search_by_hash", database: "flair", table, hash_values: [id], get_attributes: ["*"] }, h);
   return Array.isArray(rows) ? (rows[0] ?? null) : null;
 }
-async function insertRow(table: string, row: Record<string, unknown>): Promise<void> {
-  await ops({ operation: "insert", database: "flair", table, records: [row] });
+async function insertRow(table: string, row: Record<string, unknown>, h = harper): Promise<void> {
+  await ops({ operation: "insert", database: "flair", table, records: [row] }, h);
 }
-async function updateRow(table: string, row: Record<string, unknown>): Promise<void> {
-  await ops({ operation: "update", database: "flair", table, records: [row] });
+async function updateRow(table: string, row: Record<string, unknown>, h = harper): Promise<void> {
+  await ops({ operation: "update", database: "flair", table, records: [row] }, h);
 }
 async function deleteRow(table: string, id: string): Promise<void> {
   await ops({ operation: "delete", database: "flair", table, ids: [id] });
@@ -547,34 +547,26 @@ for (const c of CASES) {
 //
 // The hub's `lastSyncCursor` (resources/Federation.ts) is not used by this sender.
 //
-// SINGLE-INSTANCE CAVEAT: this file's Harper is BOTH the client's hub and the
-// receiver. FederationSync.post writes `peerUpdate.lastSyncAt = nowIso` onto the
-// hub's Peer row for the spoke — which, on one instance, is the very row the
-// client reads back as `since`. So the "cursor advanced" observation below does
-// NOT isolate the spoke-side stamp: it would hold with stampLocalContact removed
-// too. What this case DOES show, on one instance, is the observable outcome — a
-// byte-identical re-insert (same id, same updatedAt) is not re-offered on sync
-// #2 (pushed 0) and its content stays un-merged, while bumping the row's own
-// updatedAt (sync #3) IS re-offered. The spoke-side update request is checked
-// separately in the mocked wire tests in test/unit/federation-liveness-ping.test.ts.
+// The spoke is a second Harper. The cursor is on ITS Peer row for the hub, which
+// only the client writes: FederationSync.post stamps the hub's own Peer row for
+// the spoke.
 describe("flair#2450 item 3 — a merge_target_changed skip is not re-offered once the cursor advances past it (real Harper)", () => {
-  // The hub peer row id must be this instance's id: runFederationSyncOnce signs
-  // the batch as its OWN instance, and FederationSync.post authenticates it via
-  // Peer.get(instanceId). Pointing the spoke at its own instance is what lets one
-  // real Harper exercise the whole protocol without a second instance and a
-  // pairing. It is also why the advance of this row is NOT a spoke-side signal
-  // (see SINGLE-INSTANCE CAVEAT above): the receiver writes the same row.
+  let spoke: HarperInstance;
   let hubId: string;
 
-  async function hubPeerRow(): Promise<any> {
-    const rows = await ops({ operation: "search_by_hash", database: "flair", table: "Peer", hash_values: [hubId], get_attributes: ["*"] });
-    return Array.isArray(rows) ? (rows[0] ?? null) : null;
+  async function identityOf(h: HarperInstance): Promise<{ id: string; publicKey: string }> {
+    const res = await fetch(`${h.httpURL}/FederationInstance`, { headers: { Authorization: basicAuth(h) }, signal: AbortSignal.timeout(20_000) });
+    const text = await res.text();
+    expect(res.status, text.slice(0, 200)).toBe(200);
+    return JSON.parse(text);
   }
+  /** The cursor that the spoke's next sync starts from. */
+  const cursor = async (): Promise<string> => (await readRow("Peer", hubId, spoke)).lastSyncAt;
   const syncOnce = () => runFederationSyncOnce({
-    target: harper.httpURL,
-    opsTarget: harper.opsURL,
-    adminPass: harper.admin.password,
-    adminUser: harper.admin.username,
+    target: spoke.httpURL,
+    opsTarget: spoke.opsURL,
+    adminPass: spoke.admin.password,
+    adminUser: spoke.admin.username,
   });
 
   /** Arm `point`, run `trigger`, do `compete` while paused, release, await. */
@@ -594,39 +586,42 @@ describe("flair#2450 item 3 — a merge_target_changed skip is not re-offered on
   }
 
   beforeAll(async () => {
-    const res = await fetch(`${harper.httpURL}/FederationInstance`, { headers: { Authorization: basicAuth() } });
-    expect(res.status, (await res.clone().text()).slice(0, 200)).toBe(200);
-    const instance = await res.json() as any;
-    hubId = instance.id;
+    spoke = await startHarper();
+    assertOwnInstance(spoke);
+    const hub = await identityOf(harper);
+    const { id: spokeId } = await identityOf(spoke);
+    hubId = hub.id;
 
-    // Seed the test-process keystore with the key the client will sign with, and
-    // pin the SAME public key on the hub peer row it authenticates against. The
-    // real Harper's own identity (in its own HOME) is irrelevant here.
+    // The client signs with the key in this process's keystore. The hub pins the
+    // same key on its Peer row for the spoke.
     const seed = nacl.randomBytes(32);
-    keystore.setPrivateKeySeed(hubId, seed);
+    keystore.setPrivateKeySeed(spokeId, seed);
     const kp = nacl.sign.keyPair.fromSeed(seed);
 
     // Cursor = now: selection uses updatedAt > T0, or createdAt > T0 for
     // legacy rows with null updatedAt; it does not use the time of the write.
     const T0 = new Date().toISOString();
-    await insertRow("Peer", {
-      id: hubId, role: "hub", status: "paired", endpoint: harper.httpURL,
-      publicKey: Buffer.from(kp.publicKey).toString("base64url"),
-      lastSyncAt: T0, createdAt: T0,
-    });
-  }, 60_000);
+    await insertRow("Peer", { id: spokeId, role: "spoke", status: "paired", publicKey: Buffer.from(kp.publicKey).toString("base64url"), createdAt: T0 });
+    await insertRow("Peer", { id: hubId, role: "hub", status: "paired", endpoint: harper.httpURL, publicKey: hub.publicKey, lastSyncAt: T0, createdAt: T0 }, spoke);
+  }, HARPER_START_BUDGET_MS + 60_000);
+
+  afterAll(async () => {
+    if (spoke) await stopHarper(spoke);
+  }, HARPER_STOP_BUDGET_MS);
 
   it("a record the receiver refused is not re-offered after the cursor passes its unchanged updatedAt", async () => {
     const id = `csr3-drop-${Date.now()}`;
+    const row = { id, agentId: owner.id, key: "identity", durability: "permanent" };
+    // The hub holds an earlier version of the record that the spoke will offer.
+    const earlier = new Date(Date.now() - 60_000).toISOString();
+    await insertRow("Soul", { ...row, value: "earlier", createdAt: earlier, updatedAt: earlier });
     const T1 = new Date().toISOString();
-    await insertRow("Soul", { id, agentId: owner.id, key: "identity", value: "original", durability: "permanent", createdAt: T1, updatedAt: T1 });
-    expect(Date.parse((await readRow("Soul", id)).updatedAt), "seed row is not past the cursor").toBeGreaterThan(Date.parse((await hubPeerRow()).lastSyncAt));
+    await insertRow("Soul", { ...row, value: "original", createdAt: earlier, updatedAt: T1 }, spoke);
+    expect(Date.parse(T1), "the spoke's row is not past the cursor").toBeGreaterThan(Date.parse(await cursor()));
 
-    // Sync #1: the merge is refused — the competitor DELETEs the row at the
+    // Sync #1: the merge is refused — the competitor DELETEs the hub's row at the
     // in-transaction `federation-merge` pause point (after the helper's
-    // in-transaction read; `federation-merge-pre` is before it). A delete rather
-    // than a same-id update lets sync #2 re-create the row at the SAME updatedAt,
-    // so this non-null-updatedAt row's selection turns on `updatedAt > since`.
+    // in-transaction read; `federation-merge-pre` is before it).
     const { result, released, paused } = await withPausedSync("federation-merge", () => syncOnce(), () => deleteRow("Soul", id));
     expect(paused, "the federation merge was not paused").toBe(true);
     expect(released).toBe("go");
@@ -634,32 +629,22 @@ describe("flair#2450 item 3 — a merge_target_changed skip is not re-offered on
     expect(result.pushed, JSON.stringify(result)).toBe(0);
     expect(result.skipped, JSON.stringify(result)).toBe(1);
     expect(await readRow("Soul", id), "the merge re-created the deleted row").toBeNull();
+    expect(Date.parse(await cursor()), "the spoke's cursor did not move past T1").toBeGreaterThan(Date.parse(T1));
 
-    // Where the cursor stands after sync #1. NOTE (SINGLE-INSTANCE CAVEAT above):
-    // this row is advanced by FederationSync.post's own contact write as well as
-    // by stampLocalContact, so this value alone is not evidence of the spoke-side
-    // stamp. It is recorded because it is what sync #2 then selects against.
-    // The window is the in-transaction `federation-merge` pause point — after the
-    // helper's in-transaction read (distinct from `federation-merge-pre`, before
-    // it) — where the competitor DELETEs the row.
-    const cursorAfter1 = (await hubPeerRow()).lastSyncAt;
-    expect(Date.parse(cursorAfter1), "the stored cursor did not move past T1").toBeGreaterThan(Date.parse(T1));
-
-    // Sync #2: re-insert the byte-identical record (same id, same updatedAt).
-    await insertRow("Soul", { id, agentId: owner.id, key: "identity", value: "original", durability: "permanent", createdAt: T1, updatedAt: T1 });
+    // Sync #2: the spoke's row is unchanged. The hub has no row for the id, so
+    // an offered record would be merged.
+    expect(await readRow("Soul", id, spoke)).toMatchObject({ value: "original", updatedAt: T1 });
     const second = await syncOnce();
     expect(second.error, String(second.error)).toBeUndefined();
     expect(second.pushed, `the dropped record WAS re-offered: ${JSON.stringify(second)}`).toBe(0);
     expect(second.skipped).toBe(0);
-    // Its content is still the un-merged original: the refused merge was lost,
-    // not applied late.
-    expect((await readRow("Soul", id)).value).toBe("original");
+    expect(await readRow("Soul", id), "the refused record was applied late").toBeNull();
 
-    // Sync #3: updatedAt past the cursor makes this row eligible again.
-    const T3 = new Date().toISOString();
-    await updateRow("Soul", { id, value: "edited", updatedAt: T3 });
+    // Sync #3: updatedAt past the cursor makes the row eligible again.
+    await updateRow("Soul", { id, value: "edited", updatedAt: new Date().toISOString() }, spoke);
     const third = await syncOnce();
     expect(third.error, String(third.error)).toBeUndefined();
     expect(third.pushed, `a new version was not re-offered: ${JSON.stringify(third)}`).toBe(1);
+    expect((await readRow("Soul", id)).value).toBe("edited");
   }, 120_000);
 });

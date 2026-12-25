@@ -14,6 +14,7 @@ import {
 } from "./federation-crypto.js";
 import { reconcileState } from "./relay-lib.js";
 import {
+  COPIED_INSTANCE_REMEDY,
   decideInstanceAnswer,
   INSTANCE_ROW_PRUNE_REMEDY,
   multipleInstanceRowsMessage,
@@ -103,6 +104,15 @@ function federationVerifyRefusal(reason: string | undefined): Response {
   return new Response(JSON.stringify({ error: `invalid signature — ${reason}` }), {
     status: 401, headers: { "content-type": "application/json" },
   });
+}
+
+/** 409 for a signed request whose `instanceId` is this instance's own id, else undefined. `consequence` says what did not happen. */
+function ownInstanceIdRefusal(rows: InstanceIdentityRow[], instanceId: string, consequence: string): Response | undefined {
+  if (!rows.some((row) => row.id === instanceId)) return undefined;
+  return new Response(JSON.stringify({
+    error: "own_instance_id",
+    detail: `The request names this instance's own id, and an instance does not federate with itself. ${consequence} ${COPIED_INSTANCE_REMEDY}`,
+  }), { status: 409, headers: { "content-type": "application/json" } });
 }
 
 // Re-export for consumers that import from Federation.ts
@@ -535,7 +545,7 @@ export class FederationPair extends Resource {
   async post(data: any) {
     const { instanceId, publicKey, role, endpoint, signature, pairingToken } = data || {};
 
-    if (!instanceId || !publicKey) {
+    if (typeof instanceId !== "string" || !instanceId || !publicKey) {
       return new Response(JSON.stringify({ error: "instanceId and publicKey required" }), {
         status: 400, headers: { "content-type": "application/json" },
       });
@@ -615,6 +625,9 @@ export class FederationPair extends Resource {
         { status: 409, headers: { "content-type": "application/json" } },
       );
     }
+
+    const ownId = ownInstanceIdRefusal(identityRows, instanceId, "Nothing was paired: the pairing token is unconsumed and no peer was written.");
+    if (ownId) return ownId;
 
     // Check for an existing peer; an otherwise valid, non-revoked re-pair needs no token.
     const existing = await (databases as any).flair.Peer.get(instanceId);
@@ -1195,7 +1208,7 @@ export class FederationSync extends Resource {
   async post(data: any) {
     const { instanceId, records, lamportClock, signature } = data || {};
 
-    if (!instanceId || !Array.isArray(records)) {
+    if (typeof instanceId !== "string" || !instanceId || !Array.isArray(records)) {
       return new Response(JSON.stringify({ error: "instanceId and records[] required" }), {
         status: 400, headers: { "content-type": "application/json" },
       });
@@ -1219,6 +1232,24 @@ export class FederationSync extends Resource {
     }
     const verifyResult = await verifyFederationRequestBody(data, peer.publicKey);
     if (!verifyResult.ok) return federationVerifyRefusal(verifyResult.reason);
+
+    // This instance's own id is no sender, whatever Peer row is stored for it.
+    // With several Instance rows, none of their ids is one.
+    let ownRows: InstanceIdentityRow[];
+    try {
+      ownRows = await readAllInstanceRows();
+    } catch (err: any) {
+      console.error(
+        "[federation] POST /FederationSync could not read the Instance table — answering 503 and reading NO record. " +
+          `${err?.constructor?.name ?? "Error"}: ${err?.message ?? err}`,
+      );
+      return new Response(JSON.stringify({
+        error: "instance_identity_unreadable",
+        detail: "The Instance table could not be read, so this instance's identity is unknown. No record was read.",
+      }), { status: 503, headers: { "content-type": "application/json" } });
+    }
+    const ownId = ownInstanceIdRefusal(ownRows, instanceId, "No record was read.");
+    if (ownId) return ownId;
 
     const offeredKeys = new Set<string>();
     for (const record of records) {

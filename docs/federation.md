@@ -226,6 +226,10 @@ Every federation request (pair, sync) is signed with the sender's Ed25519 privat
 
 The signature covers the canonical JSON of the request body (keys sorted recursively, signature field excluded).
 
+An instance does not federate with itself: a pairing or a sync whose `instanceId` is the receiving instance's own id is refused with 409 `own_instance_id`, and a pairing token stays unused. A copy of an instance's data directory has the same id: on the copy, delete its Instance row as administrator (`DELETE /Instance/<id>`), restart it, and pair it again.
+
+On the copy, the original's agents and records keep its id as their home (`originatorInstanceId`). For such an agent, heartbeats (`POST /Presence`), `flair principal add` and the registration of a `pending` key are refused there. The first sync to a hub that neither the original nor the copy has synced with offers it the copied agents, souls and relationships, and the memories that are not private. If the hub is the original, register the keys of its own `pending` agents first, because it refuses that afterwards.
+
 ### Encrypted key storage
 
 Private key seeds are stored in `~/.flair/keys/<instanceId>.key`, encrypted with AES-256-GCM. The encryption key is derived via HKDF from:
@@ -458,8 +462,8 @@ If a spoke was previously paired with a different hub (or the hub's identity key
 # Show current peers
 flair federation status
 
-# Remove a specific peer (replace <instanceId>)
-flair federation unpin <instanceId>
+# Remove a specific peer (replace <instanceId>); curl asks for the administrator password
+curl -u admin -X DELETE http://127.0.0.1:19926/Peer/<instanceId>
 ```
 
 HTTP paths (`/FederationPair`, `/FederationSync`, `/FederationInstance`,

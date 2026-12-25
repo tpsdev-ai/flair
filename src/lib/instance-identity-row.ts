@@ -78,6 +78,12 @@ export const INSTANCE_ROW_PRUNE_COMMAND = "flair federation instance prune";
  */
 export const INSTANCE_ROW_PRUNE_REMEDY = `${INSTANCE_ROW_PRUNE_COMMAND} --keep <id> (dry run; add --apply to delete)`;
 
+/** How an instance that has another one's id gets its own, for the refusals of a request that an instance sends to its own id. */
+export const COPIED_INSTANCE_REMEDY =
+  "An instance made from a copy of another one's data directory has the same id. On the copy, delete its Instance row " +
+  "as administrator (DELETE /Instance/<id>), restart it, and pair it again: it then gets an id of its own, and the " +
+  'copied agents and records keep the old one as their home (docs/federation.md, "Signed requests").';
+
 /** What to do about the pairing role on an instance whose identity row is not a hub's. */
 const PAIR_ROLE_REMEDY =
   "flair federation token --admin-pass-file ~/.flair/admin-pass (marks this instance as a hub and mints a token). " +

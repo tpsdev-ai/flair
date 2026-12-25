@@ -929,6 +929,13 @@ export async function runFederationSyncOnce(opts: any): Promise<{ pushed: number
     const opsFetch = federationOpsFetcher(opts, opsEndpoint, adminPass);
     const tables = ["Memory", "Soul", "Agent", "Relationship"];
     const instance = await api("GET", "/FederationInstance", undefined, apiOpts);
+    if (instance.id === hub.id) {
+      throw new Error(
+        `The stored hub peer ${hub.id} has this instance's own id, so nothing was sent. Delete that Peer row as administrator ` +
+        `(DELETE /Peer/${hub.id}). If this instance was made from a copy of another one's data directory, also delete its ` +
+        `Instance row (DELETE /Instance/${hub.id}) and restart it. Then pair with the hub.`,
+      );
+    }
 
     // ── federation retry bookkeeping (flair#2797) ─────────────────────────
     // An eligible generic Memory row the hub refused for a retryable reason is
