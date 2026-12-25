@@ -120,19 +120,27 @@ async function start(freeLock: boolean): Promise<Stand> {
   }
   linkComponentDependencies(appDir);
   const pauseDir = mkdtempSync(join(tmpdir(), "flair-3489-delete-pause-"));
-  const harper = await startHarper({
-    cwd: appDir,
-    mqttWebSocket: !freeLock,
-    serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
-  });
-  for (const url of [new URL(harper.httpURL), new URL(harper.opsURL)]) {
-    const port = Number(url.port);
-    if (url.hostname !== "127.0.0.1" || !(port > 0) || PROTECTED_PORTS.has(port)) throw new Error(`refusing ${url.href}`);
+  let harper: HarperInstance | undefined;
+  try {
+    harper = await startHarper({
+      cwd: appDir,
+      mqttWebSocket: !freeLock,
+      serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir },
+    });
+    for (const url of [new URL(harper.httpURL), new URL(harper.opsURL)]) {
+      const port = Number(url.port);
+      if (url.hostname !== "127.0.0.1" || !(port > 0) || PROTECTED_PORTS.has(port)) throw new Error(`refusing ${url.href}`);
+    }
+    if (harper.external || !harper.process?.pid || !harper.installDir.startsWith(tmpdir())) {
+      throw new Error("refusing: not this file's own Harper");
+    }
+    return { harper, appDir, pauseDir };
+  } catch (error) {
+    // No Stand is returned, so afterAll cannot clean up. A failed stop is logged; the first error is thrown.
+    if (harper) await stopHarper(harper).catch((stopError) => console.error("the stop after a failed start failed", stopError));
+    for (const dir of [appDir, pauseDir]) rmSync(dir, { recursive: true, force: true });
+    throw error;
   }
-  if (harper.external || !harper.process?.pid || !harper.installDir.startsWith(tmpdir())) {
-    throw new Error("refusing: not this file's own Harper");
-  }
-  return { harper, appDir, pauseDir };
 }
 
 let main: Stand;
@@ -556,6 +564,9 @@ describe("the hold limit, the priority and the fence", () => {
       await seed(main, { id, publicKey: "pending" });
       expect(await hook(main, { op: "mark", id })).toEqual({ marked: true });
     }
+    // Only an administrator's DELETE is admitted; a trusted in-process one is not.
+    expect(await hook(main, { op: "delete", id: removed.id })).toEqual({ refused: 503, thrown: true, error: "write_outcome_unknown" });
+    expect(await rowIn(main, removed.id)).not.toBeNull();
     expect((await removeAgent(main, removed.id)).status).toBe(200);
     expect(await rowIn(main, removed.id)).toBeNull();
 

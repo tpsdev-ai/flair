@@ -256,6 +256,10 @@ export class AgentKeyRegister extends Resource {
             if (signal.aborted) throw new HoldExpired();
             commitMayHaveBegun = true;
             return { kind: "registered" as const, registrationId, updatedAt: now, basis };
+          }).catch((err: unknown) => {
+            // Marked while the lock is held. HoldExpired is thrown before the commit may have begun.
+            if (commitMayHaveBegun && !(err instanceof CommittedRowChanged)) markAgentWriteOutcomeUnknown(agentId);
+            throw err;
           });
           if (staged.kind !== "registered") return staged;
           const unconfirmed = await readBack(staged);
@@ -273,6 +277,7 @@ export class AgentKeyRegister extends Resource {
         return jsonRefusal(409, REGISTRATION_CONFLICT, "the registration held the agent's write lock for too long; nothing was changed; retry");
       }
       if (commitMayHaveBegun) {
+        // A failed commit has marked the id under the lock; this is for a failure after it (the lock's release).
         markAgentWriteOutcomeUnknown(agentId);
         console.error("[agent-key-register] the registration's commit failed; its outcome is not known", { agentId, err });
         return jsonRefusal(503, REGISTRATION_UNAVAILABLE, "the registration's commit failed; the stored state is unconfirmed", "unconfirmed");
