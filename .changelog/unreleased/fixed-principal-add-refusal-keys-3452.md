@@ -1,5 +1,5 @@
-- **After a confirmed skipped insert, `flair principal add` names newly created key files if the home check blocks the update or the write-back fails.** (#3452)
-  An ambiguous insert reply stops the command. Neither write follows redirects.
+- **`flair principal add` names the key files it has just created when the principal's creation is refused, not sent or not confirmed.** ([#3452](https://github.com/tpsdev-ai/flair/issues/3452))
+  It says when it reused a key that was already there. The creation request follows no redirect.
   When creating a pair, the command refuses to overwrite an existing public key file.
 
   > **Heads-up:** A later run can reuse the private key. Keep both files unless

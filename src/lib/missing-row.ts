@@ -6,9 +6,7 @@ import { ApiHttpError, apiErrorRawBody } from "./auth-resolve.js";
  * JSON body `null` when the table holds no row for the id it reads from the
  * path. A 404 with another body, such as the one for a wrong URL or the
  * `{"error":"not found"}` a table with owner-scoped reads gives a
- * non-administrator, is not taken as one. An id whose text after its first dot
- * is a content type (`json`) or a column name is read without that ending
- * (flair#3562).
+ * non-administrator, is not taken as one.
  */
 export function isMissingRowAnswer(err: unknown): boolean {
   return err instanceof ApiHttpError && err.status === 404 && apiErrorRawBody(err)?.trim() === "null";

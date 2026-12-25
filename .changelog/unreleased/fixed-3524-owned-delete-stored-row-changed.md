@@ -1,1 +1,5 @@
-- **Non-admin owner deletes on Credential, MemoryGrant, WorkspaceState, MemoryCandidate and Relationship return HTTP 409 `stored_row_changed` when the read after the commit finds a row.** Before, a delete that a newer write had displaced was answered as a success. ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+- **An agent's delete of its own credential, grant, workspace state, memory candidate or relationship answers 409 when another write keeps the row stored.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  The error is `stored_row_changed`, and the change of the other write stays. Before, such a delete was answered as a success.
+
+  > **Heads-up:** after this 409 a row is still stored under the id. Read it, and
+  > repeat the delete if it should go.

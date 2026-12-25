@@ -1,1 +1,0 @@
-- **Doctor warns about unreadable `hdb.pid` files.** When the health probe returns neither `notReady` nor `reaching`, step 1 reports unknown PID state. Step 5 skips stale-file removal when its reread sees a different PID. A subsequent replacement can still be removed.

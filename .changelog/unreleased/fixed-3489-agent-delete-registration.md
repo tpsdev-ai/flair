@@ -1,3 +1,13 @@
-- **Agent DELETE and key registration follow the agent write lock's rules, and a DELETE that names no single agent is refused.** `DELETE /Agent/<id>` reads and removes the row under the id's lock, in its own transaction, and answers a success only when the id is absent afterwards. Key registration takes the lock with an administrator's priority and its hold limit, and reads the registered key back while it holds it.
+- **A `DELETE` under `/Agent` that names no single agent is refused with 400 and removes nothing.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  `DELETE /Agent/<id>` and key registration now take the lock described in the
+  entry on changes to one agent's record. The DELETE answers a success only when
+  no record with that id is stored afterwards. Registration reads the registered
+  key back while it holds the lock.
 
-  > **Heads-up:** `DELETE /Agent/`, a DELETE with a query instead of an id (`/Agent?runtime=x`) and one with a trailing slash (`/Agent/<text>/`) now answer `400 agent_delete_requires_id` and remove nothing; they removed every row they matched. A DELETE can also answer `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`, `409 stored_row_changed`, `500 stored_row_lookup_failed` or `500 agent_write_not_applied`. When the outcome of an earlier write of an id is not known, `POST /AgentKeyRegister` answers `503 write_outcome_unknown` for it until `flair principal recheck <id>` reads a stored record or the server restarts. A registration that holds the lock for more than 1.5 s before its commit answers `409 registration_conflict` and registers nothing.
+  > **Heads-up:** `DELETE /Agent/`, a DELETE with a query instead of an id
+  > (`/Agent?runtime=x`) and one with a trailing slash (`/Agent/<text>/`) answer
+  > `400 agent_delete_requires_id`. Before, they removed every record they matched.
+  > `POST /AgentKeyRegister` registers nothing and answers `503 write_outcome_unknown`
+  > while the outcome of an earlier write to that agent is not known (the entry on
+  > changes to one agent's record says what to do), and `409 registration_conflict`
+  > when it held the lock for more than 1.5 seconds before its commit.

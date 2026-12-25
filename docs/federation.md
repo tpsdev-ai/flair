@@ -310,9 +310,9 @@ key: syncing A's registered-key row cannot complete B's pending copy, and that
 key needs direct action on B. The remedy is on B, for
 a sync-originated or foreign-home copy: B's administrator writes the agent's
 public key (the one registered on A) onto B's copy through B's operations API,
-an `update` of `flair.Agent` with `{id, publicKey, updatedAt}`. That is the raw
-write `flair agent rotate-key` makes, but `rotate-key` generates a new keypair,
-so B's copy would then hold a different key from A's. A B row that is absent
+an `update` of `flair.Agent` with `{id, publicKey, updatedAt}`. Do not use
+`flair agent rotate-key` for this: it generates a new keypair, so B's copy would
+then hold a different key from A's. A B row that is absent
 can receive A's registered-key row: the pending-key guard applies only to a row B
 already holds with `publicKey: "pending"`.
 
@@ -339,11 +339,40 @@ Choose the command by the result you need:
   does not re-enable it either: `flair restore` keeps a disabled agent disabled. A
   paired instance that already has the agent keeps its own status, so disable the
   agent on each instance where it must not sign in.
+  Name the instance you mean: a local one with `--ops-port <port>`, its operations
+  port; a remote one with `--instance <url>` and `--admin-pass-file <path>`. Without
+  either, the command acts on the instance that `FLAIR_URL` names, else on the local
+  one.
 - **The agent must be gone:** run `flair agent remove <id>` on every paired
-  instance that has it, first on those that sync to this one, then here.
+  instance that has it, first on those that sync to this one, then here. When
+  two instances sync to each other, no order fits both: stop the syncs on
+  both (see below), remove the agent on both, then start them again.
+  Afterwards, look for the agent on every instance once more: a sync that sent
+  older changes again while one instance still had it can have created it on
+  another.
+
+Before you stop the syncs of an instance, note the options of its scheduled
+driver: `flair federation sync disable` removes them, and a plain
+`flair federation sync enable` installs the defaults.
+`flair federation sync status` shows the interval and the path of the scheduler
+file, which holds `FLAIR_TARGET` and `FLAIR_ADMIN_PASS_FILE` (on Linux they are in
+`flair-federation-sync.service` next to it). Then run
+`flair federation sync disable` on the machine that runs the driver, stop
+`flair federation watch` and any job of your own that syncs, and wait until no sync
+is still running.
+
+To start the driver again, give `flair federation sync enable` the options you
+noted: `--interval`, `--target` and `--admin-pass-file`. Leave out an empty target,
+and use `--no-credentials` for an empty password file. Where no driver was
+installed, do not enable one.
+
+Where an issuer is configured, `GET /MCPClientMetadata/<id>` still answers for a
+disabled agent. It answers 404 once the agent is removed.
 
 `flair agent remove` names the paired instances before its prompt: every peer
-that `flair federation status` lists, except revoked ones.
+that `flair federation status` lists, except revoked ones. When that list cannot
+be read, one line says so instead. For an id outside the agent-id rule it prints
+neither: a sync never creates such an agent.
 
 ### An agent's key, home and admin fields in a sync
 
