@@ -45,8 +45,8 @@
  * has to acquire the key (an unavailable or held store refuses it as above),
  * and its callback runs only then; that caller decides from its own fresh
  * committed read under the lock. The exemption never clears the fence.
- * Registration takes the key through `withKeyLock` directly, so it does not
- * consult the fence; it joins the fence when slice 3 converts it.
+ * Registration (resources/AgentKeyRegister.ts) is not exempt: it decides on the
+ * stored key, which is what an unresolved outcome leaves open.
  *
  * Re-entrancy: acquiring an id already held in the same async call chain
  * throws (AsyncLocalStorage of held ids); it never waits on itself and never

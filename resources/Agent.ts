@@ -149,7 +149,7 @@ function ownAuthorityOn(auth: AgentAuth, target: unknown, row: Record<string, an
 /**
  * The helper's options for a verb that only an administrator or a trusted
  * internal call reaches: the key is taken with administrator priority, and
- * only an administrator's PUT sets the fence exemption.
+ * only an administrator's PUT and DELETE set the fence exemption.
  */
 function adminVerbOptions(context: any, id: string | number, establishes: boolean): AgentVerbWriteOptions {
   const table = (databases as any).flair.Agent;
@@ -471,6 +471,53 @@ export class Agent extends (databases as any).flair.Agent {
       if (outcome.response.status === 404) return outcome.response;
       throw outcome.response;
     }
+    return outcome.value;
+  }
+
+  /**
+   * DELETE removes one agent, under the id's write lock and in the helper's own
+   * transaction (resources/agent-verb-write.ts, flair#3489 slice 3). Whatever row
+   * is stored under the id may go, so a row a change overtook, and one whose id
+   * is outside today's rule, stay removable; the answer is a success only when
+   * the id is absent afterwards, which a missing row already is.
+   *
+   * An address that names no single agent (`/Agent/`, a query, a prefix with a
+   * trailing slash) is refused: Harper would remove every row it matches. Every
+   * refusal is thrown: a retained empty MQTT publish ends here, and a returned
+   * Response would acknowledge it as a success.
+   */
+  async delete(target?: any) {
+    const context = (this as any).getContext?.();
+    const auth = await resolveAgentAuth(context);
+    const adminOnly = () => new Response(JSON.stringify({
+      error: "agent_delete_admin_only", message: "deleting an agent is an administrator operation",
+    }), { status: 403, headers: { "content-type": "application/json" } });
+    if (admitPrincipalWrite(auth) === "non-admin") throw adminOnly();
+    const denial = await this.authorizePrincipalWriteOn(null, auth, null);
+    if (denial) throw denial;
+    const id = urlBoundId(this);
+    if (id === null || target?.isCollection === true) {
+      throw new Response(JSON.stringify({
+        error: "agent_delete_requires_id",
+        message: "a DELETE removes one agent; name it in the URL: DELETE /Agent/<id>",
+      }), { status: 400, headers: { "content-type": "application/json" } });
+    }
+
+    // Test-only: holds the DELETE before the key, so a change can commit in between.
+    const prePause = txnPausePoint("agent-delete-pre");
+    if (prePause) await prePause;
+
+    const outcome = await writeAgentVerb<unknown>(
+      { ...adminVerbOptions(context, id, admitPrincipalWrite(auth) === "admin"), removes: true },
+      async (fresh) => {
+        // The caller's own authority, decided again on the fresh row, if there is one.
+        if (fresh.present && !admitsAgentAdmin(ownAuthorityOn(auth, id, fresh.row))) {
+          return { kind: "refused" as const, response: adminOnly() };
+        }
+        return { kind: "written" as const, value: await super.delete(target) };
+      },
+    );
+    if (outcome.kind === "refusal") throw outcome.response;
     return outcome.value;
   }
 
