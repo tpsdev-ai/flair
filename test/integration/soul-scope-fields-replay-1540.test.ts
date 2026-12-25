@@ -277,23 +277,21 @@ describe("flair restore --replace stops before any delete when a Soul replay wou
     })).toBeLessThan(300);
     const archive = await backup(home, "replace-clean.json", agent);
     await op({ operation: "upsert", database: "flair", table: "Soul", records: [{ id, value: "changed after the backup" }] });
-    const beforeCreatedAt = (await soulRow(id)).createdAt;
 
     const restored = await runCli(["restore", archive, "--replace", "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password });
 
     // The replace path ran: the archived rows were deleted and written back.
-    // A re-created Soul row's GET verification reports the pre-existing
-    // `createdAt` mismatch (out of scope for flair#2931), so this test asserts
-    // the replayed row, not the exit code.
+    expect(restored.code, `${restored.stdout}${restored.stderr}`).toBe(0);
     expect(restored.stdout).toContain("Deleting existing data");
     expect(restored.stderr).not.toContain("scope-field");
     const after = await soulRow(id);
-    expect(after).toMatchObject({ agentId: agent, value: "archived content" });
-    // The DELETE is observable: with the archived row gone, the PUT runs
-    // Harper's create path, which stamps `createdAt` to the write time. A PUT
-    // over the live row keeps its stored `createdAt`.
-    expect(after.createdAt).not.toBe(beforeCreatedAt);
-    expect(Date.parse(after.createdAt)).toBeGreaterThan(Date.parse(beforeCreatedAt));
+    expect(after).toMatchObject({ agentId: agent, value: "archived content", createdAt: CREATED_AT });
+    // The history shows the DELETE: a PUT over the live row would be an "update".
+    const versions: any[] = await op({
+      operation: "search_by_value", database: "flair", table: "InstructionVersion",
+      search_attribute: "subjectId", search_value: id, get_attributes: ["version", "kind"],
+    });
+    expect(versions.sort((a, b) => Number(a.version) - Number(b.version)).map((version) => version.kind)).toEqual(["create", "delete", "create"]);
   }, 300_000);
 });
 

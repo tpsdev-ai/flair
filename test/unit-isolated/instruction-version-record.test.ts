@@ -588,6 +588,38 @@ describe("Soul resource version snapshots", () => {
     expect(Date.parse(versions[1].createdAt)).toBeGreaterThan(Date.parse(versions[0].createdAt));
   }, 3000);
 
+  // flair#2705
+  test("a PUT that creates the row keeps a UTC time of the body as createdAt, and the version holds it", async () => {
+    for (const createdAt of [NOW, "2020-01-01T00:00:00Z", "2020-01-01T00:00:00.123456+00:00"]) {
+      for (const rows of [soulStore, store, eventStore]) rows.clear();
+      const before = Date.now();
+      const result = await soul("agent-a:role").put({ agentId: "agent-a", key: "role", value: "v1", createdAt, updatedAt: createdAt });
+      expect(result instanceof Response).toBe(false);
+      const row = soulStore.get("agent-a:role")!;
+      expect(row.createdAt).toBe(createdAt);
+      expect(Date.parse(row.updatedAt)).toBeGreaterThanOrEqual(before);
+      const [version] = [...store.values()];
+      expect(JSON.parse(version.soulSnapshot)).toEqual(row);
+      expect(Date.parse(version.createdAt)).toBeGreaterThanOrEqual(before);
+    }
+  });
+
+  test("a PUT that creates the row stamps the server's time for any other createdAt, and a POST always does", async () => {
+    for (const createdAt of [undefined, null, "", "yesterday", "2020-01-01", "2020-01-01T00:00:00", "2020-02-30T00:00:00.000Z", 1_577_836_800_000]) {
+      for (const rows of [soulStore, store, eventStore]) rows.clear();
+      const result = await soul("agent-a:role").put({ agentId: "agent-a", key: "role", value: "v1", createdAt });
+      expect(result instanceof Response).toBe(false);
+      const row = soulStore.get("agent-a:role")!;
+      expect(row.createdAt, String(createdAt)).toBe(row.updatedAt);
+      expect(Date.now() - Date.parse(row.createdAt)).toBeLessThan(60_000);
+    }
+    for (const rows of [soulStore, store, eventStore]) rows.clear();
+    await soul().post({ id: "agent-a:role", agentId: "agent-a", key: "role", value: "v1", createdAt: NOW });
+    const posted = soulStore.get("agent-a:role")!;
+    expect(posted.createdAt).toBe(posted.updatedAt);
+    expect(posted.createdAt).not.toBe(NOW);
+  });
+
   test("PATCH strips client server fields before snapshotting the stored row", async () => {
     const id = "agent-a:role";
     soulStore.set(id, { id, agentId: "agent-a", key: "role", value: "before", createdAt: NOW, originatorInstanceId: "stored" });

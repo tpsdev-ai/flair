@@ -222,7 +222,7 @@ does not apply this rule: its `params.agentId` is only an assignee filter.
 | POST | `/Presence` | Ed25519 | Heartbeat. Agent writes only its own row (403 cross-agent). Stamps `flairVersion` / `harperVersion` on the row. |
 | PUT / DELETE | `/Presence/<id>` | Ed25519 | Own row only. Collection PUT is not a public bypass. |
 | GET | `/Soul`, `/Soul/<id>` | Ed25519 | Any verified agent; unscoped (identity/discovery). |
-| POST / PUT / PATCH / DELETE | `/Soul` | **Operator / internal** | Not Ed25519. Learned Memory text cannot be copied in as Soul. See [docs/auth.md](auth.md#soul-authorship). |
+| POST / PUT / PATCH / DELETE | `/Soul` | **Operator / internal** | Not Ed25519. Learned Memory text cannot be copied in as Soul. A `PUT` that creates the row keeps a `createdAt` that is a UTC ISO time, as `flair restore` sends it; without one, and on `POST`, the server sets it. A stored row keeps its own. See [docs/auth.md](auth.md#soul-authorship). |
 | GET (SSE / WebSocket) | `/FeedSouls` | Ed25519 | Soul subscription. |
 
 `Credential` (extra credentials for a principal) requires authenticated HTTP

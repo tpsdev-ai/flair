@@ -53,6 +53,14 @@ export function assertValidDurability(durability: unknown): string | null {
   );
 }
 
+/** The milliseconds of a UTC ISO time. NaN for any other value, also for a day that the calendar does not have. */
+export function utcIsoMillis(value: unknown): number {
+  const parts = typeof value === "string"
+    ? /^((?:\d{4}|[+-]\d{6})-\d{2}-(\d{2}))T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:00)$/.exec(value) : null;
+  // `Date` reads February 30 as a day in March.
+  return parts && new Date(`${parts[1]}T00:00:00Z`).getUTCDate() === Number(parts[2]) ? Date.parse(parts.input) : NaN;
+}
+
 /** Milliseconds in one hour — the unit FLAIR_EPHEMERAL_TTL_HOURS is expressed in. */
 const MS_PER_HOUR = 3600_000;
 
@@ -80,19 +88,8 @@ export function stampEphemeralExpiry(
   const carriedExpiry = !options.incoming && !explicitExpiry &&
     preExisting?.durability === "ephemeral" && preExisting.expiresAt != null;
   if (explicitExpiry || carriedExpiry) {
-    const value = explicitExpiry ? content.expiresAt : preExisting?.expiresAt;
-    const timestamp = typeof value === "string"
-      ? /^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:00)$/.exec(value)
-      : null;
-    const parsed = timestamp ? Date.parse(value) : NaN;
-    const datePart = timestamp ? value.slice(0, value.indexOf("T")) : "";
-    const calendar = Date.parse(`${datePart}T00:00:00Z`);
-    const date = new Date(calendar);
-    if (!Number.isFinite(parsed) || !Number.isFinite(calendar) ||
-        date.getUTCFullYear() !== Number(timestamp?.[1]) ||
-        date.getUTCMonth() + 1 !== Number(timestamp?.[2]) || date.getUTCDate() !== Number(timestamp?.[3])) {
-      return "expiresAt must be a valid UTC ISO date";
-    }
+    const parsed = utcIsoMillis(explicitExpiry ? content.expiresAt : preExisting?.expiresAt);
+    if (!Number.isFinite(parsed)) return "expiresAt must be a valid UTC ISO date";
     if (options.incoming && (parsed < 0 || parsed > now + 365 * 24 * MS_PER_HOUR)) {
       return "incoming expiresAt must be between the Unix epoch and receiver time plus 365 days";
     }

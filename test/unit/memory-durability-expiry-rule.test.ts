@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { stampEphemeralExpiry } from "../../resources/memory-durability.ts";
+import { stampEphemeralExpiry, utcIsoMillis } from "../../resources/memory-durability.ts";
 
 const ORIGINAL_TTL = process.env.FLAIR_EPHEMERAL_TTL_HOURS;
 
@@ -9,6 +9,24 @@ beforeEach(() => {
 afterEach(() => {
   if (ORIGINAL_TTL === undefined) delete process.env.FLAIR_EPHEMERAL_TTL_HOURS;
   else process.env.FLAIR_EPHEMERAL_TTL_HOURS = ORIGINAL_TTL;
+});
+
+describe("utcIsoMillis", () => {
+  it("reads a UTC ISO time, with and without seconds and fractions", () => {
+    const millis = Date.UTC(2026, 4, 1, 12);
+    for (const value of ["2026-05-01T12:00:00.000Z", "2026-05-01T12:00:00Z", "2026-05-01T12:00Z", "2026-05-01T12:00:00.000001+00:00", "+002026-05-01T12:00:00Z"]) {
+      expect(utcIsoMillis(value), value).toBe(millis);
+    }
+    expect(utcIsoMillis("2028-02-29T00:00:00Z")).toBe(Date.UTC(2028, 1, 29));
+  });
+
+  it("answers NaN for everything else", () => {
+    for (const value of [
+      undefined, null, 0, 1_700_000_000_000, true, {}, [], ["2026-05-01T12:00:00Z"], new Date(0), "", "yesterday", "2026", "2026-05-01",
+      "2026-05-01T12:00:00", "2026-05-01T12:00:00+02:00", "2026-05-01 12:00:00Z", " 2026-05-01T12:00:00Z", "2026-05-01T12:00:00Z\n",
+      "2026-02-30T00:00:00Z", "2026-02-29T00:00:00Z", "2026-13-01T00:00:00Z", "2026-00-10T00:00:00Z", "2026-05-00T00:00:00Z", "2026-05-01T25:00:00Z", "2026-05-01T12:60:00Z",
+    ]) expect(utcIsoMillis(value), JSON.stringify(value)).toBeNaN();
+  });
 });
 
 describe("stampEphemeralExpiry — the shared tier expiry rule", () => {
