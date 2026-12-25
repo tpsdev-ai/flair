@@ -363,4 +363,4 @@ const context = await flair.bootstrap({ maxTokens: 4000 })
 - **Use durability wisely.** Most things are `standard`. Only promote to `persistent` for things that should survive months.
 - **Search is semantic.** "deployment issues" finds memories about "CI pipeline failures" — you don't need exact keywords.
 - **Temporal queries work.** "What happened today" and "what did we ship recently" are understood.
-- **Dedup is a report, not a write guard.** An ordinary memory created with `POST /Memory` or `PUT /Memory/<id>` is stored even when it matches an earlier one; the answer then reports `deduplicated: true` and the id in `matchedId`. When the server reports a match with a non-empty string `matchedId`, `memory_store` returns that id in `similarTo`.
+- **Dedup is a report, not a write guard.** An ordinary memory created with `POST /Memory` or `PUT /Memory/<id>` is stored even when it matches an earlier one; the answer then reports `deduplicated: true` and the id in `matchedId`. Texts shorter than 20 characters are not compared. When the server reports a match with a non-empty string `matchedId`, `memory_store` returns that id in `similarTo`.

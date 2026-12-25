@@ -344,9 +344,9 @@ Choose the command by the result you need:
   paired instance that already has the agent keeps its own status, so disable the
   agent on each instance where it must not sign in.
   Name the instance you mean: a local one with `--ops-port <port>`, its operations
-  port; a remote one with `--instance <url>` and `--admin-pass-file <path>`. Without
-  either, the command acts on the instance that `FLAIR_URL` names, else on the local
-  one.
+  port; a remote one with `--instance <url>`. Without either, the command acts on the
+  instance that `FLAIR_URL` names, else on the local one. Give the administrator
+  password of that instance with `--admin-pass-file <path>`.
 - **The agent must be gone:** run `flair agent remove <id>` on every paired
   instance that has it, first on those that sync to this one, then here. When
   two instances sync to each other, no order fits both: stop the syncs on
@@ -355,20 +355,25 @@ Choose the command by the result you need:
   older changes again while one instance still had it can have created it on
   another.
 
-Before you stop the syncs of an instance, note the options of its scheduled
-driver: `flair federation sync disable` removes them, and a plain
-`flair federation sync enable` installs the defaults.
-`flair federation sync status` shows the interval and the path of the scheduler
-file, which holds `FLAIR_TARGET` and `FLAIR_ADMIN_PASS_FILE` (on Linux they are in
-`flair-federation-sync.service` next to it). Then run
+Before you stop the syncs of an instance, note whether its scheduled driver is
+active, and the driver's options: `flair federation sync disable` removes them, and a
+plain `flair federation sync enable` installs the defaults.
+`flair federation sync status` shows `Active:`, the interval and the path of the
+scheduler file, which holds `FLAIR_TARGET` and `FLAIR_ADMIN_PASS_FILE` (on Linux they
+are in `flair-federation-sync.service` next to it). Then run
 `flair federation sync disable` on the machine that runs the driver, stop
 `flair federation watch` and any job of your own that syncs, and wait until no sync
 is still running.
 
+If `flair federation sync disable` prints an `Unload:` line, the command that stops the
+driver failed. Go on only when the driver is not loaded any more:
+`launchctl print gui/$(id -u)/dev.flair.federation.sync` on macOS, or
+`systemctl --user is-active flair-federation-sync.timer` on Linux, shows it.
+
 To start the driver again, give `flair federation sync enable` the options you
 noted: `--interval`, `--target` and `--admin-pass-file`. Leave out an empty target,
-and use `--no-credentials` for an empty password file. Where no driver was
-installed, do not enable one.
+and use `--no-credentials` for an empty password file. Do this only where the driver
+was active before.
 
 Where an issuer is configured, `GET /MCPClientMetadata/<id>` still answers for a
 disabled agent. It answers 404 once the agent is removed.

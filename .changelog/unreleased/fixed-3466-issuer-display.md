@@ -4,5 +4,7 @@
   > **Heads-up:** give the issuer as an origin only, such as
   > `https://flair.example.com`. `flair mcp enable` takes it from `--issuer`, else from
   > the instance URL. The other three take it from `--issuer`, `FLAIR_MCP_ISSUER` or
-  > `FLAIR_PUBLIC_URL`. A path, a query, a user name, a default port or uppercase
-  > letters are refused. One trailing slash is accepted.
+  > `FLAIR_PUBLIC_URL`. With `--issuer`, `flair mcp token` also checks the one from the
+  > environment, unless `--client-id`, `--token-endpoint` and `--resource` are all given.
+  > A path, a query, a user name, a default port or uppercase letters are refused. One
+  > trailing slash is accepted.
