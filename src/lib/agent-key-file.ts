@@ -222,7 +222,7 @@ function checkAgentKeysDir(keysDir: string): Stats {
   return st;
 }
 
-function modeWithSpecial(mode: number): string {
+export function modeWithSpecial(mode: number): string {
   return (mode & 0o7777).toString(8).padStart(4, "0");
 }
 
@@ -285,7 +285,7 @@ function insideWrittenFlairHome(prefix: string): boolean {
  * walk; none when it is absent, a symlink or not a directory, so no resolved
  * ancestor is tightened.
  */
-function flairHomeDir(): string | undefined {
+export function flairHomeDir(): string | undefined {
   const home = writtenFlairHome();
   let st: Stats;
   try {
@@ -299,7 +299,7 @@ function flairHomeDir(): string | undefined {
 }
 
 /** True when `path` is `dir` or below it. Both are real paths. */
-function isInside(path: string, dir: string): boolean {
+export function isInside(path: string, dir: string): boolean {
   return path === dir || path.startsWith(dir + sep);
 }
 

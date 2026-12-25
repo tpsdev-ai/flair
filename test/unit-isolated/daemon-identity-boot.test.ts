@@ -207,7 +207,7 @@ describe("publication through the real primitive", () => {
     expect(outcome.published).toBe(false);
     expect(outcome.warnings.length).toBe(1);
     expect(outcome.warnings[0]).toContain("(data-dir)");
-    expect(outcome.warnings[0]).toContain("group- or world-writable");
+    expect(outcome.warnings[0]).toContain(`data directory ${realpathSync(root)} is world-writable`);
     expect(readFileSync(join(root, "flair-daemon.json"), "utf-8")).toBe(previous);
   }, 30_000);
 

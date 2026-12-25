@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import * as childProcess from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Command } from "commander";
 import { tempDir } from "../helpers/temp-dir.ts";
@@ -36,6 +36,7 @@ const publicationMock = mock((...args: Parameters<typeof realSidecar.publishDaem
   return realSidecar.publishDaemonSidecar(...args);
 });
 mock.module("../../src/lib/daemon-sidecar.ts", () => ({
+  ...realSidecar,
   publishDaemonSidecar: publicationMock,
 }));
 
@@ -408,6 +409,7 @@ function bindStartDeps(
   deps: {
     writeDaemonSidecar: (...args: any[]) => any;
     waitForHealth: (...args: any[]) => Promise<void>;
+    readyOpsSocketPosture?: (dataDir: string) => void;
   },
 ) {
   bindServiceCli({
@@ -433,7 +435,7 @@ function bindStartDeps(
     observeLaunchdLoadability: () => ({ state: "available" }),
     observeLaunchdManagement: () => ({ state: "no-service", detail: "not checked" }),
     probeHealth: async () => ({ kind: "refused" }),
-    readyOpsSocketPosture: () => {},
+    readyOpsSocketPosture: deps.readyOpsSocketPosture ?? (() => {}),
     readLaunchdJobPid: () => null,
     recordManagedStartSidecar: async () => ({ recorded: false, pid: null, confirmation: "foreign", detail: "unused" }),
     resolveHarperBin: () => ({ path: "/fake/harper.js", searched: [] }),
@@ -480,6 +482,62 @@ test("service direct start publishes the sidecar for the pid hdb.pid names durin
     rmSync(home, { recursive: true, force: true });
   }
 }, 20_000);
+
+// flair#3585: the data directory is outside a flair home, so only the socket posture step can tighten it.
+for (const [label, corrects] of [["corrects", true], ["cannot correct", false]] as const) {
+  test(`both direct starts ${corrects ? "record the process without a refusal when" : "name the reason a record was refused when"} the posture step ${label} the directory's mode`, async () => {
+    spawnState.pid = process.pid;
+    const home = tempDir("sd-mode");
+    const savedGroup = process.env.FLAIR_SOCKET_GROUP;
+    delete process.env.FLAIR_SOCKET_GROUP;
+    const originalError = console.error;
+    try {
+      for (const [index, start] of ["service", "startFlairDirect"].entries()) {
+        const dataDir = join(home, start);
+        mkdirSync(dataDir, { mode: 0o700 });
+        chmodSync(dataDir, 0o775);
+        const port = 19958 + index;
+        const becomeReady = () => writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
+        const errors: string[] = [];
+        console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+        setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
+        setHttpListenerOwnerConnectForTests(async () => "refused");
+        if (start === "service") {
+          bindStartDeps(dataDir, port, {
+            writeDaemonSidecar: (d, p, httpPort) => realSidecar.publishDaemonSidecar(d, p, httpPort, { flairVersion: "9.9.9" }),
+            waitForHealth: async () => becomeReady(),
+            readyOpsSocketPosture: (dir) => { if (corrects) chmodSync(dir, 0o700); },
+          });
+          const program = new Command();
+          registerService(program);
+          await program.parseAsync(["start"], { from: "user" });
+        } else {
+          // The posture step refuses an unknown group before it changes a mode.
+          if (!corrects) process.env.FLAIR_SOCKET_GROUP = "no such group";
+          globalThis.fetch = (async () => { becomeReady(); return new Response("", { status: 200 }); }) as unknown as typeof fetch;
+          const started = startFlairDirect(port, dataDir);
+          if (corrects) await started;
+          else await expect(started).rejects.toThrow("Invalid FLAIR_SOCKET_GROUP");
+        }
+        const refusals = errors.filter((line) => line.includes("could not write its process record of this server"));
+        if (corrects) {
+          expect(refusals, start).toEqual([]);
+          expect(cli.readSidecar(dataDir), start).toMatchObject({ kind: "present", pid: process.pid, port });
+        } else {
+          expect(refusals, start).toHaveLength(1);
+          expect(refusals[0], start).toContain("is group-writable");
+          expect(refusals[0], start).toContain("chmod g-w");
+          expect(cli.readSidecar(dataDir), start).toMatchObject({ kind: "absent" });
+        }
+      }
+    } finally {
+      console.error = originalError;
+      if (savedGroup === undefined) delete process.env.FLAIR_SOCKET_GROUP;
+      else process.env.FLAIR_SOCKET_GROUP = savedGroup;
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 20_000);
+}
 
 test("service direct start publishes after a rejecting health wait and reports the start failure", async () => {
   spawnState.pid = process.pid;

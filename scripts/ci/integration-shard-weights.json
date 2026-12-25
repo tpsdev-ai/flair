@@ -269,6 +269,7 @@
   "test/integration/orgevent-created-at-server-time.test.ts": 29,
   "test/integration/orgevent-post-id-ownership-2333.test.ts": 14,
   "test/integration/orgevent-reserved-events-2139.test.ts": 22,
+  "test/integration/own-data-dir-mode-3585.test.ts": 40,
   "test/integration/owner-delete-recheck-2355.test.ts": 16,
   "test/integration/owner-guard-2468-real-harper-load.test.ts": 39,
   "test/integration/owner-post-delete-lock-2478.test.ts": 31,
