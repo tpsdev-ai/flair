@@ -86,6 +86,7 @@ import {
   verifyFirstRun,
   probeUserLingerEnabled,
   askServiceManager,
+  launchdDomain,
   stopDriver,
   formatDisableReport as formatDisableReportFor,
   type DriverAnswer,
@@ -240,7 +241,7 @@ export interface DisableResult {
   removed: string[];
   unloadCommand: string[];
   unloadResult?: { code: number | null; stdout: string; stderr: string };
-  /** Set when the driver may still run (flair#3618): nothing was removed. */
+  /** Set when the driver is active, or gives no readable answer while a file of it is on disk (flair#3618). Nothing was removed then. */
   stillRunning?: StillRunning;
 }
 
@@ -318,10 +319,6 @@ function buildSubstitutions(opts: EnableOpts, shimPath: string, flairBin: string
     ADMIN_PASS_FILE: adminPassFile,
     FLAIR_TARGET: opts.target ?? "",
   };
-}
-
-function launchdDomain(): string {
-  return `gui/${process.getuid?.() ?? ""}`;
 }
 
 /**
@@ -441,9 +438,9 @@ export function enableScheduler(opts: EnableOpts): EnableResult {
 }
 
 /**
- * Stops the driver and removes the scheduler entry. When the driver may still
- * run, every file stays and `stillRunning` says why (flair#3618). Peer records
- * and sync history are untouched.
+ * Stops the driver and removes the scheduler entry. When the result has
+ * `stillRunning`, every file stays (flair#3618). `skipUnload` stops and asks
+ * nothing. Peer records and sync history are untouched.
  */
 export function disableScheduler(opts: DisableOpts = {}): DisableResult {
   const plat = detectPlatform(opts.platformOverride);
@@ -451,14 +448,14 @@ export function disableScheduler(opts: DisableOpts = {}): DisableResult {
 
   const shimPath = opts.shimPathOverride ?? SHIM_PATH_DEFAULT;
   const stop = (unloadCommand: string[], schedulerFiles: string[]) => opts.skipUnload ? {} : stopDriver({
-    platform: plat, unloadCommand, checkCommand: activeCheckCommand(plat), stopCommand: stopCommand(plat), schedulerFiles, shimPath,
+    platform: plat, unloadCommand, checkCommand: activeCheckCommand(plat), stopCommand: stopCommand(plat), schedulerFiles, shimPath, removeShim: opts.removeShim,
   });
 
   if (plat === "darwin") {
     const plistPath = opts.launchdPlistOverride ?? LAUNCHD_PLIST_PATH;
     const unloadCommand = ["launchctl", "bootout", launchdDomain(), plistPath];
-    const { unloadResult, stillRunning } = stop(unloadCommand, [plistPath]);
-    if (stillRunning) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
+    const { unloadResult, stillRunning, keepFiles } = stop(unloadCommand, [plistPath]);
+    if (keepFiles) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
     if (existsSync(plistPath)) {
       rmSync(plistPath, { force: true });
       removed.push(plistPath);
@@ -473,8 +470,8 @@ export function disableScheduler(opts: DisableOpts = {}): DisableResult {
   const timerPath = opts.systemdTimerOverride ?? SYSTEMD_TIMER_PATH;
   const servicePath = opts.systemdServiceOverride ?? SYSTEMD_SERVICE_PATH;
   const unloadCommand = ["systemctl", "--user", "disable", "--now", SYSTEMD_TIMER_UNIT];
-  const { unloadResult, stillRunning } = stop(unloadCommand, [timerPath, servicePath]);
-  if (stillRunning) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
+  const { unloadResult, stillRunning, keepFiles } = stop(unloadCommand, [timerPath, servicePath]);
+  if (keepFiles) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
   if (existsSync(timerPath) || existsSync(servicePath)) {
     if (!opts.skipUnload) spawnReport(["systemctl", "--user", "daemon-reload"]);
     if (existsSync(timerPath)) { rmSync(timerPath, { force: true }); removed.push(timerPath); }
@@ -488,15 +485,15 @@ export function disableScheduler(opts: DisableOpts = {}): DisableResult {
 }
 
 /** The `flair federation sync disable` report. `ok: false` means exit 1. */
-export function formatDisableReport(r: DisableResult): FormattedReport {
+export function formatDisableReport(r: DisableResult, session?: UserBusSessionFacts): FormattedReport {
   return formatDisableReportFor(r, {
     title: "Federation sync driver",
     disableCommand: "flair federation sync disable",
     after: [
-      "Peers, keys and sync history are untouched. Nothing will sync until you",
-      "re-enable the driver or run `flair federation sync` by hand.",
+      "Peers, keys and sync history are untouched.",
+      "`flair federation sync` still runs one sync by hand.",
     ],
-  });
+  }, session);
 }
 
 // ─── Status ─────────────────────────────────────────────────────────────────
@@ -508,7 +505,8 @@ export interface SchedulerStatus {
   /**
    * Whether the service manager genuinely has the job loaded/active — NOT
    * inferred from file presence (flair#850), nor from its absence (flair#3618).
-   * `null` when the query itself was inconclusive or was explicitly skipped.
+   * `null` when the query was inconclusive, or skipped for an installed driver.
+   * Without any file of the driver, no readable answer is `false`.
    */
   active: boolean | null;
   /** Why the service manager gave no answer that can be read. */
@@ -599,7 +597,7 @@ export function schedulerStatus(opts: SchedulerStatusOpts = {}): SchedulerStatus
   if (opts.skipActiveCheck || (opts.onlyIfInstalled && !installed)) {
     answer = { active: installed ? null : false }; // caller opted out
   } else {
-    // Also without the scheduler files: a driver stays loaded when only its files go (flair#3618).
+    // Also without the scheduler files: a driver can stay loaded when only its files go (flair#3618).
     answer = askServiceManager(plat, activeCheckCommand(plat), schedulerFiles.some((path) => existsSync(path)) || shimExists);
   }
 
@@ -635,7 +633,7 @@ export type DriverVerdict =
   | "driver-stalled"
   /** Unit files on disk, but the service manager does not have them loaded. */
   | "driver-inactive"
-  /** The service manager runs the driver, but its unit files are gone. */
+  /** The service manager runs the driver, but not all of its unit files are under this home. */
   | "driver-without-files"
   /** No managed driver — but syncs ARE landing, so something else drives it. */
   | "external-driver"
@@ -750,16 +748,16 @@ export function assessDriver(input: DriverAssessmentInput): DriverAssessment {
     };
   }
 
-  // The same query without unit files: a driver that was installed before can
-  // still be loaded, so this is not "NONE" (flair#3618).
+  // The same query, but not all unit files are there: a driver can still be
+  // loaded, so this is not "NONE" (flair#3618).
   if (input.active === null) {
     return {
       ...base,
       verdict: "unknown",
       headline: "Sync driver: not installed, but its state could not be read",
       detail:
-        `Querying the service manager was inconclusive, so a driver that was installed before may ` +
-        `still run. Last peer contact: ${agoText}.`,
+        `Querying the service manager was inconclusive, so a driver may still run. ` +
+        `Last peer contact: ${agoText}.`,
       remedy: "flair federation sync disable",
     };
   }
@@ -770,8 +768,8 @@ export function assessDriver(input: DriverAssessmentInput): DriverAssessment {
       verdict: "driver-without-files",
       headline: "Sync driver: active, but its files are missing",
       detail:
-        `The service manager runs the driver, but its scheduler files are missing under this home: ` +
-        `another Flair installation can own it, or they were deleted. Last peer contact: ${agoText}.`,
+        `The service manager runs the driver, but not all of its scheduler files are under this home: ` +
+        `another Flair installation can own it, or files were deleted. Last peer contact: ${agoText}.`,
       remedy: "flair federation sync disable",
     };
   }

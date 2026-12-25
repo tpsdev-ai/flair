@@ -283,10 +283,11 @@ describe("verifyFirstRun (linux)", () => {
     expect(r.stderrTail).toContain("something broke");
   });
 
-  it("no session bus → manager-unavailable, never run-failed", () => {
-    const { run } = cannedRun([
-      { match: isStart, reply: { code: 1, stdout: "", stderr: "Failed to connect to bus: No medium found\n" } },
-    ]);
+  it.each([
+    "Failed to connect to bus: No medium found\n",
+    "Failed to connect to user scope bus via local transport: No medium found\n", // systemd 257 and newer
+  ])("no session bus → manager-unavailable, never run-failed: %p", (stderr) => {
+    const { run } = cannedRun([{ match: isStart, reply: { code: 1, stdout: "", stderr } }]);
     const r = verifyFirstRun({ plat: "linux", linuxServiceUnit: unit, stderrLogPath: logPath, hooks: { run } });
     expect(r.verified).toBe(false);
     expect(r.outcome).toBe("manager-unavailable");

@@ -2,10 +2,10 @@
  * scheduler-disable-3618.test.ts — `disable` and `status` of the two scheduled
  * drivers go by the service manager's own answer (flair#3618).
  *
- * SAFETY: every path is in a scratch directory, and a stand-in `launchctl` and
- * `systemctl` are first on PATH, with the repo's service-manager tripwire behind
- * them. No case reaches the host's service manager or ~/.flair, and the CLI
- * cases name a closed port, so none reaches a Flair on the machine.
+ * SAFETY: every path of a driver is in a scratch directory, and a stand-in
+ * `launchctl` and `systemctl` are first on PATH, with the repo's service-manager
+ * tripwire behind them. No case reaches the host's service manager or ~/.flair,
+ * and the CLI cases name port 1 or a local stub server, never a Flair.
  */
 import { afterEach, describe, expect, it } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +14,7 @@ import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import * as federation from "../../src/federation/scheduler.ts";
 import * as rem from "../../src/rem/scheduler.ts";
-import { interpretActiveResult } from "../../src/lib/scheduler-platform.ts";
+import { interpretActiveResult, spawnReport } from "../../src/lib/scheduler-platform.ts";
 import { purgeFlairInstall } from "../../src/lib/uninstall-purge.ts";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.ts";
 import { installServiceManagerTripwire } from "../helpers/fake-launchctl.ts";
@@ -25,12 +25,18 @@ const CHILD_DEADLINE_MS = 30_000;
 const UID = process.getuid?.() ?? "";
 const HOST = process.platform === "darwin" ? "darwin" : "linux";
 const NO_BUS = "Failed to connect to bus: No medium found";
-/** Port 1 on loopback: nothing listens there. */
+const BY_HAND = "If this machine has no service manager at all (a container, CI), nothing runs the driver: then delete the kept files by hand.";
+const LOG_IN = "Log in directly as this user, not through su or sudo";
+/** The advice after which the modeled service manager answers. */
+const ANSWERS_AGAIN = /export XDG_RUNTIME_DIR=|Log in there and run `[^`]*` again in Terminal, without sudo|Log in directly as this user/;
+/** Port 1 on loopback, where no Flair listens. */
 const CLOSED = "http://127.0.0.1:1";
 
 type Platform = "darwin" | "linux";
-/** How the stand-in answers "is the driver active?": by its state, or in one of these ways. */
-type Answer = "state" | "no-bus" | "no-domain" | "other-word" | "hangs";
+/** How the stand-in answers "is the driver active?": by its state, or in one of these ways ("no-domain": an error that the CLI does not know on Linux). */
+type Answer = "state" | "no-bus" | "no-bus-257" | "no-domain" | "other-word" | "hangs";
+/** What `loginctl` says about lingering. "unknown": it gives no answer, as in a container. */
+type Linger = "yes" | "no" | "unknown";
 
 const q = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
 
@@ -43,8 +49,8 @@ interface Manager {
   /** The stop commands exit 0 and unload, or (the default) exit 5 and change nothing. */
   stops(works: boolean): void;
   answers(answer: Answer): void;
-  /** What `loginctl` says about lingering; "no" by default. */
-  lingers(value: "yes" | "no"): void;
+  /** "no" by default. */
+  lingers(value: Linger): void;
 }
 
 /** A `launchctl` and a `systemctl` that share one driver state and log every call. */
@@ -57,10 +63,13 @@ function standIn(root: string): Manager {
   const answer = join(dir, "answer");
   writeFileSync(log, "");
   writeFileSync(answer, "state");
+  // Per driver: the number of arguments and the arguments, joined with "|". Another text is refused: the code should not send it.
+  const each = (args: (d: Driver) => string[]) => DRIVERS.map((d) => q([args(d).length, ...args(d)].join("|"))).join("|");
   const script = (name: string, stop: string, ask: string, yes: string, no: string) => [
     "#!/bin/sh",
     `printf '%s %s\\n' ${name} "$*" >> ${q(log)} || exit 1`,
-    `case " $* " in`,
+    `given=$#; for arg in "$@"; do given="$given|$arg"; done`,
+    `case "$given" in`,
     `  ${stop})`,
     `    if [ -e ${q(works)} ]; then /bin/rm -f ${q(state)}; exit 0; fi`,
     `    printf 'stand-in: refused to stop\\n' >&2; exit 5;;`,
@@ -68,21 +77,26 @@ function standIn(root: string): Manager {
     `    read -r answer < ${q(answer)}`,
     `    case "$answer" in`,
     `      no-bus) printf '%s\\n' ${q(NO_BUS)} >&2; exit 1;;`,
+    `      no-bus-257) printf '%s\\n' 'Failed to connect to user scope bus via local transport: No medium found' >&2; exit 1;;`,
     `      no-domain) printf 'Bad request.\\nCould not find domain for user gui: 0\\n' >&2; exit 112;;`,
     `      other-word) printf 'deactivating\\n'; exit 3;;`,
     `      hangs) exec /bin/sleep 30;;`,
     "    esac",
     `    if [ -e ${q(state)} ]; then ${yes}; fi`,
     `    ${no};;`,
+    ...(name === "systemctl" ? ["  '2|--user|daemon-reload') exit 0;;"] : []),
     "esac",
-    "exit 0",
+    `printf 'stand-in: unexpected arguments: %s\\n' "$*" >&2; exit 64`,
     "",
   ].join("\n");
-  writeFileSync(join(dir, "launchctl"), script("launchctl", `*" bootout "*`, `*" print "*`,
+  writeFileSync(join(dir, "launchctl"), script("launchctl",
+    each((d) => ["bootout", `gui/${UID}`, paths(root, d).plist]), each((d) => ["print", `gui/${UID}/${d.label}`]),
     "printf 'state = waiting\\n'; exit 0", "printf 'Bad request.\\nCould not find service in domain\\n' >&2; exit 113"));
-  writeFileSync(join(dir, "systemctl"), script("systemctl", `*" disable "*|*" stop "*`, `*" is-active "*`,
+  writeFileSync(join(dir, "systemctl"), script("systemctl",
+    each((d) => ["--user", "disable", "--now", d.timer]), each((d) => ["--user", "is-active", d.timer]),
     "printf 'active\\n'; exit 0", "printf 'inactive\\n'; exit 3"));
-  const lingers = (value: "yes" | "no") => writeFileSync(join(dir, "loginctl"), `#!/bin/sh\necho Linger=${value}\n`);
+  const lingers = (value: Linger) =>
+    writeFileSync(join(dir, "loginctl"), `#!/bin/sh\n${value === "unknown" ? "exit 1" : `echo Linger=${value}`}\n`);
   lingers("no");
   for (const name of ["launchctl", "systemctl", "loginctl"]) chmodSync(join(dir, name), 0o755);
   const flag = (path: string, on: boolean) => { if (on) writeFileSync(path, ""); else rmSync(path, { force: true }); };
@@ -129,9 +143,13 @@ function put(path: string): void {
 }
 
 const realPath = process.env.PATH;
-afterEach(() => { process.env.PATH = realPath; });
+const BUS_ENV = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
+const realEnv = ["PATH", ...BUS_ENV].map((key) => [key, process.env[key]] as const);
+afterEach(() => {
+  for (const [key, value] of realEnv) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+});
 
-/** One driver on one platform in a scratch home, asked through the module. */
+/** One driver on one platform in a scratch home and in a session without a user bus, asked through the module. */
 function scene(driver: Driver, platform: Platform) {
   const home = tempDir("flair-driver-3618-");
   const p = paths(home, driver);
@@ -142,6 +160,8 @@ function scene(driver: Driver, platform: Platform) {
   const empty = join(home, "empty-bin");
   mkdirSync(empty);
   process.env.PATH = path;
+  for (const key of BUS_ENV) delete process.env[key];
+  let linger: Linger = "no";
   const opts = {
     platformOverride: platform,
     shimPathOverride: p.shim,
@@ -156,11 +176,13 @@ function scene(driver: Driver, platform: Platform) {
     manager,
     guard,
     install() { for (const path of [...units, p.shim]) put(path); },
-    /** Whether `launchctl` and `systemctl` are on PATH. */
+    /** Whether `launchctl`, `systemctl` and `loginctl` are on PATH. */
     managerOnPath(there: boolean) { process.env.PATH = there ? path : empty; },
+    lingers(value: Linger) { linger = value; manager.lingers(value); },
     disable: (removeShim = false) => module.disableScheduler({ ...opts, removeShim }),
     report: (r: ReturnType<typeof federation.disableScheduler>) => {
-      const { lines, ok } = module.formatDisableReport(r);
+      // Without an answer from loginctl the probe looks for a stamp file of the host, so "unknown" is passed in.
+      const { lines, ok } = module.formatDisableReport(r, linger === "unknown" || process.env.PATH === empty ? { probeLinger: () => ({ yes: true, no: false, unknown: null })[linger] } : {});
       return { text: lines.join("\n"), ok };
     },
     status: (more: { onlyIfInstalled?: boolean } = {}) => module.schedulerStatus({ ...opts, ...more }),
@@ -192,10 +214,10 @@ for (const driver of DRIVERS) {
         expect(text).not.toContain("another Flair installation");
         for (const path of [...s.units, s.shim]) expect(text).toContain(path);
         expect(text).toContain(`Stop it:     ${s.stop}`);
-        expect(text).toContain(`\`${driver.disable}\``);
+        expect(text).toContain(`\`${driver.disable} --remove-shim\` again`);
         expect(s.status()).toMatchObject({ installed: true, active: true });
 
-        s.manager.load(false); // the operator stopped it with the printed command
+        s.manager.load(false); // it was stopped by hand
         const done = s.disable(true);
         expect(done.removed.sort()).toEqual([...s.units, s.shim].sort());
         for (const path of [...s.units, s.shim]) expect(existsSync(path), path).toBe(false);
@@ -254,9 +276,11 @@ for (const driver of DRIVERS) {
         });
       }
 
-      it("shows a driver that is active without its files, and says first who can own it", () => {
+      it("shows a driver that is active without its scheduler files, and says first who can own it", () => {
         const s = scene(driver, platform);
         s.manager.load(true);
+        s.manager.stops(true); // it would stop, so a stop that nobody asked for shows
+        put(s.shim);
         expect(s.status()).toMatchObject({ installed: false, active: true });
         const { text, ok } = s.report(s.disable());
         expect(ok).toBe(false);
@@ -270,36 +294,78 @@ for (const driver of DRIVERS) {
         expect(s.manager.calls().filter((c) => c !== s.check)).toEqual([]);
       });
 
-      it("whatever is on disk, following the report of disable ends in exit 0", () => {
+      it("whatever is on disk, the report of disable leads to exit 0 in the model", () => {
         const s = scene(driver, platform);
         const some = platform === "darwin" ? [] : s.units.map((unit) => [unit]);
+        const answers: Array<[Answer | "missing", Linger]> = [
+          ["state", "no"], ["no-bus", "yes"], ["no-bus", "no"], ["no-bus", "unknown"], ["other-word", "no"], ["no-domain", "no"], ["no-domain", "unknown"], ["missing", "unknown"],
+          ["missing", "yes"], ["missing", "no"], ["no-bus-257", "yes"], ["no-bus-257", "no"], ["no-bus-257", "unknown"],
+        ];
         for (const units of [[], ...some, s.units]) for (const shim of [[], [s.shim]]) for (const removeShim of [false, true]) {
-          for (const answer of ["loaded", "no-bus", "missing"] as const) {
+          for (const [answer, linger] of answers) {
             const files = [...units, ...shim];
-            const state = JSON.stringify({ files, removeShim, answer });
+            const state = JSON.stringify({ files, removeShim, answer, linger });
             files.forEach(put);
-            s.manager.load(answer === "loaded");
-            s.manager.answers(answer === "no-bus" ? "no-bus" : "state");
+            s.manager.load(true);
+            s.manager.answers(answer === "missing" ? "state" : answer);
             s.managerOnPath(answer !== "missing");
-            const { text, ok } = s.report(s.disable(removeShim));
-            if (answer !== "loaded" && files.length === 0) {
-              // No driver was ever installed here: a container, CI.
-              expect({ text, ok }, state).toEqual({ text: `(${driver.title} was not installed on ${platform})`, ok: true });
+            s.lingers(linger);
+            const first = s.report(s.disable(removeShim));
+            // No answer and no file: that counts as "not installed" (a container, CI).
+            expect(first.ok, state).toBe(answer !== "state" && files.length === 0);
+            if (first.ok) {
+              expect(first.text, state).toBe(`(${driver.title} was not installed on ${platform})`);
             } else {
-              expect(ok, state).toBe(false);
-              expect(text.split("\n").filter((line) => line.startsWith("     /")).map((line) => line.trim()), state).toEqual(files);
-              expect(text.includes("delete the kept files by hand"), state).toBe(answer !== "loaded");
-              expect(s.status().active, state).toBe(answer === "loaded" ? true : null);
-              if (answer === "loaded") s.manager.load(false); // the printed stop command
-              else for (const path of files) rmSync(path);
-              expect(s.report(s.disable(removeShim)).ok, state).toBe(true);
+              expect(first.text.split("\n").filter((line) => line.startsWith("     /")).map((line) => line.trim()), state).toEqual(files);
+              expect(s.status().active, state).toBe(answer === "state" ? true : null);
             }
+            // launchctl answered, or systemctl printed a state, or systemctl exists and loginctl knows this user: the report takes that for a service manager.
+            const answered = platform === "darwin" || answer === "state" || answer === "other-word";
+            const seen = answer !== "missing" && (answered || linger !== "unknown");
+            expect(first.text.includes(BY_HAND), state).toBe(!first.ok && !seen);
+            if (platform === "linux" && !first.ok && answer.startsWith("no-bus")) expect(first.text, state).toContain(linger === "yes" ? "export XDG_RUNTIME_DIR=" : LOG_IN);
+            expect(first.text, state).not.toContain("loginctl enable-linger <user>"); // no setting is changed to switch something off
+            if (answer === "missing") expect(first.text, state).not.toMatch(ANSWERS_AGAIN);
+            if (platform === "linux" && answer === "other-word") expect(first.text, state).not.toMatch(ANSWERS_AGAIN); // it did answer
+            if (platform === "linux" && !first.ok && answer === "no-domain" && linger === "unknown") { // an error that the CLI does not know: no specific advice for restoring manager access
+              expect(first.text, state).toContain("Could not find domain");
+              expect(first.text, state).not.toMatch(ANSWERS_AGAIN);
+            }
+            let { text, ok } = first;
+            let byHand = false;
+            for (let step = 0; step < 2 && !ok; step++) {
+              byHand ||= text.includes(BY_HAND);
+              if (text.includes(BY_HAND)) for (const path of files) rmSync(path);
+              else if (ANSWERS_AGAIN.test(text)) s.manager.answers("state");
+              else {
+                expect(text, state).toContain(`Stop it:     ${s.stop}`);
+                s.manager.load(false);
+                // The model: a unit that was in between is inactive then. Nothing else changes how the service manager answers.
+                if (answer === "other-word") s.manager.answers("state");
+              }
+              const retry = /`(flair [^`]* disable[^`]*)`/.exec(text)?.[1];
+              expect(retry, `${state}\n${text}`).toBe(driver.disable + (removeShim ? " --remove-shim" : ""));
+              ({ text, ok } = s.report(s.disable(retry?.endsWith(" --remove-shim"))));
+            }
+            expect(ok, `${state}\n${text}`).toBe(true);
             expect(s.status(), state).toMatchObject({ installed: false, active: false });
-            rmSync(s.shim, { force: true });
+            if (shim.length > 0 && !byHand) expect(existsSync(s.shim), state).toBe(!removeShim);
+            for (const path of [...s.units, s.shim]) rmSync(path, { force: true });
           }
         }
         s.guard.assertClear();
-      }, 30_000);
+      }, 60_000);
+
+      it("removes nothing that appears while the service manager is asked, when no file was there before", () => {
+        const s = scene(driver, platform);
+        const files = [...s.units, s.shim];
+        for (const name of ["launchctl", "systemctl"]) {
+          const appear = files.map((path) => `/bin/mkdir -p ${q(dirname(path))}; : > ${q(path)}`).join("\n");
+          writeFileSync(join(s.manager.dir, name), `#!/bin/sh\n${appear}\necho ${q(NO_BUS)} >&2\nexit 1\n`);
+        }
+        expect(s.disable(true).removed).toEqual([]);
+        for (const path of files) expect(existsSync(path), path).toBe(true);
+      });
 
       it("onlyIfInstalled asks nothing without the scheduler files, and asks with them", () => {
         const s = scene(driver, platform);
@@ -316,27 +382,49 @@ for (const driver of DRIVERS) {
   }
 }
 
-for (const [lingers, advice, other] of [
-  ["no", "loginctl enable-linger <user>", "export XDG_RUNTIME_DIR="],
-  ["yes", "export XDG_RUNTIME_DIR=", "loginctl enable-linger <user>"],
-] as const) {
-  it(`without a user bus and with Linger=${lingers}, the report says \`${advice}\` (flair#1107)`, () => {
-    const s = scene(DRIVERS[0], "linux");
+it.each([
+  ["no", LOG_IN, "export XDG_RUNTIME_DIR=", false],
+  ["yes", "export XDG_RUNTIME_DIR=", LOG_IN, false],
+  ["unknown", LOG_IN, "export XDG_RUNTIME_DIR=", true],
+] as const)("without a user bus and with Linger=%s, the report says `%s`, not `%s`; delete by hand: %p (flair#1107)", (linger, advice, other, byHand) => {
+  const s = scene(DRIVERS[0], "linux");
+  s.install();
+  s.manager.answers("no-bus");
+  s.lingers(linger);
+  const { text } = s.report(s.disable());
+  expect(text).toContain(advice);
+  expect(text).not.toContain(other);
+  expect(text.includes("by hand")).toBe(byHand);
+  expect(text.includes(BY_HAND)).toBe(byHand);
+});
+
+it("what a caller passes in about the session wins over the probe and the environment", () => {
+  for (const driver of DRIVERS) {
+    const s = scene(driver, "linux"); // its loginctl says "no", and its environment has no user bus
     s.install();
     s.manager.answers("no-bus");
-    s.manager.lingers(lingers);
-    const saved = { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS };
-    delete process.env.XDG_RUNTIME_DIR;
-    delete process.env.DBUS_SESSION_BUS_ADDRESS;
-    try {
-      const { text } = s.report(s.disable());
-      expect(text).toContain(advice);
-      expect(text).not.toContain(other);
-    } finally {
-      for (const [key, value] of Object.entries(saved)) if (value !== undefined) process.env[key] = value;
-    }
-  });
-}
+    const refused = s.disable();
+    const report = (session: Parameters<typeof federation.formatDisableReport>[1]) =>
+      (driver.module as typeof federation).formatDisableReport(refused, session).lines.join("\n");
+    expect(report({ probeLinger: () => true })).toContain("export XDG_RUNTIME_DIR=");
+    expect(report({ lingerEnabled: true, probeLinger: () => false })).toContain("export XDG_RUNTIME_DIR=");
+    expect(report({ lingerEnabled: true, env: { XDG_RUNTIME_DIR: "/run/user/1", DBUS_SESSION_BUS_ADDRESS: "x" } })).toContain("Check that `$XDG_RUNTIME_DIR/bus` exists");
+  }
+});
+
+it("a home with a space: the Unload line quotes the path of the plist", () => {
+  const command = ["launchctl", "bootout", "gui/501", "/Users/a b/Library/LaunchAgents/x.plist"];
+  const r = { platform: "darwin" as const, removed: ["x"], unloadCommand: command, unloadResult: { code: 5, stdout: "", stderr: "" } };
+  for (const { module } of DRIVERS) {
+    expect(module.formatDisableReport(r).lines.join("\n")).toContain("Unload:      launchctl bootout gui/501 '/Users/a b/Library/LaunchAgents/x.plist' → code 5");
+  }
+});
+
+it.each([0, 3])("a command that is stopped at its deadline has no exit code, although it exits %p", (code) => {
+  const child = join(tempDir("flair-driver-3618-"), "slow");
+  writeFileSync(child, `#!/bin/sh\ntrap 'exit ${code}' TERM\necho inactive\nwhile :; do /bin/sleep 0.05; done\n`, { mode: 0o755 });
+  expect(spawnReport([child], 1_000)).toMatchObject({ code: null, stdout: "inactive\n" });
+});
 
 it("an answer that does not come in time is not an answer", () => {
   const s = scene(DRIVERS[0], "linux");
@@ -344,7 +432,10 @@ it("an answer that does not come in time is not an answer", () => {
   s.manager.answers("hangs");
   const r = s.disable();
   expect(r.removed).toEqual([]);
-  expect(s.report(r).text).toContain("it may still run");
+  const { text } = s.report(r);
+  expect(text).toContain("it may still run");
+  expect(text).toContain(LOG_IN); // it is there and silent, not missing: loginctl answers
+  expect(text).not.toContain(BY_HAND);
 }, 20_000);
 
 it("uninstall --purge removes the files of a driver that could not be stopped", () => {
@@ -402,7 +493,7 @@ describe("the reports of status", () => {
     expect(assess(true, { contactUnknown: true }).headline).toContain("active, but its files are missing");
   });
 
-  it("federation: no files and no readable answer is unknown, with the reason, and not NONE", () => {
+  it("federation: no scheduler file and no readable answer is unknown, with the reason, and not NONE", () => {
     for (const lastSyncAt of [null, "2026-12-25T11:59:00Z"]) {
       const a = assess(null, { lastSyncAt });
       expect(a).toMatchObject({ verdict: "unknown", driverActive: false });
@@ -450,48 +541,84 @@ describe("through the CLI", () => {
     return { home, manager, cli };
   }
 
+  const HUMAN = { FLAIR_OUTPUT: "human" };
+
   for (const driver of DRIVERS) {
-    const verb = driver.disable.split(" ").slice(1, -1);
-    it(`${driver.disable} exits 1 while the driver is loaded, status shows it, and a later disable exits 0`, async () => {
+    it(`${driver.disable} exits 1 and removes nothing while the driver may run, and the printed command removes its files later`, async () => {
       const { home, manager, cli } = machine();
+      const verb = driver.disable.split(" ").slice(1, -1);
       const p = paths(home, driver);
       const units = HOST === "darwin" ? [p.plist] : [p.timer, p.service];
-      for (const file of [...units, p.shim]) put(file);
+      const files = [...units, p.shim];
+      const refused = async (args: string[], parts: string[]) => {
+        const r = await cli([...verb, "disable", ...args]);
+        expect(r.code, r.text).toBe(1);
+        for (const part of ["NOT disabled", ...parts]) expect(r.text).toContain(part);
+        return r.text;
+      };
+      const statusShows = async (parts: string[]) => {
+        const r = await cli([...verb, "status"], HUMAN);
+        expect(r.code, r.text).toBe(0);
+        for (const part of parts) expect(r.text).toContain(part);
+      };
+
+      files.forEach(put);
       manager.load(true);
+      await refused([], ["it is still loaded", `\`${driver.disable}\` again`]);
+      await statusShows(["Active:      yes", "Installed:   yes"]);
+      manager.answers("no-bus");
+      const printed = await refused(["--remove-shim"], ["it may still run", `\`${driver.disable} --remove-shim\``]);
+      await statusShows([`Active:      unknown (${NO_BUS})`, "Installed:   yes"]);
+      for (const file of files) expect(existsSync(file), file).toBe(true);
 
-      const refused = await cli([...verb, "disable"]);
-      expect(refused.code, refused.text).toBe(1);
-      expect(refused.text).toContain("NOT disabled");
-      for (const file of units) expect(existsSync(file)).toBe(true);
-      const status = await cli([...verb, "status"], { FLAIR_OUTPUT: "human" });
-      expect(status.text).toContain("Active:      yes");
-      expect(status.code, status.text).toBe(0);
-
+      manager.answers("state");
       manager.load(false);
-      const done = await cli([...verb, "disable"]);
-      expect(done.code, done.text).toBe(0);
-      expect(done.text).toContain(`✅ ${driver.title} disabled`);
-      for (const file of units) expect(existsSync(file)).toBe(false);
+      const bare = await cli([...verb, "disable"]);
+      expect(bare.code, bare.text).toBe(0);
+      expect(bare.text).toContain(`✅ ${driver.title} disabled`);
+      expect(files.filter((file) => existsSync(file))).toEqual([p.shim]);
+      files.forEach(put);
+      const all = await cli((/`flair ([^`]* --remove-shim)`/.exec(printed)?.[1] ?? "").split(" "));
+      expect(all.code, all.text).toBe(0);
+      expect(files.filter((file) => existsSync(file))).toEqual([]);
 
-      manager.load(true); // for example by another installation: status shows it without a scheduler file here
-      const other = await cli([...verb, "status"], { FLAIR_OUTPUT: "human" });
-      for (const part of ["Active:      yes", "Installed:   no"]) expect(other.text).toContain(part);
-    }, 150_000);
+      manager.load(true); // for example by another installation
+      manager.stops(true);
+      await statusShows(["Active:      yes", "Installed:   no"]);
+      await refused([], ["another Flair installation"]);
+      expect(manager.loaded()).toBe(true);
+    }, 270_000);
   }
 
-  it("flair federation status and sync status show a driver that is active without its files, also without peers", async () => {
+  it("flair federation status and sync status show a driver that is active without its files, with and without a peer", async () => {
+    let peers: object[] = [];
     const server = createServer((req, res) => {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(req.url?.startsWith("/FederationInstance") ? { id: "flair_test", publicKey: "x", role: "spoke", status: "active" } : { peers: [] }));
+      const route = new URL(req.url ?? "/", CLOSED).pathname;
+      const body = {
+        "/FederationInstance": { id: "flair_test", publicKey: "x", role: "spoke", status: "active" },
+        "/FederationPeers": { peers },
+        "/FederationRetries": { pending: [], terminal: [], malformed: [] },
+      }[route];
+      res.writeHead(body ? 200 : 404, { "content-type": "application/json" });
+      res.end(JSON.stringify(body ?? {}));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     try {
       const { manager, cli } = machine();
       const target = ["--target", `http://127.0.0.1:${(server.address() as AddressInfo).port}`];
-      const human = { FLAIR_OUTPUT: "human" };
-      expect((await cli(["federation", "status", ...target], human)).text).not.toContain("Sync driver");
+      const human = async () => {
+        const r = await cli(["federation", "status", ...target], HUMAN);
+        expect(r.code, r.text).toBe(0);
+        return r.text;
+      };
+      const quiet = await human();
+      expect(quiet).toContain("No peers configured");
+      expect(quiet).not.toContain("Sync driver");
       manager.load(true);
-      expect((await cli(["federation", "status", ...target], human)).text).toContain("Sync driver: active, but its files are missing");
+      expect(await human()).toContain("Sync driver: active, but its files are missing");
+      peers = [{ id: "hub_test", role: "hub", status: "paired", lastSyncAt: new Date().toISOString() }];
+      const withPeer = await human();
+      for (const part of ["Sync driver: active, but its files are missing", "hub_test"]) expect(withPeer).toContain(part);
       const status = JSON.parse((await cli(["federation", "status", "--json", ...target])).stdout);
       expect(status).toMatchObject({ driver: { installed: false, active: true }, driverAssessment: { verdict: "driver-without-files" } });
       const sync = JSON.parse((await cli(["federation", "sync", "status", "--json", ...target])).stdout);
@@ -499,20 +626,26 @@ describe("through the CLI", () => {
     } finally {
       server.close();
     }
-  }, 150_000);
+  }, 180_000);
 
-  it("flair doctor asks about an installed driver only, and warns when there is no answer", async () => {
+  it("flair doctor asks about installed drivers only, and counts no issue for one whose state it cannot read", async () => {
     const { home, manager, cli } = machine();
     const asked = () => manager.calls().filter((call) => DRIVERS.some((d) => call.includes(d.label) || call.includes(d.timer)));
+    const doctor = async (parts: string[]) => {
+      const { text } = await cli(["doctor", "--port", "1"], { FLAIR_FEDERATION_HUB: "https://hub.example" });
+      for (const part of parts) expect(text).toContain(part);
+      return Number(/(\d+) issues? found/.exec(text)?.[1]);
+    };
     manager.load(true);
-    const none = await cli(["doctor", "--port", "1"]);
-    expect(none.text).toContain("REM nightly driver: not enabled");
+    await doctor(["REM nightly driver: not enabled"]);
     expect(asked()).toEqual([]);
-    const p = paths(home, DRIVERS[1]);
-    for (const file of HOST === "darwin" ? [p.plist] : [p.timer, p.service]) put(file);
+    for (const d of DRIVERS) for (const file of HOST === "darwin" ? [paths(home, d).plist] : [paths(home, d).timer, paths(home, d).service]) put(file);
     manager.answers("no-bus");
-    const unread = await cli(["doctor", "--port", "1"]);
-    expect(unread.text).toContain("REM nightly driver: UNVERIFIED");
-    expect(asked()).toHaveLength(1);
-  }, 90_000);
+    const unread = await doctor(["Federation sync driver: UNVERIFIED", "REM nightly driver: UNVERIFIED"]);
+    expect(asked()).toHaveLength(2);
+    manager.answers("state");
+    manager.load(false);
+    // The exit code is 1 from the first issue on (summarizeDoctorRun). Port 1 is an issue of its own here.
+    expect(await doctor(["Federation sync driver", "REM nightly driver"])).toBe(unread + 2);
+  }, 120_000);
 });

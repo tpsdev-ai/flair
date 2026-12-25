@@ -29,6 +29,7 @@ import nacl from "tweetnacl";
 import { signBodyFresh } from "../../resources/federation-crypto.js";
 import { parseRetryEntryKey, retryEntryKey } from "../../resources/federation-retry-lib.js";
 import { componentWithRetryProbe, type RetryProbeComponent } from "../helpers/federation-retry-probe-component";
+import { installFakeServiceManager } from "../helpers/fake-launchctl.ts";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 
 const sfx = Date.now().toString(36);
@@ -126,6 +127,8 @@ async function runCli(args: string[], env: Record<string, string | undefined>): 
     if (v === undefined) delete merged[k];
     else merged[k] = v;
   }
+  // `federation status` asks the service manager about the sync driver (flair#3618).
+  merged.PATH = `${installFakeServiceManager().pathEntry}:${merged.PATH ?? ""}`;
   const proc = Bun.spawn(["bun", cliPath, ...args], { timeout: 20_000, env: merged, stdout: "pipe", stderr: "pipe" });
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();

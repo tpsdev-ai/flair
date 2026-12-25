@@ -193,8 +193,9 @@ wire none at all.
 | `Sync driver: NONE` | Nothing has run sync since you paired | `flair federation sync enable` |
 | `Sync driver: INSTALLED BUT NOT LOADED` | Unit files exist, the service manager never loaded them | `flair federation sync enable` |
 | `Sync driver: none managed by Flair — but syncs are landing` | A cron entry / hand-written unit is driving it | Nothing |
-| `Sync driver: active, but its files are missing` | The service manager runs a driver whose scheduler files are missing under this home: another Flair installation can own it, or they were deleted | Leave it running if another installation owns it. If not, `flair federation sync disable` prints how to stop it |
-| `Sync driver: … its state could not be read` | The service manager gave no answer that can be read | `flair federation sync status` prints the reason |
+| `Sync driver: active, but its files are missing` | The service manager runs a driver, and all or some of its scheduler files are not under this home: another Flair installation can own it, or files were deleted | Leave it running if another installation owns it. If not, `flair federation sync disable` stops it, or prints how to stop it |
+| `Sync driver: installed, but its state could not be read` | The service manager gave no answer that can be read | `flair federation sync status` prints the reason |
+| `Sync driver: not installed, but its state could not be read` | The same, and a file of the driver is still there, so a driver may still run | `flair federation sync status` prints the reason; `flair federation sync disable` stops the driver, or prints what to do |
 
 The check is local to the machine running the CLI, so it is omitted when
 `--target` points at a remote instance.
@@ -276,8 +277,8 @@ Records with `updatedAt` more than 5 minutes in the future are rejected. This pr
 | `flair federation pair <hub-url> --token-from <file>` | Pair this spoke with a hub using a token triple file (or `-` for stdin) |
 | `flair federation sync` | Push local changes to the hub (one-shot) |
 | `flair federation sync enable [--interval <s>] [--admin-pass-file <path>]` | Install the scheduled sync driver (launchd on macOS, systemd timer on Linux) |
-| `flair federation sync disable [--remove-shim]` | Stop the scheduled sync driver and remove its files. While the driver may still run, it keeps the files, prints how to stop it and exits 1 |
-| `flair federation sync status` | Show whether the driver is installed, and whether the service manager says that it is active. `unknown` means that it gave no answer that can be read |
+| `flair federation sync disable [--remove-shim]` | Stop the scheduled sync driver and remove its scheduler files (with `--remove-shim` also the shim). When the driver is still active, or when a file of it is there and the service manager gives no answer that can be read, it removes nothing, prints what to do and exits 1 |
+| `flair federation sync status` | Show whether the driver is installed, and whether the service manager says that it is active. `Active: unknown` means that it gave no answer that can be read |
 | `flair federation watch [--interval <s>]` | Run sync in a foreground loop for an interactive session (default 30s) |
 | `flair federation verify [--wait <s>] [--admin-pass-file <path>]` | Write a canary, push it, and check each peer. Flag/file admin credentials authenticate the admin-gated peer listing. 401/403, unreachable, and revoked are UNVERIFIABLE (warning, exit 0); a reachable peer missing the canary still FAILs (exit 1). |
 | `flair federation reachability` | Probe local instance + each paired peer (read-only) |

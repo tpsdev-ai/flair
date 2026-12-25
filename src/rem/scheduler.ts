@@ -36,6 +36,7 @@ import {
   verifyFirstRun,
   probeUserLingerEnabled,
   askServiceManager,
+  launchdDomain,
   stopDriver,
   formatDisableReport as formatDisableReportFor,
   type DriverAnswer,
@@ -190,7 +191,7 @@ export interface DisableResult {
   removed: string[];
   unloadCommand: string[];
   unloadResult?: { code: number | null; stdout: string; stderr: string };
-  /** Set when the driver may still run (flair#3618): nothing was removed. */
+  /** Set when the driver is active, or gives no readable answer while a file of it is on disk (flair#3618). Nothing was removed then. */
   stillRunning?: StillRunning;
 }
 
@@ -294,7 +295,7 @@ function buildSubstitutions(opts: EnableOpts, shimPath: string, flairBin: string
  */
 function activeCheckCommand(plat: SchedulerPlatform): string[] {
   if (plat === "darwin") {
-    return ["launchctl", "print", `gui/${process.getuid?.() ?? ""}/${LAUNCHD_LABEL}`];
+    return ["launchctl", "print", `${launchdDomain()}/${LAUNCHD_LABEL}`];
   }
   return ["systemctl", "--user", "is-active", SYSTEMD_TIMER_UNIT];
 }
@@ -302,7 +303,7 @@ function activeCheckCommand(plat: SchedulerPlatform): string[] {
 /** Stops the driver by its name, so it works without the driver's files. */
 function stopCommand(plat: SchedulerPlatform): string[] {
   if (plat === "darwin") {
-    return ["launchctl", "bootout", `gui/${process.getuid?.() ?? ""}/${LAUNCHD_LABEL}`];
+    return ["launchctl", "bootout", `${launchdDomain()}/${LAUNCHD_LABEL}`];
   }
   return ["systemctl", "--user", "stop", SYSTEMD_TIMER_UNIT];
 }
@@ -507,8 +508,8 @@ export function formatStatusReport(s: SchedulerStatus): FormattedReport {
   if (!s.installed && s.active !== false) {
     lines.push("");
     lines.push(s.active
-      ? `The service manager runs this job, but its scheduler files are missing under this home: another Flair installation can own it, or they were deleted.`
-      : `The service manager gave no answer that can be read, so a job that was installed before may still run.`);
+      ? `The service manager runs this job, but not all of its scheduler files are under this home: another Flair installation can own it, or files were deleted.`
+      : `The service manager gave no answer that can be read, so a job may still run.`);
     lines.push(`Run: flair rem nightly disable`);
   } else if (!s.installed) {
     lines.push("");
@@ -518,14 +519,14 @@ export function formatStatusReport(s: SchedulerStatus): FormattedReport {
     lines.push(`Files are written but nothing is scheduled — the job is not loaded/active.`);
     lines.push(`Re-run: flair rem nightly enable --agent <id> [--at HH:MM]`);
   }
-  // Status is informational — it does not itself signal process failure,
-  // consistent with the pre-existing "not installed" case never exiting
-  // nonzero. `ok` here only reflects whether the headline claims success.
+  // Status is informational: the command does not turn `ok` into an exit code.
+  // `ok` is false for a driver that is not installed, and for one that is
+  // installed but not active.
   return { lines, ok: s.installed && s.active !== false };
 }
 
 /** The `flair rem nightly disable` report. `ok: false` means exit 1. */
-export function formatDisableReport(r: DisableResult): FormattedReport {
+export function formatDisableReport(r: DisableResult, session?: UserBusSessionFacts): FormattedReport {
   return formatDisableReportFor(r, {
     title: "REM nightly scheduler",
     disableCommand: "flair rem nightly disable",
@@ -533,7 +534,7 @@ export function formatDisableReport(r: DisableResult): FormattedReport {
       "Snapshots at ~/.flair/snapshots/ and the audit log at",
       "~/.flair/logs/rem-nightly.jsonl are preserved.",
     ],
-  });
+  }, session);
 }
 
 /**
@@ -593,12 +594,12 @@ export function enableScheduler(opts: EnableOpts): EnableResult {
     const plistContents = renderPlistTemplate(readTemplate(templateRoot, "launchd/dev.flair.rem.nightly.plist.tmpl"), subs);
     writeFileWithDir(plistPath, plistContents, 0o600);
 
-    const loadCommand = ["launchctl", "bootstrap", `gui/${process.getuid?.() ?? ""}`, plistPath];
+    const loadCommand = ["launchctl", "bootstrap", launchdDomain(), plistPath];
     let loadResult: EnableResult["loadResult"];
     let firstRun: FirstRunVerification | undefined;
     if (!opts.skipLoad) {
       // Bootout first in case a prior install left the job loaded.
-      spawnReport(["launchctl", "bootout", `gui/${process.getuid?.() ?? ""}`, plistPath]);
+      spawnReport(["launchctl", "bootout", launchdDomain(), plistPath]);
       loadResult = spawnReport(loadCommand);
       if (loadResult.code === 0) {
         // Ordering gate (#1231): verify the first run ONLY after the load
@@ -606,7 +607,7 @@ export function enableScheduler(opts: EnableOpts): EnableResult {
         // remedy — kickstarting on top of it would blur which actor failed.
         firstRun = verifyFirstRun({
           plat,
-          darwinTarget: `gui/${process.getuid?.() ?? ""}/${LAUNCHD_LABEL}`,
+          darwinTarget: `${launchdDomain()}/${LAUNCHD_LABEL}`,
           stderrLogPath,
         });
       }
@@ -648,7 +649,9 @@ export function enableScheduler(opts: EnableOpts): EnableResult {
 }
 
 /**
- * Removes the scheduler entry. Audit log + snapshots are preserved.
+ * Stops the job and removes the scheduler entry. When the result has
+ * `stillRunning`, every file stays (flair#3618). `skipUnload` stops and asks
+ * nothing. Audit log + snapshots are preserved.
  */
 export function disableScheduler(opts: DisableOpts = {}): DisableResult {
   const plat = detectPlatform(opts.platformOverride);
@@ -656,14 +659,14 @@ export function disableScheduler(opts: DisableOpts = {}): DisableResult {
 
   const shimPath = opts.shimPathOverride ?? SHIM_PATH_DEFAULT;
   const stop = (unloadCommand: string[], schedulerFiles: string[]) => opts.skipUnload ? {} : stopDriver({
-    platform: plat, unloadCommand, checkCommand: activeCheckCommand(plat), stopCommand: stopCommand(plat), schedulerFiles, shimPath,
+    platform: plat, unloadCommand, checkCommand: activeCheckCommand(plat), stopCommand: stopCommand(plat), schedulerFiles, shimPath, removeShim: opts.removeShim,
   });
 
   if (plat === "darwin") {
     const plistPath = opts.launchdPlistOverride ?? LAUNCHD_PLIST_PATH;
-    const unloadCommand = ["launchctl", "bootout", `gui/${process.getuid?.() ?? ""}`, plistPath];
-    const { unloadResult, stillRunning } = stop(unloadCommand, [plistPath]);
-    if (stillRunning) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
+    const unloadCommand = ["launchctl", "bootout", launchdDomain(), plistPath];
+    const { unloadResult, stillRunning, keepFiles } = stop(unloadCommand, [plistPath]);
+    if (keepFiles) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
     if (existsSync(plistPath)) {
       rmSync(plistPath, { force: true });
       removed.push(plistPath);
@@ -678,8 +681,8 @@ export function disableScheduler(opts: DisableOpts = {}): DisableResult {
   const timerPath = opts.systemdTimerOverride ?? SYSTEMD_TIMER_PATH;
   const servicePath = opts.systemdServiceOverride ?? SYSTEMD_SERVICE_PATH;
   const unloadCommand = ["systemctl", "--user", "disable", "--now", SYSTEMD_TIMER_UNIT];
-  const { unloadResult, stillRunning } = stop(unloadCommand, [timerPath, servicePath]);
-  if (stillRunning) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
+  const { unloadResult, stillRunning, keepFiles } = stop(unloadCommand, [timerPath, servicePath]);
+  if (keepFiles) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
   if (existsSync(timerPath) || existsSync(servicePath)) {
     if (!opts.skipUnload) spawnReport(["systemctl", "--user", "daemon-reload"]);
     if (existsSync(timerPath)) { rmSync(timerPath, { force: true }); removed.push(timerPath); }
@@ -701,7 +704,8 @@ export interface SchedulerStatus {
    * launchctl/systemctl — NOT inferred from file presence (flair#850: a
    * `systemctl --user enable --now` that fails leaves `installed: true`
    * but nothing scheduled), nor from its absence (flair#3618). `null` when
-   * the query itself was inconclusive or when the check was explicitly skipped.
+   * the query was inconclusive, or skipped for an installed job. Without any
+   * file of the job, no readable answer is `false`.
    */
   active: boolean | null;
   /** Why the service manager gave no answer that can be read. */
@@ -757,7 +761,7 @@ export function schedulerStatus(opts: SchedulerStatusOpts = {}): SchedulerStatus
   if (opts.skipActiveCheck || (opts.onlyIfInstalled && !installed)) {
     answer = { active: installed ? null : false }; // caller opted out
   } else {
-    // Also without the scheduler files: a driver stays loaded when only its files go (flair#3618).
+    // Also without the scheduler files: a driver can stay loaded when only its files go (flair#3618).
     answer = askServiceManager(plat, activeCheckCommand(plat), schedulerFiles.some((path) => existsSync(path)) || shimExists);
   }
 

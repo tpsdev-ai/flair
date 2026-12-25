@@ -15,6 +15,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnCli } from "../helpers/build-cli-once.js";
+import { installFakeServiceManager } from "../helpers/fake-launchctl.ts";
 import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
 const FILE_PASS = "file-secret-2889-sync-leaf";
@@ -83,6 +84,8 @@ function run(
     Object.entries(process.env).filter(([key]) =>
       !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key) && key !== "ROOTPATH"),
   );
+  // `federation sync status` asks the service manager about the sync driver (flair#3618).
+  env.PATH = `${installFakeServiceManager().pathEntry}:${env.PATH ?? ""}`;
   return new Promise((resolve, reject) => {
     const child = spawnCli(args, {
       env: { ...env, HOME: home, USERPROFILE: home, ...extraEnv },
