@@ -91,7 +91,7 @@ for (const file of readdirSync(join(ROOT, "schemas"))) {
 const types: Record<string, { words: string; wrong: unknown[] }> = {
   String: { words: "a string", wrong: [NUMBER, true, { value: TEXT }, [TEXT]] },
   "[String]": { words: "a list of strings", wrong: [TEXT, [TEXT, NUMBER], [{ value: TEXT }], [[TEXT]]] },
-  Int: { words: "a 32-bit whole number", wrong: [TEXT, NUMBER, 2 ** 31, { value: 1 }] },
+  Int: { words: "a 32-bit whole number", wrong: [TEXT, NUMBER, 2 ** 31, { __op__: "add", value: 1 }] },
   Float: { words: "a number", wrong: [TEXT, [0.5]] },
   "[Float]": { words: "a list of numbers", wrong: [TEXT, 0.5, [0.5, TEXT], { value: [0.5] }] },
   Boolean: { words: "a boolean", wrong: [TEXT, 1] },
@@ -251,7 +251,12 @@ describe("a declared field with a value of another type", () => {
       }
     }
     // `Agent.patch()` checks a form once it is read.
-    if (!onOneObject) expectTypeRefusal(await send(owner, "PATCH", `/Agent/${owner.id}`, form({ subjects: TEXT })), "subjects", "[String]", "Agent");
+    if (!onOneObject) {
+      expectTypeRefusal(await send(owner, "PATCH", `/Agent/${owner.id}`, form({ subjects: TEXT })), "subjects", "[String]", "Agent");
+      const right = await send(owner, "PATCH", `/Agent/${owner.id}`, form({ displayName: "a name in a form" }));
+      expect(right.status, JSON.stringify(right.body)).toBeLessThan(300);
+      expect(await stored("Agent", owner.id)).toMatchObject({ displayName: "a name in a form" });
+    }
   }, 60_000);
 
   test("without a verified caller the answer is the one of a request with the right types", async () => {
@@ -291,6 +296,8 @@ describe("what Flair's own clients send is stored", () => {
       for (const value of list ? [["m1", "m2"], [], null] : []) {
         expect((await written("admin", "PATCH", table, id, { [list!]: value }))[list!], list).toEqual(value);
       }
+      // A client without whole numbers of 64 bits sends one as text.
+      if (table === "Presence") expect(await written("admin", "PATCH", table, id, { lastHeartbeatAt: "1790000000001" })).toMatchObject({ lastHeartbeatAt: 1_790_000_000_001 });
     }, 60_000);
   }
 
