@@ -12,7 +12,7 @@
  *   - compared: supplied `embedding` and its `embeddingModel`. Without an
  *     embedding, exclude both when embedding text permits generation; the
  *     generated model comes from getModelId() (Memory.ts:505-544, 1750-1753).
- *   - excluded: `_safetyFlags` (set by the server on every write;
+ *   - excluded: `_safetyFlags` (set by the server, never by a request;
  *     resources/content-safety.ts, resources/skill-write.ts).
  *   - compared: `visibility` (defaulted on create when nullish), `createdAt`
  *     and `archived` (defaulted when nullish).
