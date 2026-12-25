@@ -23,6 +23,10 @@ import { nodeBin } from "../helpers/node-runtime.ts";
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const CLI_JS = join(REPO_ROOT, "dist", "cli.js");
 const HARPER_BIN = join(REPO_ROOT, "node_modules", "harper", "dist", "bin", "harper.js");
+const versionIn = (dir: string): string => JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")).version;
+/** A server writes its own record only on the Harper version that Flair pins; on another one the CLI writes it. */
+const PINNED_HARPER = versionIn(join(REPO_ROOT, "node_modules", "harper"))
+  === JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf-8")).dependencies.harper;
 
 const started = new Set<number>();
 let scratch: string;
@@ -166,15 +170,19 @@ test("in the flair home a server's own start, `flair start`, `restart` and `stop
   const at = ["--port", String(port)];
   const line = `Data directory ${dataDir} was group-writable; permissions tightened from 0775 to 0755.`;
 
-  // A server that no `flair` command starts writes its record itself.
   const server = await startServer(home, port);
-  await waitFor(() => recordedPid(home) === server.pid, "the server's own record");
-  expect(times(server.log(), line), server.log()).toBe(1);
-  expect(modeOf(dataDir)).toBe("755");
-
-  // As 0.64.0 left a running server: its record, in a directory it did not change.
-  chmodSync(dataDir, 0o775);
-  writeFileSync(recordPath(home), `${JSON.stringify({ ...JSON.parse(readFileSync(recordPath(home), "utf-8")), flairVersion: "0.64.0" }, null, 2)}\n`);
+  if (PINNED_HARPER) {
+    await waitFor(() => recordedPid(home) === server.pid, "the server's own record");
+    expect(times(server.log(), line), server.log()).toBe(1);
+    expect(modeOf(dataDir)).toBe("755");
+    // As 0.64.0 left a running server: its record, in a directory it did not change.
+    chmodSync(dataDir, 0o775);
+    writeFileSync(recordPath(home), `${JSON.stringify({ ...JSON.parse(readFileSync(recordPath(home), "utf-8")), flairVersion: "0.64.0" }, null, 2)}\n`);
+  } else {
+    expect(server.log()).toContain("Harper manifest version does not match the Flair pin.");
+    expect(recordedPid(home)).toBeNull();
+    expect(modeOf(dataDir)).toBe("775");
+  }
   const restarted = flair(home, "restart", ...at);
   expect(restarted.status, restarted.text).toBe(0);
   expect(times(restarted.text, line), restarted.text).toBe(1);
