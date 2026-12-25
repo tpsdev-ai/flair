@@ -1,2 +1,2 @@
 - **Flair removes the group's write permission from its data directory, so `flair stop` and `flair restart` work without a manual `chmod`.** ([#3585](https://github.com/tpsdev-ai/flair/issues/3585))
-  This applies to a directory that you own in a real `~/.flair`; one line names the old and the new mode. For any other data directory that its group or everyone can write to, `flair stop`, `start`, `restart` and `doctor` name the directory, the cause and the command that helps.
+  This applies to a directory that you own in a real `~/.flair`; one line names the old and the new mode. When any other data directory is the cause of a refusal, `flair stop`, `start` and `restart` name the directory, the cause and the command that helps, and `flair doctor` does too.
