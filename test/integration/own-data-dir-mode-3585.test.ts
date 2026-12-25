@@ -1,9 +1,8 @@
 // own-data-dir-mode-3585.test.ts — flair#3585, real Harper and the built CLI.
 //
-// A data directory can be writable by its group: 0.63.1 and earlier created it
-// with the umask alone, and a server that no `flair` command starts (a systemd
-// unit) keeps that mode. Flair writes no flair-daemon.json into such a directory,
-// and without that record `flair stop` and `flair restart` refuse.
+// A data directory can be writable by its group: a server that no `flair` command
+// starts keeps the mode the umask gave it. Flair writes no flair-daemon.json into
+// such a directory, and without that record `flair stop` and `flair restart` refuse.
 //
 //   - in a real flair home, Flair removes the group's write permission itself
 //     and says so once;
@@ -27,6 +26,11 @@ const HARPER_BIN = join(REPO_ROOT, "node_modules", "harper", "dist", "bin", "har
 
 const started = new Set<number>();
 let scratch: string;
+
+/** Keep a pid for the teardown. An empty hdb.pid reads as 0, which would signal this process's own group. */
+function noteStarted(pid: number | undefined): void {
+  if (pid !== undefined && Number.isInteger(pid) && pid > 0) started.add(pid);
+}
 
 function env(home: string, extra: Record<string, string> = {}): Record<string, string> {
   const out: Record<string, string> = {};
@@ -91,8 +95,7 @@ function flair(home: string, ...args: string[]): { status: number | null; text: 
   const result = spawnSync(nodeBin(), [CLI_JS, ...args], {
     cwd: home, env: env(home), encoding: "utf-8", timeout: 100_000, killSignal: "SIGKILL",
   });
-  const pid = existsSync(join(home, ".flair", "data", "hdb.pid")) ? pidIn(home) : null;
-  if (pid !== null) started.add(pid);
+  if (existsSync(join(home, ".flair", "data", "hdb.pid"))) noteStarted(pidIn(home));
   return { status: result.status, text: `$ flair ${args.join(" ")} (${result.status ?? result.signal})\n${result.stdout}${result.stderr}` };
 }
 
@@ -147,7 +150,7 @@ async function startServer(home: string, port: number): Promise<{ pid: number; l
     cwd: REPO_ROOT, env: serverEnv, stdio: ["ignore", "pipe", "pipe"], timeout: 400_000, killSignal: "SIGKILL",
   });
   const pid = server.pid!;
-  started.add(pid);
+  noteStarted(server.pid);
   let log = "";
   server.stdout.on("data", (chunk) => { log += String(chunk); });
   server.stderr.on("data", (chunk) => { log += String(chunk); });
@@ -217,7 +220,8 @@ test("behind a linked flair home the mode stays, each command names cause and re
     expect(refused.status, refused.text).toBe(1);
     expect(refused.text).toContain(cause);
   }
-  expect(flair(home, "doctor", ...at).text).toContain(`data directory ${join(home, ".flair", "data")} is group-writable`);
+  // `flair doctor` names the directory as it is configured.
+  expect(flair(home, "doctor", ...at).text).toContain(cause.replaceAll(real, join(home, ".flair", "data")));
   expect(modeOf(real)).toBe("775");
   expect(recordedPid(home)).toBeNull();
   expect(server.log()).not.toContain("tightened");

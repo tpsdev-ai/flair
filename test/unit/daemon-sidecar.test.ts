@@ -403,11 +403,11 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
   const modeOf = (dir: string): number => statSync(dir).mode & 0o7777;
   const printed = (): string[] => warn.mock.calls.map((call: unknown[]) => String(call[0]));
   /** A refusal that names the directory, the cause and the command, changes no mode and writes no record. */
-  function expectRefused(outcome: ReturnType<typeof publishDaemonSidecar>, dir: string, mode: number, command: string): string {
+  function expectRefused(outcome: ReturnType<typeof publishDaemonSidecar>, dir: string, mode: number, command: string, by = ""): string {
     expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
     const reason = (outcome as { reason: string }).reason;
     expect(reason).toContain(`data directory ${dir} is ${mode & 0o002 ? "world" : "group"}-writable`);
-    expect(reason).toContain(`Run ${command} ${dir}; the server needs no restart`);
+    expect(reason).toContain(`Run ${command} ${dir}${by}; the server needs no restart`);
     expect(modeOf(dir)).toBe(mode);
     expect(readdirSync(dir)).toEqual(["hdb.pid"]);
     expect(printed()).toEqual([]);
@@ -454,10 +454,17 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
     expectRefused(publish(dataDir).outcome, real, 0o775, "chmod g-w");
   });
 
-  test("another user's directory is refused with a command for its owner", () => {
+  test("another user's directory is refused, and the server's user has to own it first; root needs no sudo", () => {
     instance(dataDir, 0o775);
-    const stat = (path: string) => Object.assign(statSync(path), { uid: statSync(path).uid + 1 });
-    expectRefused(publish(dataDir, { stat }).outcome, dataDir, 0o775, "sudo chmod g-w");
+    const getuid = spyOn(process, "getuid").mockReturnValue(4242);
+    try {
+      expectRefused(publish(dataDir).outcome, dataDir, 0o775, `sudo chown 4242 ${dataDir} && sudo chmod g-w`, " as the user that runs the server");
+      getuid.mockReturnValue(0);
+      const stat = (path: string) => Object.assign(statSync(path), { uid: 4242 });
+      expectRefused(publish(dataDir, { stat }).outcome, dataDir, 0o775, "chmod g-w");
+    } finally {
+      getuid.mockRestore();
+    }
   });
 
   for (const mode of [0o777, 0o757]) {
@@ -473,7 +480,8 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
     symlinkSync(target, dataDir);
     const outcome = publish(dataDir).outcome;
     expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
-    expect((outcome as { reason: string }).reason).toContain(`data directory ${dataDir} is a symbolic link`);
+    expect((outcome as { reason: string }).reason).toBe(`data directory ${dataDir} is a symbolic link; see "A symlinked data directory is refused at boot" in docs/upgrade.md`);
+    expect(readFileSync(join(import.meta.dir, "../../docs/upgrade.md"), "utf-8")).toContain("\n### A symlinked data directory is refused at boot\n");
     expect(gatherDaemonOwnerEvidence(dataDir).dataDirUnsafe).toBe((outcome as { reason: string }).reason);
     expect(modeOf(target)).toBe(0o775);
   });
@@ -519,19 +527,50 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
 
   test("a change that had no effect is refused", () => {
     instance(dataDir, 0o775);
-    const outcome = publish(dataDir, { fchmod: () => {} }).outcome;
-    expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
-    expect(readdirSync(dataDir)).toEqual(["hdb.pid"]);
+    expectRefused(publish(dataDir, { fchmod: () => {} }).outcome, dataDir, 0o775, "chmod g-w");
+  });
+
+  /** Publish while `change` happens between the check of the directory and the open of it. */
+  function publishDuring(change: () => void) {
+    return publish(dataDir, {
+      open: (path, flags, mode) => {
+        if (path === dataDir) change();
+        return openSync(path, flags, mode);
+      },
+    }).outcome;
+  }
+
+  test("a directory that everyone can write to by the time it is open is left as it is", () => {
+    instance(dataDir, 0o775);
+    expectRefused(publishDuring(() => chmodSync(dataDir, 0o777)), dataDir, 0o777, "chmod go-w");
+  });
+
+  test("a directory that is tightened by the time it is open gets the record, and no line", () => {
+    instance(dataDir, 0o775);
+    expect(publishDuring(() => chmodSync(dataDir, 0o755)).published).toBe(true);
+    expect(modeOf(dataDir)).toBe(0o755);
+    expect(printed()).toEqual([]);
+  });
+
+  test("a directory that is another user's by the time it is open is left as it is", () => {
+    instance(dataDir, 0o775);
+    let getuid: ReturnType<typeof spyOn> | undefined;
+    try {
+      const outcome = publishDuring(() => { getuid = spyOn(process, "getuid").mockReturnValue(4242); });
+      expectRefused(outcome, dataDir, 0o775, `sudo chown 4242 ${dataDir} && sudo chmod g-w`, " as the user that runs the server");
+    } finally {
+      getuid?.mockRestore();
+    }
   });
 
   test("the owner row of `flair doctor` names the directory when no record names the process, and changes nothing", () => {
     instance(dataDir, 0o775);
-    const absent = resolveExpectedHttpOwnerPid(dataDir, 1);
-    expect(absent).toMatchObject({ kind: "unverified", reason: expect.stringContaining(`${dataDir} is group-writable`) });
+    const line = `data directory ${dataDir} is group-writable, so Flair keeps no process record there. Run chmod g-w ${dataDir}; the server needs no restart`;
+    expect(resolveExpectedHttpOwnerPid(dataDir, 1)).toEqual({ kind: "unverified", reason: line });
     seedPriorSidecar(dataDir);
     const other = resolveExpectedHttpOwnerPid(dataDir, 1) as { reason: string };
     expect(other.reason).toContain("the sidecar records pid 1111");
-    expect(other.reason).toContain(`${dataDir} is group-writable`);
+    expect(other.reason).toEndWith(`; ${line}`);
     expect(modeOf(dataDir)).toBe(0o775);
     chmodSync(dataDir, 0o755);
     expect((resolveExpectedHttpOwnerPid(dataDir, 1) as { reason: string }).reason).not.toContain("writable");
@@ -543,7 +582,7 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
       reportUnrecordedStart({ published: true, pid: 1, startTimeMs: 1, port: 1 });
       expect(error).not.toHaveBeenCalled();
       reportUnrecordedStart({ published: false, stage: "data-dir", reason: "the reason" });
-      expect(error.mock.calls).toEqual([["⚠️  Flair has no process record of this server, so stop and restart can refuse it: the reason"]]);
+      expect(error.mock.calls).toEqual([["⚠️  Flair could not write its process record of this server, so stop and restart can refuse it: the reason"]]);
     } finally {
       error.mockRestore();
     }

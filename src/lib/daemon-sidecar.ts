@@ -156,26 +156,33 @@ export function publishDaemonSidecar(
  * write permissions that count.
  */
 export function dataDirFault(dir: string, st: Stats, refused: number): string | null {
-  if (st.isSymbolicLink()) return `data directory ${dir} is a symbolic link; replace it with a real directory`;
+  if (st.isSymbolicLink()) return `data directory ${dir} is a symbolic link; see "A symlinked data directory is refused at boot" in docs/upgrade.md`;
   if ((st.mode & refused) === 0) return null;
   const [who, change] = (st.mode & 0o002) !== 0 ? ["world", "go-w"] : ["group", "g-w"];
-  return `data directory ${dir} is ${who}-writable, so Flair keeps no process record there. ` +
-    `Run ${st.uid === process.getuid?.() ? "" : "sudo "}chmod ${change} ${shellQuotePath(dir)}; the server needs no restart`;
+  const [uid, path] = [process.getuid?.(), shellQuotePath(dir)];
+  // In another user's directory the server writes only through the bit that has to go, so its user must own the directory first.
+  const run = !uid || st.uid === uid ? `chmod ${change} ${path}`
+    : `sudo chown ${uid} ${path} && sudo chmod ${change} ${path} as the user that runs the server`;
+  return `data directory ${dir} is ${who}-writable, so Flair keeps no process record there. Run ${run}; the server needs no restart`;
 }
 
 /**
- * Remove the group's write permission from the user's own data directory in the flair home: 0.63.1 and
- * earlier created it with the umask alone (flair#3585). Any other directory is left as it is.
+ * Remove the group's write permission from the user's own data directory in the flair home: a server that
+ * no `flair` command starts keeps the mode the umask gave it (flair#3585). Any other directory is left as it is.
  */
 function tightenOwnDataDir(io: DaemonSidecarIo, dir: string, checked: Stats): void {
   const home = flairHomeDir();
-  if (checked.uid !== process.getuid?.() || home === undefined || !isInside(dir, home)) return;
+  if (home === undefined || !isInside(dir, home)) return;
   const fd = io.open(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
   try {
     const held = fstatSync(fd);
     if (held.dev !== checked.dev || held.ino !== checked.ino) throw new Error("another directory took its place");
+    if (held.uid !== process.getuid?.() || (held.mode & 0o022) !== 0o020) return;
     io.fchmod(fd, held.mode & 0o7757);
-    console.warn(`Data directory ${dir} was group-writable; permissions tightened from ${modeWithSpecial(held.mode)} to ${modeWithSpecial(fstatSync(fd).mode)}.`);
+    const after = fstatSync(fd);
+    if ((after.mode & 0o020) === 0) {
+      console.warn(`Data directory ${dir} was group-writable; permissions tightened from ${modeWithSpecial(held.mode)} to ${modeWithSpecial(after.mode)}.`);
+    }
   } finally {
     closeQuietly(io, fd);
   }
@@ -184,7 +191,7 @@ function tightenOwnDataDir(io: DaemonSidecarIo, dir: string, checked: Stats): vo
 /** Print why a start left no record: `flair stop` and `flair restart` can refuse such a server. */
 export function reportUnrecordedStart(publication: DaemonSidecarPublication): void {
   if (publication.published === false) {
-    console.error(`⚠️  Flair has no process record of this server, so stop and restart can refuse it: ${publication.reason}`);
+    console.error(`⚠️  Flair could not write its process record of this server, so stop and restart can refuse it: ${publication.reason}`);
   }
 }
 

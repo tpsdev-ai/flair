@@ -485,7 +485,7 @@ test("service direct start publishes the sidecar for the pid hdb.pid names durin
 
 // flair#3585: the data directory is outside a flair home, so only the socket posture step can tighten it.
 for (const [label, corrects] of [["corrects", true], ["cannot correct", false]] as const) {
-  test(`both direct starts name the reason a record was refused only when the posture step ${label} the directory's mode`, async () => {
+  test(`both direct starts ${corrects ? "record the process without a refusal when" : "name the reason a record was refused when"} the posture step ${label} the directory's mode`, async () => {
     spawnState.pid = process.pid;
     const home = tempDir("sd-mode");
     const savedGroup = process.env.FLAIR_SOCKET_GROUP;
@@ -519,7 +519,7 @@ for (const [label, corrects] of [["corrects", true], ["cannot correct", false]] 
           if (corrects) await started;
           else await expect(started).rejects.toThrow("Invalid FLAIR_SOCKET_GROUP");
         }
-        const refusals = errors.filter((line) => line.includes("no process record of this server"));
+        const refusals = errors.filter((line) => line.includes("could not write its process record of this server"));
         if (corrects) {
           expect(refusals, start).toEqual([]);
           expect(cli.readSidecar(dataDir), start).toMatchObject({ kind: "present", pid: process.pid, port });
