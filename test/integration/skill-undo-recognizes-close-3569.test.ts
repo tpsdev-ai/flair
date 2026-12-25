@@ -194,6 +194,13 @@ for (const verb of ["update", "delete"] as const) {
       expect((await rowsBy("InstructionVersion", "subjectId", s.id)).map((v) => v.kind).sort()).toEqual(["create", verb]);
     }, 60_000);
 
+    it("another write changes the version before the commit, so that the write runs again, and a second one changes its owner after that run's commit (#3524)", async () => {
+      const s = await stage(verb);
+      const answer = await held(["skill-close-staged", afterCommit[verb]], s.write, (index) => patch(s.id, index === 0 ? { subject: "theirs" } : { agentId: B.id }));
+      await s.expectUndone({ ...s.original, subject: "theirs", agentId: B.id });
+      expect([answer.status, answer.error], answer.text.slice(0, 300)).toEqual([409, "stored_row_changed"]);
+    }, 60_000);
+
     it("another write changes the version and its updatedAt after the commit", async () => {
       const s = await stage(verb);
       // The close sets `updatedAt` too: the other write's value stays.

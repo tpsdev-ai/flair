@@ -1363,6 +1363,21 @@ describe("an ordinary PUT or PATCH whose row changes before its commit", () => {
       expect(await storedMemory(id)).toMatchObject({ visibility: "private", summary: "edited" });
       expect(repeats(id)).toEqual([2]);
     }, 60_000);
+
+    // The row keeps its `derivedFrom`, so these two come after the other cases of the reserved seed.
+    for (const field of ["content", "subject"]) test(`POST of the reserved seed with derivedFrom, which commits on its own: another write's ${field} stays, and the POST ${field === "content" ? "is refused after one run and stamps no source" : "is stored in the next run"}`, async () => {
+      const source = await seedMemory();
+      expect((await seedPut(seedBody("base"))).status).toBe(200);
+      const [before, from] = [await stored(seedId), serverLog().length];
+      const answer = await withLaterWrite(AT_COMMIT, () => call("admin", "POST", "/Memory", { ...seedBody("mine"), derivedFrom: [source.id] }), () => update("Memory", { id: seedId, [field]: "theirs too" }), 0);
+      const refused = field === "content";
+      expect(answer).toMatchObject(refused ? changed : { status: 200, body: { id: seedId } });
+      const after = await stored(seedId);
+      expect(after.first).toMatchObject({ content: refused ? "theirs too" : `${seedId} mine`, [field]: "theirs too" });
+      expect(after.kinds.length).toBe(before.kinds.length + (refused ? 0 : 1));
+      expect((await storedMemory(source.id))?.lastReflected ?? null).toEqual(refused ? null : expect.any(String));
+      expect(serverLog().slice(from).includes(`[Memory] POST ${seedId}: a stored row changed before the commit; run 2`)).toBe(!refused);
+    }, 60_000);
   });
 
   test("list PUT: the elements write one after the other, and a refused one does not stop the next", async () => {
