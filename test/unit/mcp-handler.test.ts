@@ -935,6 +935,18 @@ describe("tools/call — scopes to the resolved agent (no forging)", () => {
       expect(lastCall?.args.claimedClient).toBe("flair_cl_ghi789");
     });
 
+    for (const [name, action] of [["memory_basement", "basement"], ["memory_restore", "restore"]] as const) it(`${name}: client_id flows into the body of POST /MemoryArchive as claimedClient, and without one the body names none`, async () => {
+      const call = (claims: Record<string, unknown>) => mcpHandler(post(
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { id: "mem-1", claimedClient: "forged-client" } } },
+        { sub: "sub-bob", ...claims },
+      ));
+      await call({ client_id: "flair_cl_jkl012" });
+      expect(lastCall?.resource).toBe("MemoryArchive.post");
+      expect(lastCall?.args).toEqual({ id: "mem-1", action, claimedClient: "flair_cl_jkl012" });
+      await call({});
+      expect(lastCall?.args).toEqual({ id: "mem-1", action });
+    });
+
     it("a body-supplied claimedClient argument (forgery attempt) is ignored — only the resolved token's client_id is used", async () => {
       await mcpHandler(post(
         { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "memory_store", arguments: { content: "hi", claimedClient: "forged-client" } } },

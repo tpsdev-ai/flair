@@ -60,12 +60,12 @@ const rows = (table: string, attribute: string, value: string): Promise<any[]> =
   op({ operation: "search_by_value", database: "flair", table, search_attribute: attribute, search_value: value, get_attributes: ["*"] });
 const stored = async (id: string): Promise<any> => (await rows("Memory", "id", id))[0];
 
-/** One tools/call through the shipped mcpHandler as the owner. */
-async function mcpTool(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; answer: any }> {
+/** One tools/call through the shipped mcpHandler as the owner, with a token of `clientId` when one is given. */
+async function mcpTool(name: string, args: Record<string, unknown>, clientId?: string): Promise<{ isError: boolean; answer: any }> {
   const res = await fetch(`${harper.httpURL}/AgentFleet/`, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: adminAuth() },
     body: JSON.stringify({
-      op: "mcpRpc", sub: SUB, scope: "memory:write",
+      op: "mcpRpc", sub: SUB, scope: "memory:write", clientId,
       rpc: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
     }),
     signal: AbortSignal.timeout(40_000),
@@ -258,6 +258,35 @@ describe("archive and restore", () => {
     const after = await stored(id);
     expect(after).toMatchObject({ ...before, archived: false });
     expect([after.archivedAt ?? null, after.archivedBy ?? null]).toEqual([null, null]);
+  }, 60_000);
+
+  const claimedClient = async (id: string) => JSON.parse((await stored(id)).provenance).claimed.client;
+
+  test("the provenance names the client of the token after memory_basement and after memory_restore, and none when the token has none", async () => {
+    const id = await seed();
+    for (const name of ["memory_basement", "memory_restore"]) {
+      expect(await mcpTool(name, { id }, `client-of-${name}`)).toMatchObject({ isError: false, answer: { id, written: true } });
+      expect(await claimedClient(id)).toBe(`client-of-${name}`);
+    }
+    expect(await mcpTool("memory_basement", { id })).toMatchObject({ isError: false });
+    expect(await claimedClient(id)).toBeUndefined();
+  }, 60_000);
+
+  test("POST /MemoryArchive records the claimedClient of its body for an ordinary memory and for the new version of a skill, and none without it", async () => {
+    const id = await seed();
+    const skill = `skill-${sfx}-${++seq}`;
+    await untilProviderAnswers(() => client.request("PUT", `/Memory/${skill}`, { id: skill, agentId: owner.id, content: "the first text", trigger: "when it applies", tags: ["skill"], durability: "persistent" }));
+    const archive = (body: Record<string, unknown>) => client.request<any>("POST", "/MemoryArchive", body);
+    for (const [body, name] of [[{ claimedClient: "client-a" }, "client-a"], [{}, undefined]] as const) {
+      for (const action of ["basement", "restore"]) {
+        await archive({ id, action, ...body });
+        expect(await claimedClient(id)).toBe(name);
+      }
+    }
+    const next = await archive({ id: skill, action: "restore", claimedClient: "client-a" });
+    expect(await stored(next.id)).toMatchObject({ supersedes: skill, content: "the first text", archived: false });
+    expect(await claimedClient(next.id)).toBe("client-a");
+    expect(await claimedClient((await archive({ id: next.id, action: "restore" })).id)).toBeUndefined();
   }, 60_000);
 
   for (const name of ["memory_basement", "memory_restore"]) test(`built-in ${name}: a missing memory and another agent's private one answer 404, and another agent's shared one 403`, async () => {

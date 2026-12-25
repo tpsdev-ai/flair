@@ -682,7 +682,7 @@ async function memoryUpdate(agent: ResolvedAgent, args: any) {
 // basement` and `restore` do (flair#3524).
 async function memoryArchive(agent: ResolvedAgent, args: any, action: "basement" | "restore") {
   const Cls = await handler("MemoryArchive");
-  const answer = await unwrap(await new Cls(undefined, delegationContext(agent)).post({ id: args?.id, action }));
+  const answer = await unwrap(await new Cls(undefined, delegationContext(agent)).post({ id: args?.id, action, claimedClient: agent.clientId }));
   if (answer?.status === 404) return { error: "memory not found", status: 404 };
   // flair#2541 — the write path redacts the row it re-puts; report the stored
   // text from that write's own response (redactedWriteEcho).
