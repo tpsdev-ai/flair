@@ -1220,22 +1220,11 @@ export function register(program: Command): void {
     .description("Remove the nightly scheduler (keeps snapshots + audit log)")
     .option("--remove-shim", "Also delete the ~/.flair/bin/flair-rem-nightly shim")
     .action(async (opts: any) => {
-      const { disableScheduler } = await import("../rem/scheduler.js");
+      const { disableScheduler, formatDisableReport } = await import("../rem/scheduler.js");
       try {
-        const r = disableScheduler({ removeShim: !!opts.removeShim });
-        if (r.removed.length === 0) {
-          console.log(`(REM nightly scheduler was not installed on ${r.platform})`);
-          return;
-        }
-        console.log(`✅ REM nightly scheduler disabled (${r.platform})`);
-        console.log(`   Removed:`);
-        for (const p of r.removed) console.log(`     ${p}`);
-        if (r.unloadResult && r.unloadResult.code !== 0) {
-          console.log(`   Unload:      ${r.unloadCommand.join(" ")} → code ${r.unloadResult.code}`);
-          if (r.unloadResult.stderr) console.log(`     stderr: ${r.unloadResult.stderr.trim()}`);
-        }
-        console.log(`\nSnapshots at ~/.flair/snapshots/ and the audit log at`);
-        console.log(`~/.flair/logs/rem-nightly.jsonl are preserved.`);
+        const { lines, ok } = formatDisableReport(disableScheduler({ removeShim: !!opts.removeShim }));
+        for (const line of lines) console.log(line);
+        if (!ok) process.exit(1);
       } catch (err: any) {
         console.error(`Error: ${err.message}`);
         process.exit(1);

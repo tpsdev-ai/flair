@@ -150,6 +150,8 @@ function disableAndSweepScheduler(
   } catch {
     // File sweep below still runs — unload failure must not keep units on disk.
   }
+  // The same sweep removes the files that disable keeps while the driver may
+  // still run (flair#3618): a purge leaves no Flair file behind.
 
   for (const abs of paths) {
     rmPath(abs, removed, leftovers, displayUnderHome(homeDir, abs));

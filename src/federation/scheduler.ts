@@ -78,7 +78,6 @@ import {
   readTemplate,
   renderTemplateWith,
   writeFileWithDir,
-  interpretActiveResult,
   describeLoadFailure as describeLoadFailureFor,
   describeExitCode,
   resolveNodeBin,
@@ -86,7 +85,11 @@ import {
   formatFlairBinWarning,
   verifyFirstRun,
   probeUserLingerEnabled,
-  STATUS_CHECK_TIMEOUT_MS,
+  askServiceManager,
+  stopDriver,
+  formatDisableReport as formatDisableReportFor,
+  type DriverAnswer,
+  type StillRunning,
   type UserBusSessionFacts,
 } from "../lib/scheduler-platform.js";
 import { resolveHome } from "../lib/home.js";
@@ -237,6 +240,8 @@ export interface DisableResult {
   removed: string[];
   unloadCommand: string[];
   unloadResult?: { code: number | null; stdout: string; stderr: string };
+  /** Set when the driver may still run (flair#3618): nothing was removed. */
+  stillRunning?: StillRunning;
 }
 
 function detectPlatform(override?: SchedulerPlatform): SchedulerPlatform {
@@ -435,28 +440,32 @@ export function enableScheduler(opts: EnableOpts): EnableResult {
   };
 }
 
-/** Removes the scheduler entry. Peer records and sync history are untouched. */
+/**
+ * Stops the driver and removes the scheduler entry. When the driver may still
+ * run, every file stays and `stillRunning` says why (flair#3618). Peer records
+ * and sync history are untouched.
+ */
 export function disableScheduler(opts: DisableOpts = {}): DisableResult {
   const plat = detectPlatform(opts.platformOverride);
   const removed: string[] = [];
 
+  const shimPath = opts.shimPathOverride ?? SHIM_PATH_DEFAULT;
+  const stop = (unloadCommand: string[], schedulerFiles: string[]) => opts.skipUnload ? {} : stopDriver({
+    platform: plat, unloadCommand, checkCommand: activeCheckCommand(plat), stopCommand: stopCommand(plat), schedulerFiles, shimPath,
+  });
+
   if (plat === "darwin") {
     const plistPath = opts.launchdPlistOverride ?? LAUNCHD_PLIST_PATH;
     const unloadCommand = ["launchctl", "bootout", launchdDomain(), plistPath];
-    let unloadResult: DisableResult["unloadResult"];
+    const { unloadResult, stillRunning } = stop(unloadCommand, [plistPath]);
+    if (stillRunning) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
     if (existsSync(plistPath)) {
-      if (!opts.skipUnload) {
-        unloadResult = spawnReport(unloadCommand);
-      }
       rmSync(plistPath, { force: true });
       removed.push(plistPath);
     }
-    if (opts.removeShim) {
-      const shim = opts.shimPathOverride ?? SHIM_PATH_DEFAULT;
-      if (existsSync(shim)) {
-        rmSync(shim, { force: true });
-        removed.push(shim);
-      }
+    if (opts.removeShim && existsSync(shimPath)) {
+      rmSync(shimPath, { force: true });
+      removed.push(shimPath);
     }
     return { platform: plat, removed, unloadCommand, unloadResult };
   }
@@ -464,23 +473,30 @@ export function disableScheduler(opts: DisableOpts = {}): DisableResult {
   const timerPath = opts.systemdTimerOverride ?? SYSTEMD_TIMER_PATH;
   const servicePath = opts.systemdServiceOverride ?? SYSTEMD_SERVICE_PATH;
   const unloadCommand = ["systemctl", "--user", "disable", "--now", SYSTEMD_TIMER_UNIT];
-  let unloadResult: DisableResult["unloadResult"];
+  const { unloadResult, stillRunning } = stop(unloadCommand, [timerPath, servicePath]);
+  if (stillRunning) return { platform: plat, removed, unloadCommand, unloadResult, stillRunning };
   if (existsSync(timerPath) || existsSync(servicePath)) {
-    if (!opts.skipUnload) {
-      unloadResult = spawnReport(unloadCommand);
-      spawnReport(["systemctl", "--user", "daemon-reload"]);
-    }
+    if (!opts.skipUnload) spawnReport(["systemctl", "--user", "daemon-reload"]);
     if (existsSync(timerPath)) { rmSync(timerPath, { force: true }); removed.push(timerPath); }
     if (existsSync(servicePath)) { rmSync(servicePath, { force: true }); removed.push(servicePath); }
   }
-  if (opts.removeShim) {
-    const shim = opts.shimPathOverride ?? SHIM_PATH_DEFAULT;
-    if (existsSync(shim)) {
-      rmSync(shim, { force: true });
-      removed.push(shim);
-    }
+  if (opts.removeShim && existsSync(shimPath)) {
+    rmSync(shimPath, { force: true });
+    removed.push(shimPath);
   }
   return { platform: plat, removed, unloadCommand, unloadResult };
+}
+
+/** The `flair federation sync disable` report. `ok: false` means exit 1. */
+export function formatDisableReport(r: DisableResult): FormattedReport {
+  return formatDisableReportFor(r, {
+    title: "Federation sync driver",
+    disableCommand: "flair federation sync disable",
+    after: [
+      "Peers, keys and sync history are untouched. Nothing will sync until you",
+      "re-enable the driver or run `flair federation sync` by hand.",
+    ],
+  });
 }
 
 // ─── Status ─────────────────────────────────────────────────────────────────
@@ -491,10 +507,12 @@ export interface SchedulerStatus {
   installed: boolean;
   /**
    * Whether the service manager genuinely has the job loaded/active — NOT
-   * inferred from file presence (flair#850). `null` when the query itself was
-   * inconclusive or was explicitly skipped.
+   * inferred from file presence (flair#850), nor from its absence (flair#3618).
+   * `null` when the query itself was inconclusive or was explicitly skipped.
    */
   active: boolean | null;
+  /** Why the service manager gave no answer that can be read. */
+  activeReason?: string;
   /**
    * The interval read back OUT of the installed unit, not out of the caller's
    * flags — status must describe what is installed, not what someone meant to
@@ -514,6 +532,11 @@ export interface SchedulerStatusOpts {
   systemdServiceOverride?: string;
   /** Skip the launchctl/systemctl active-state query (testing). */
   skipActiveCheck?: boolean;
+  /**
+   * Do not ask the service manager when the scheduler files are not there:
+   * `active` is then `false`. For `flair doctor`, which reports on installed drivers.
+   */
+  onlyIfInstalled?: boolean;
 }
 
 function activeCheckCommand(plat: SchedulerPlatform): string[] {
@@ -523,10 +546,12 @@ function activeCheckCommand(plat: SchedulerPlatform): string[] {
   return ["systemctl", "--user", "is-active", SYSTEMD_TIMER_UNIT];
 }
 
-function queryActiveState(plat: SchedulerPlatform): boolean | null {
-  const [cmd, ...args] = activeCheckCommand(plat);
-  const r = spawnReport([cmd, ...args], STATUS_CHECK_TIMEOUT_MS);
-  return interpretActiveResult(plat, r.code, r.stdout, r.stderr);
+/** Stops the driver by its name, so it works without the driver's files. */
+function stopCommand(plat: SchedulerPlatform): string[] {
+  if (plat === "darwin") {
+    return ["launchctl", "bootout", `${launchdDomain()}/${LAUNCHD_LABEL}`];
+  }
+  return ["systemctl", "--user", "stop", SYSTEMD_TIMER_UNIT];
 }
 
 /**
@@ -550,15 +575,15 @@ export function schedulerStatus(opts: SchedulerStatusOpts = {}): SchedulerStatus
   const shimPath = opts.shimPathOverride ?? SHIM_PATH_DEFAULT;
 
   let schedulerPath: string;
-  let installed: boolean;
+  let schedulerFiles: string[];
   if (plat === "darwin") {
     schedulerPath = opts.launchdPlistOverride ?? LAUNCHD_PLIST_PATH;
-    installed = existsSync(schedulerPath);
+    schedulerFiles = [schedulerPath];
   } else {
     schedulerPath = opts.systemdTimerOverride ?? SYSTEMD_TIMER_PATH;
-    const servicePath = opts.systemdServiceOverride ?? SYSTEMD_SERVICE_PATH;
-    installed = existsSync(schedulerPath) && existsSync(servicePath);
+    schedulerFiles = [schedulerPath, opts.systemdServiceOverride ?? SYSTEMD_SERVICE_PATH];
   }
+  const installed = schedulerFiles.every((path) => existsSync(path));
 
   let intervalSeconds: number | null = null;
   if (installed) {
@@ -569,23 +594,24 @@ export function schedulerStatus(opts: SchedulerStatusOpts = {}): SchedulerStatus
     }
   }
 
-  let active: boolean | null;
-  if (!installed) {
-    active = false; // nothing written — definitely nothing active
-  } else if (opts.skipActiveCheck) {
-    active = null; // caller opted out — unknown, not a claim either way
+  const shimExists = existsSync(shimPath);
+  let answer: DriverAnswer;
+  if (opts.skipActiveCheck || (opts.onlyIfInstalled && !installed)) {
+    answer = { active: installed ? null : false }; // caller opted out
   } else {
-    active = queryActiveState(plat);
+    // Also without the scheduler files: a driver stays loaded when only its files go (flair#3618).
+    answer = askServiceManager(plat, activeCheckCommand(plat), schedulerFiles.some((path) => existsSync(path)) || shimExists);
   }
 
   return {
     platform: plat,
     installed,
-    active,
+    active: answer.active,
+    ...(answer.reason ? { activeReason: answer.reason } : {}),
     intervalSeconds,
     schedulerPath,
     shimPath,
-    shimExists: existsSync(shimPath),
+    shimExists,
   };
 }
 
@@ -609,6 +635,8 @@ export type DriverVerdict =
   | "driver-stalled"
   /** Unit files on disk, but the service manager does not have them loaded. */
   | "driver-inactive"
+  /** The service manager runs the driver, but its unit files are gone. */
+  | "driver-without-files"
   /** No managed driver — but syncs ARE landing, so something else drives it. */
   | "external-driver"
   /** No managed driver and nothing has synced. THE bug this issue is about. */
@@ -639,7 +667,7 @@ export interface DriverAssessmentInput {
 
 export interface DriverAssessment {
   verdict: DriverVerdict;
-  /** A Flair-managed driver is loaded in the service manager. */
+  /** The driver is loaded in the service manager, with or without its files. */
   driverActive: boolean;
   /** At least one peer was contacted inside the freshness window. */
   contactFresh: boolean;
@@ -680,7 +708,7 @@ export function assessDriver(input: DriverAssessmentInput): DriverAssessment {
   const haveContact = Number.isFinite(t);
   const contactAgeMs = haveContact ? input.now - t : Number.POSITIVE_INFINITY;
   const contactFresh = haveContact && contactAgeMs <= windowMs;
-  const driverActive = input.installed && input.active === true;
+  const driverActive = input.active === true;
   const agoText = haveContact ? `${humanAge(contactAgeMs)} ago` : "never";
   const everyText = input.intervalSeconds ? `every ${input.intervalSeconds}s` : "on its installed schedule";
 
@@ -691,9 +719,9 @@ export function assessDriver(input: DriverAssessmentInput): DriverAssessment {
   // that no peer was ever contacted.
   if (input.contactUnknown) {
     const driverText = driverActive
-      ? `active (${everyText})`
-      : input.installed && input.active === null
-        ? "installed, state unknown"
+      ? input.installed ? `active (${everyText})` : "active, but its files are missing"
+      : input.active === null
+        ? input.installed ? "installed, state unknown" : "not installed, state unknown"
         : input.installed
           ? "INSTALLED BUT NOT LOADED"
           : "NONE";
@@ -719,6 +747,32 @@ export function assessDriver(input: DriverAssessmentInput): DriverAssessment {
         `The scheduler unit is on disk, but querying the service manager was inconclusive, ` +
         `so whether it is actually loaded is unknown. Last peer contact: ${agoText}.`,
       remedy: "flair federation sync status",
+    };
+  }
+
+  // The same query without unit files: a driver that was installed before can
+  // still be loaded, so this is not "NONE" (flair#3618).
+  if (input.active === null) {
+    return {
+      ...base,
+      verdict: "unknown",
+      headline: "Sync driver: not installed, but its state could not be read",
+      detail:
+        `Querying the service manager was inconclusive, so a driver that was installed before may ` +
+        `still run. Last peer contact: ${agoText}.`,
+      remedy: "flair federation sync disable",
+    };
+  }
+
+  if (driverActive && !input.installed) {
+    return {
+      ...base,
+      verdict: "driver-without-files",
+      headline: "Sync driver: active, but its files are missing",
+      detail:
+        `The service manager runs the driver, but its scheduler files are missing under this home: ` +
+        `another Flair installation can own it, or they were deleted. Last peer contact: ${agoText}.`,
+      remedy: "flair federation sync disable",
     };
   }
 
@@ -918,7 +972,7 @@ export function formatStatusReport(s: SchedulerStatus, a: DriverAssessment): For
   const activeTxt = s.active === true ? "yes" : s.active === false ? "no" : "unknown";
   const lines = [
     `Federation sync driver (${s.platform}):`,
-    `  Active:      ${activeTxt}`,
+    `  Active:      ${activeTxt}${s.activeReason ? ` (${s.activeReason})` : ""}`,
     `  Installed:   ${s.installed ? "yes" : "no"}`,
     `  Interval:    ${s.intervalSeconds ? `every ${s.intervalSeconds}s` : "—"}`,
     `  Scheduler:   ${s.schedulerPath}`,
@@ -933,7 +987,7 @@ export function formatStatusReport(s: SchedulerStatus, a: DriverAssessment): For
   }
   // Status is informational — it does not itself signal process failure.
   // `ok` reflects only whether the headline claims a working driver.
-  return { lines, ok: a.verdict !== "driver-stalled" && a.verdict !== "driver-inactive" && a.verdict !== "no-driver" };
+  return { lines, ok: a.verdict !== "driver-stalled" && a.verdict !== "driver-inactive" && a.verdict !== "driver-without-files" && a.verdict !== "no-driver" };
 }
 
 // ─── runtime re-point (flair#2034 §2) ───────────────────────────────────────

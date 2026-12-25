@@ -73,14 +73,14 @@ export function spawnReport(cmd: string[], timeoutMs: number = SPAWN_TIMEOUT_MS)
  * probe. Shared by the sync (CLI) and async (server) callers of both
  * schedulers.
  *
- * - true  — the service manager confirms the job is loaded/active.
- * - false — confirmed NOT active. This includes the "no session bus" case
- *   (flair#850): when `systemctl --user` can't reach a bus, it fails
- *   before printing a status word ("Failed to connect to bus: No medium
- *   found") — but nothing CAN be running without a bus, so `false` is the
- *   honest answer, not "unknown".
- * - null  — genuinely inconclusive (the command itself couldn't run at
- *   all — e.g. the binary is missing — with no output to interpret).
+ * - true  — the service manager says that the job is loaded/active.
+ * - false — it says that the job is NOT: "Could not find service" from
+ *   launchctl, "inactive" or "failed" from systemctl.
+ * - null  — no answer that can be read: the command is missing, did not end in
+ *   time, or failed for another reason. "Failed to connect to bus" is one of
+ *   those (flair#3618): with lingering on, the user's timers run while a session
+ *   without the user-bus environment gets that error (flair#1107). It is never
+ *   `true` (flair#850).
  */
 export function interpretActiveResult(
   plat: SchedulerPlatform,
@@ -88,17 +88,150 @@ export function interpretActiveResult(
   stdout: string,
   stderr: string,
 ): boolean | null {
-  const noOutput = !stdout.trim() && !stderr.trim();
+  if (code === null) return null;
   if (plat === "darwin") {
     if (code === 0) return true;
-    if (code === null && noOutput) return null; // spawn itself failed — inconclusive
-    return false; // launchctl ran and reported not-loaded
+    return /could not find service/i.test(`${stdout}\n${stderr}`) ? false : null;
   }
   const out = stdout.trim();
   if (out === "active" || out === "activating") return true;
-  if (out === "inactive" || out === "failed" || out === "unknown") return false;
-  if (code === null && noOutput) return null; // spawn itself failed — inconclusive
-  return false; // covers the no-bus case: empty stdout, nonzero/failed exit
+  return out === "inactive" || out === "failed" ? false : null;
+}
+
+// ─── asking for a driver, and stopping it (flair#3618) ──────────────────────
+
+/** What the service manager says about one driver. */
+export interface DriverAnswer {
+  /** See interpretActiveResult(). */
+  active: boolean | null;
+  /** For `active: null`: why there is no answer. */
+  reason?: string;
+}
+
+/**
+ * Asks the service manager whether a driver is active.
+ *
+ * `everInstalled` is false where no scheduler file and no shim is on disk. A
+ * machine like that can have no service manager at all (a container, CI), and
+ * "no answer" is then not an open question: no driver was installed. The shim
+ * counts because it can be there without the scheduler files: `disable` leaves
+ * it in place. A readable answer always wins.
+ */
+export function askServiceManager(plat: SchedulerPlatform, checkCommand: string[], everInstalled: boolean): DriverAnswer {
+  const r = spawnReport(checkCommand, STATUS_CHECK_TIMEOUT_MS);
+  const active = interpretActiveResult(plat, r.code, r.stdout, r.stderr);
+  if (active !== null) return { active };
+  if (!everInstalled) return { active: false };
+  const said = `${r.stderr}\n${r.stdout}`.trim().replace(/\s*\n\s*/g, " ").slice(0, 300);
+  return {
+    active,
+    reason: r.code === null
+      ? `${checkCommand[0]} is missing, or gave no answer within ${STATUS_CHECK_TIMEOUT_MS / 1000} s`
+      : said || `exit code ${r.code} without a message`,
+  };
+}
+
+/** A driver that `disable` could not show to be stopped. Nothing was removed. */
+export interface StillRunning extends DriverAnswer {
+  checkCommand: string[];
+  /** Stops the driver by its name, so it works without the driver's files. */
+  stopCommand: string[];
+  /** The driver's files on disk, the shim included. All are left in place. */
+  kept: string[];
+}
+
+/**
+ * Stops a driver before its files are removed. The files may go only when
+ * `stillRunning` is absent: the stop command succeeded, or the service manager
+ * says that the driver is not active (flair#3618).
+ *
+ * Without scheduler files there is nothing that this installation can stop, so
+ * an active driver is reported and not touched: a job of the same name can
+ * belong to an installation that keeps its files elsewhere.
+ */
+export function stopDriver(opts: {
+  platform: SchedulerPlatform;
+  unloadCommand: string[];
+  checkCommand: string[];
+  stopCommand: string[];
+  schedulerFiles: string[];
+  shimPath: string;
+}): { unloadResult?: SpawnReport; stillRunning?: StillRunning } {
+  const unloadResult = opts.schedulerFiles.some((path) => existsSync(path)) ? spawnReport(opts.unloadCommand) : undefined;
+  if (unloadResult?.code === 0) return { unloadResult };
+  // Each of these files alone makes a missing answer "may still run", so the report names them all.
+  const kept = [...opts.schedulerFiles, opts.shimPath].filter((path) => existsSync(path));
+  const answer = askServiceManager(opts.platform, opts.checkCommand, kept.length > 0);
+  if (answer.active === false) return { unloadResult };
+  return { unloadResult, stillRunning: { ...answer, checkCommand: opts.checkCommand, stopCommand: opts.stopCommand, kept } };
+}
+
+/** What `disable` did, for the report. Both schedulers' DisableResult has this shape. */
+export interface DisableOutcome {
+  platform: SchedulerPlatform;
+  removed: string[];
+  unloadCommand: string[];
+  unloadResult?: SpawnReport;
+  stillRunning?: StillRunning;
+}
+
+/**
+ * The report of a `disable` command. `ok: false` means that the caller exits 1:
+ * the driver may still run. `after` is what each scheduler adds on success.
+ */
+export function formatDisableReport(
+  r: DisableOutcome,
+  text: { title: string; disableCommand: string; after: string[] },
+): { lines: string[]; ok: boolean } {
+  const failedUnload = r.unloadResult && r.unloadResult.code !== 0 ? r.unloadResult : undefined;
+  const unload = (note: string): string[] => failedUnload
+    ? [
+      `   Unload:      ${r.unloadCommand.join(" ")} → code ${failedUnload.code}${note}`,
+      ...(failedUnload.stderr.trim() ? [`     stderr: ${failedUnload.stderr.trim()}`] : []),
+    ]
+    : [];
+
+  const s = r.stillRunning;
+  if (s) {
+    const lines = [
+      `⚠️  ${text.title} NOT disabled (${r.platform}): it ${s.active ? "is still loaded" : "may still run"}`,
+      ...unload(""),
+      `   Checked:     ${s.checkCommand.join(" ")} → ${s.active ? "loaded" : `no answer that can be read (${s.reason ?? "unknown"})`}`,
+      ...(r.unloadResult ? [] : [
+        `   No scheduler file of this driver is under this home.`,
+        `   If another Flair installation owns the driver, leave it running. If not, stop it.`,
+      ]),
+      ...(s.kept.length > 0 ? [`   Kept:`, ...s.kept.map((p) => `     ${p}`)] : []),
+      `   Stop it:     ${s.stopCommand.join(" ")}`,
+      "",
+    ];
+    const noBus = r.platform === "linux" && /failed to connect to bus/i.test(s.reason ?? "");
+    const remedy = noBus
+      ? describeLoadFailure(r.platform, { code: null, stderr: s.reason ?? "" }, text.disableCommand, { lingerEnabled: probeUserLingerEnabled() })
+      : null;
+    lines.push(remedy
+      ? `   ${remedy}`
+      : `   Then run \`${text.disableCommand}\` again${r.unloadResult ? ": it removes the scheduler files once the driver is not active" : ""}.`);
+    if (s.active === null) {
+      lines.push(`   On a machine without a service manager nothing runs the driver: delete the kept files by hand.`);
+    }
+    return { lines, ok: false };
+  }
+
+  if (r.removed.length === 0) {
+    return { lines: [`(${text.title} was not installed on ${r.platform})`], ok: true };
+  }
+  return {
+    lines: [
+      `✅ ${text.title} disabled (${r.platform})`,
+      `   Removed:`,
+      ...r.removed.map((p) => `     ${p}`),
+      ...unload("; the driver was not active"),
+      "",
+      ...text.after,
+    ],
+    ok: true,
+  };
 }
 
 /**

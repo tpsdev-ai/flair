@@ -1,0 +1,6 @@
+- **`flair federation sync disable` and `flair rem nightly disable` keep the driver's files and exit 1 while the driver may still run.** ([#3618](https://github.com/tpsdev-ai/flair/issues/3618))
+  When the stop command fails, they ask the service manager. Only the answer that the driver is not active counts as stopped. If the driver may still run, they print what to do next.
+
+  `flair federation sync status` and `flair rem nightly status` ask the service manager also when no scheduler file is there, and show a driver that is active without its files. `flair federation status` does the same for a local instance whose peers it can read.
+
+  > **Heads-up:** both `disable` commands exit 1 and remove nothing when the driver is still loaded. They do the same when a file of the driver is on disk, the driver was not stopped, and the service manager gives no answer that can be read, for example `systemctl --user` without a user bus. The shim that an earlier `disable` left counts as such a file. The report lists the files, to delete by hand where no service manager exists. Without such an answer, `flair doctor` can warn about an installed driver where it counted an issue, and exit 0 where it exited 1.
