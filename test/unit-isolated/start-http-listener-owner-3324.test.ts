@@ -47,6 +47,7 @@ const {
   setHttpListenerOwnerReadForTests,
   setHttpListenerOwnerConnectForTests,
 } = await import("../../src/lib/http-listener-owner.ts");
+const { skillSeedPendingPath } = await import("../../src/lib/skill-seed-pending.ts");
 const { bindCli: bindServiceCli, register: registerService } = await import("../../src/commands/service.ts");
 const cli = await import("../../src/cli.ts");
 
@@ -410,6 +411,7 @@ function bindStartDeps(
     writeDaemonSidecar: (...args: any[]) => any;
     waitForHealth: (...args: any[]) => Promise<void>;
     readyOpsSocketPosture?: (dataDir: string) => void;
+    [other: string]: unknown;
   },
 ) {
   bindServiceCli({
@@ -435,7 +437,7 @@ function bindStartDeps(
     observeLaunchdLoadability: () => ({ state: "available" }),
     observeLaunchdManagement: () => ({ state: "no-service", detail: "not checked" }),
     probeHealth: async () => ({ kind: "refused" }),
-    readyOpsSocketPosture: deps.readyOpsSocketPosture ?? (() => {}),
+    readyOpsSocketPosture: () => {},
     readLaunchdJobPid: () => null,
     recordManagedStartSidecar: async () => ({ recorded: false, pid: null, confirmation: "foreign", detail: "unused" }),
     resolveHarperBin: () => ({ path: "/fake/harper.js", searched: [] }),
@@ -449,11 +451,10 @@ function bindStartDeps(
     stampEngineVersionIfRunning: () => {},
     verifyHttpListenerOwnershipAfterStart: (p: number, d: string, ownPid: number | null) =>
       cli.verifyHttpListenerOwnershipAfterStart(p, d, ownPid),
-    waitForHealth: deps.waitForHealth,
     waitForProcessExit: async () => {},
-    writeDaemonSidecar: deps.writeDaemonSidecar,
     LEGACY_LAUNCHD_LABEL: "ai.tpsdev.flair.legacy",
     STARTUP_TIMEOUT_MS: 1_000,
+    ...deps,
   } as never);
 }
 
@@ -538,6 +539,173 @@ for (const [label, corrects] of [["corrects", true], ["cannot correct", false]] 
     }
   }, 20_000);
 }
+
+const NOT_RUNNING_EVIDENCE = {
+  dataDirUnsafe: null, pidfile: { kind: "absent" }, pidLiveness: null, identity: { kind: "none" }, health: { kind: "refused" },
+};
+const TIMEOUT_TEXT = "Flair failed to start within timeout. Check logs in ";
+let evidenceReads = 0;
+/** Each step of a direct start that can fail, what it prints, and whether that is a timeout. */
+const FAILING_STEPS: Array<{ step: string; seedPending?: true; deps: Record<string, unknown>; prints: string }> = [
+  {
+    step: "a health wait that runs out",
+    deps: { STARTUP_TIMEOUT_MS: 150, waitForHealth: cli.waitForHealth },
+    prints: TIMEOUT_TEXT,
+  },
+  {
+    step: "an invalid FLAIR_SOCKET_GROUP",
+    deps: { readyOpsSocketPosture: (dir: string) => cli.applyOpsSocketPosture({ socketPath: join(dir, "operations-server"), group: "no such group" }) },
+    prints: "❌ Invalid FLAIR_SOCKET_GROUP 'no such group': group names must match ",
+  },
+  {
+    step: "the engine stamp",
+    deps: { stampEngineVersionIfRunning: () => { throw new Error("fixture stamp failure"); } },
+    prints: "❌ fixture stamp failure",
+  },
+  {
+    step: "the evidence for a pending skill seed",
+    seedPending: true,
+    deps: {
+      gatherDaemonEvidence: async () => {
+        evidenceReads += 1;
+        if (evidenceReads > 1) throw new Error("fixture evidence failure");
+        return NOT_RUNNING_EVIDENCE;
+      },
+    },
+    prints: "❌ fixture evidence failure",
+  },
+  {
+    step: "a pending skill seed without a proven server",
+    seedPending: true,
+    deps: {},
+    prints: "❌ Flair answered health, but this start did not prove the serving process",
+  },
+];
+for (const [index, { step, seedPending, deps, prints }] of FAILING_STEPS.entries()) {
+  test(`service direct start names ${step} in its own words, exits 1 and still writes the record`, async () => {
+    spawnState.pid = process.pid;
+    evidenceReads = 0;
+    const dataDir = join(tempDir("sd-step"), "data");
+    mkdirSync(dataDir, { mode: 0o700 });
+    // The pid appears during the health wait, so only the last attempt can write the record.
+    const becomeReady = () => writeFileSync(join(dataDir, "hdb.pid"), `${process.pid}\n`, { mode: 0o600 });
+    if (seedPending) writeFileSync(skillSeedPendingPath(dataDir), "");
+    const port = 19962 + index;
+    bindStartDeps(dataDir, port, {
+      writeDaemonSidecar: (d, p, httpPort) => realSidecar.publishDaemonSidecar(d, p, httpPort, { flairVersion: "9.9.9" }),
+      waitForHealth: async () => becomeReady(),
+      ...deps,
+    });
+    globalThis.fetch = (async () => { becomeReady(); return new Response("", { status: 503 }); }) as unknown as typeof fetch;
+    setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
+    setHttpListenerOwnerConnectForTests(async () => "refused");
+    const errors: string[] = [];
+    const exitCodes: unknown[] = [];
+    const originalError = console.error;
+    const realExit = process.exit;
+    console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+    process.exit = ((code?: number) => {
+      exitCodes.push(code);
+      throw new Error("fixture exit");
+    }) as never;
+    try {
+      const program = new Command();
+      registerService(program);
+      await expect(program.parseAsync(["start"], { from: "user" })).rejects.toThrow("fixture exit");
+    } finally {
+      process.exit = realExit;
+      console.error = originalError;
+    }
+    expect(errors[0]).toStartWith(prints === TIMEOUT_TEXT ? `❌ ${TIMEOUT_TEXT}${join(dataDir, "harper.log")}` : prints);
+    if (prints !== TIMEOUT_TEXT) expect(errors.join("\n")).not.toContain("timeout");
+    expect(exitCodes[0]).toBe(1);
+    expect(cli.readSidecar(dataDir)).toMatchObject({ kind: "present", pid: process.pid, port });
+  }, 20_000);
+}
+
+const unconfirmed = async () => ({ recorded: false, confirmation: "flair", detail: "fixture: not confirmed" });
+/** What `flair start` under launchd does when one step fails: `fallsBack` names the steps up to the owner check. */
+const LAUNCHD_STEPS: Array<{ step: string; fallsBack: boolean; deps: Record<string, unknown>; error: string }> = [
+  { step: "the load", fallsBack: true, deps: { ensureLaunchdServiceLoaded: () => { throw new Error("fixture load failure"); } }, error: "fixture load failure" },
+  { step: "the health wait", fallsBack: true, deps: { recordManagedStartSidecar: async () => { throw new Error("fixture health failure"); } }, error: "fixture health failure" },
+  { step: "the owner check", fallsBack: true, deps: { verifyHttpListenerOwnershipAfterStart: async () => { throw new Error("fixture check failure"); } }, error: "fixture check failure" },
+  { step: "the socket posture", fallsBack: false, deps: { readyOpsSocketPosture: () => { throw new Error("fixture posture failure"); } }, error: "fixture posture failure" },
+  { step: "the engine stamp", fallsBack: false, deps: { stampEngineVersionIfRunning: () => { throw new Error("fixture stamp failure"); } }, error: "fixture stamp failure" },
+  {
+    step: "the report on an unconfirmed process",
+    fallsBack: false,
+    deps: { recordManagedStartSidecar: unconfirmed, observeLaunchdManagement: () => { throw new Error("fixture report failure"); } },
+    error: "fixture report failure",
+  },
+];
+async function launchdStart(port: number, deps: Record<string, unknown>, prepare?: (dataDir: string) => void) {
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  const home = tempDir("launchd-step");
+  const dataDir = join(home, "data");
+  mkdirSync(dataDir, { mode: 0o700 });
+  prepare?.(dataDir);
+  const plistPath = join(home, "job.plist");
+  writeFileSync(plistPath, "<plist></plist>");
+  const fallbacks: string[] = [];
+  const noDirectStart = () => { throw new Error("a direct start must not run"); };
+  bindStartDeps(dataDir, port, {
+    writeDaemonSidecar: noDirectStart,
+    waitForHealth: noDirectStart,
+    resolveLaunchdLabel: () => ({ label: "unused", plistPath, isLegacy: false }),
+    recordManagedStartSidecar: async () => ({ recorded: true, pid: process.pid, detail: "fixture" }),
+    readLaunchdJobPid: () => process.pid,
+    afterFailedLaunchdAttempt: (_actor: string, _label: string, _labels: string[], err: Error) => {
+      fallbacks.push(err.message);
+      return { lines: ["fixture fallback"], directStart: false };
+    },
+    ...deps,
+  });
+  setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
+  setHttpListenerOwnerConnectForTests(async () => "refused");
+  const errors: string[] = [];
+  const exitCodes: unknown[] = [];
+  const originalError = console.error;
+  const realExit = process.exit;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  process.exit = ((code?: number) => {
+    exitCodes.push(code);
+    throw new Error("fixture exit");
+  }) as never;
+  try {
+    const program = new Command();
+    registerService(program);
+    await program.parseAsync(["start"], { from: "user" }).catch((err) => { if (err.message !== "fixture exit") throw err; });
+  } finally {
+    process.exit = realExit;
+    console.error = originalError;
+  }
+  return { errors, exitCodes, fallbacks };
+}
+for (const [index, { step, fallsBack, deps, error }] of LAUNCHD_STEPS.entries()) {
+  test(`launchd start: an error in ${step} ${fallsBack ? "goes to the fallback" : "leaves the job loaded, names itself and exits 1"}`, async () => {
+    expect(await launchdStart(19970 + index, deps)).toEqual({
+      errors: [fallsBack ? "fixture fallback" : `❌ ${error}\n   The launchd job stays loaded.`],
+      exitCodes: [1],
+      fallbacks: fallsBack ? [error] : [],
+    });
+  }, 20_000);
+}
+
+test("launchd start: a skill seed that fails is a warning, and the job stays loaded", async () => {
+  const savedPass = process.env.FLAIR_ADMIN_PASS;
+  process.env.FLAIR_ADMIN_PASS = "fixture";
+  globalThis.fetch = (async () => { throw new Error("fixture seed failure"); }) as unknown as typeof fetch;
+  try {
+    const { errors, exitCodes, fallbacks } = await launchdStart(19976, {}, (dataDir) => writeFileSync(skillSeedPendingPath(dataDir), ""));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toStartWith("⚠️  Flair started, but the using-flair skill seed is still pending: ");
+    expect(errors[0]).toContain("fixture seed failure");
+    expect({ exitCodes, fallbacks }).toEqual({ exitCodes: [], fallbacks: [] });
+  } finally {
+    if (savedPass === undefined) delete process.env.FLAIR_ADMIN_PASS;
+    else process.env.FLAIR_ADMIN_PASS = savedPass;
+  }
+}, 20_000);
 
 test("service direct start publishes after a rejecting health wait and reports the start failure", async () => {
   spawnState.pid = process.pid;
