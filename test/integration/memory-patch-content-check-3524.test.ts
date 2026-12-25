@@ -389,6 +389,19 @@ describe("in strict mode", () => {
     expect(await stored(first.id)).toEqual(before);
   }, 60_000);
 
+  test("a skill: a write under the id of a removed version that would take over a flagged summary from the live one is refused, and the live one stays", async () => {
+    for (const [method, path] of [["POST", "/Memory"], ["PUT", "/Memory/"], ["POST", "/FeedMemories"]] as const) {
+      const first = await fed(skill());
+      const live = await fed({ id: first.id, tags: ["skill"], summary: "a clean summary" });
+      await ops({ operation: "update", table: "Memory", records: [{ id: live.id, summary: FLAGGED }] });
+      await ops({ operation: "delete", table: "Memory", ids: [first.id] });
+      const before = await stored(live.id);
+      expect(await send(owner, method, method === "PUT" ? path + first.id : path, { agentId: owner.id, ...skill({ id: first.id }) }), `${method} ${path}`)
+        .toMatchObject({ status: 400, body: { error: "content_safety_violation", flags: ["prompt_injection"] } });
+      expect(await stored(live.id), `${method} ${path}`).toEqual(before);
+    }
+  }, 60_000);
+
   test("a skill of another agent: without a write grant the answer is the 403, whatever its text is", async () => {
     for (const content of [FLAGGED, "a clean procedure", ""]) {
       const theirs = await seed({ ...skill({ content }), agentId: other.id, visibility: "private", durability: "persistent" });
