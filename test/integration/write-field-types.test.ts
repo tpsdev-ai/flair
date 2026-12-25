@@ -139,7 +139,7 @@ const tables: Record<string, { body: (who: string, id: string) => Record<string,
   // A direct PUT or PATCH is an administrator's; a client's POST is checked by its signature.
   Message: { writer: "admin", body: (from, id) => ({ id, from, to: other.id, seq: 1, kind: "message", body: "a text", createdAt: PAST }) },
   MemoryUsage: { writer: "admin", body: (agentId, id) => ({ id, agentId, memoryId: "m1", createdAt: PAST }) },
-  // Only a client's PATCH of its own row: the other verbs are an administrator's and are not checked before the commit.
+  // Only PATCH: the other verbs are an administrator's and are not checked before the commit.
   Agent: { verbs: ["PATCH"], id: (who) => who, body: (id) => ({ id, name: id, displayName: "a name" }) },
 };
 const body = (table: string, id: string) => tables[table].body(owner.id, id);
@@ -296,7 +296,7 @@ describe("what Flair's own clients send is stored", () => {
       for (const value of list ? [["m1", "m2"], [], null] : []) {
         expect((await written("admin", "PATCH", table, id, { [list!]: value }))[list!], list).toEqual(value);
       }
-      // A client without whole numbers of 64 bits sends one as text.
+      // A whole number may come as text.
       if (table === "Presence") expect(await written("admin", "PATCH", table, id, { lastHeartbeatAt: "1790000000001" })).toMatchObject({ lastHeartbeatAt: 1_790_000_000_001 });
     }, 60_000);
   }

@@ -62,10 +62,9 @@ Flair is a Harper application. Two things become HTTP paths:
      the write commits. `/FeedMemories` has its own answer, described below.
    - **Who:** agents and administrators. Without valid credentials the answer
      stays 401 or 403.
-   - **What comes first:** for an agent, a refusal of the address, such as for
-     another agent's row or a collection `PUT`. On `PATCH /Agent` also the one of
-     `status`, and of a change of the administrator role. Any other refusal of the
-     handler comes after this check, such as for a body that names another owner.
+   - **What comes first:** an agent that addresses another agent's row, or sends a
+     `PUT` to a collection, gets the refusal for that, also with a wrong type. If
+     there are other reasons to refuse the write, the answer may name any of them.
    - **Which fields:** the declared ones, also one that the server sets itself,
      such as `updatedAt`. In a list, one such record refuses the whole request.
      An object, also Harper's `{"__op__": "add", "value": 1}`, fits only a field
