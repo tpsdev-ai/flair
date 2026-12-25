@@ -222,7 +222,7 @@ Before its first write, restore reads each archived agent from the target and pr
 
 | The target holds | Restore |
 |---|---|
-| no agent with the id | creates the agent from the archived row, with its public key; an active agent then signs in with its private key again |
+| no agent with the id | creates the agent from the archived row; an active agent with a stored Ed25519 public key can then sign in with the matching private key |
 | the agent, with the archived public key | updates the row to the archived one and keeps the stored `createdAt`; a row that already equals the archive is not written |
 | the agent, with another public key | does not write the row and names the agent; the archived Souls and Memories are written, and then belong to the agent with the stored key |
 | the agent, with no key yet (`pending`), and the archive has one | the same; for the archived key, run `flair agent remove <id> --keep-keys` and restore again (the removal also deletes Memories and Souls that the archive does not hold); for a new key, run `flair agent rotate-key <id>` |

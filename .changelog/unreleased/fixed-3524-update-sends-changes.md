@@ -1,4 +1,4 @@
-- **A change that another client makes to other fields of a memory while an ordinary `memory_update` runs stays.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+- **An ordinary `memory_update` keeps the visibility, tags, archive state, metadata and usage count that another client stores while it runs.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
   The tool, and `memory.update()` of `@tpsdev-ai/flair-client`, now send only what the caller changes. So does openclaw-flair when it closes a superseded memory. `memory_basement` and `memory_restore` of the built-in `/mcp` server now run `POST /MemoryArchive`, which takes an optional `claimedClient`. The whole memory is still sent for a skill, for an update with a host source, and by `memory.update()` to a server whose `GET /Health` does not list `memory-patch-content-safety` or does not answer 200.
 
   > **Heads-up:** the result of `memory.update()` names `visibility` only when it was sent
