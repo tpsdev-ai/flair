@@ -18,7 +18,7 @@ import { ownerChangedRefusal } from "./owner-delete-recheck.js";
 import { applyFederationBookkeeping, applyOriginatorInstanceId, dropClientFederationBookkeeping, keepStoredOriginator, resolveStoredRow, stampOriginatorOnCreate } from "./originator-instance.js";
 import { getEmbedding, getModelId } from "./embeddings-provider.js";
 import { isEmbeddingSpaceUniform, noteWriteStamp } from "./embedding-space-guard.js";
-import { scanFields, isStrictMode } from "./content-safety.js";
+import { refuseUnsafeText } from "./content-safety.js";
 import { invalidEntitiesResponse } from "./entity-vocab.js";
 import { checkRateLimit, rateLimitResponse } from "./rate-limiter.js";
 import { resolveAllowedOwners } from "./memory-read-scope.js";
@@ -99,7 +99,7 @@ import type { PointerRow } from "./host-source-visibility.js";
 import { refuseStaleClientWrite, stripClientVersionPassthrough } from "./client-version-gate.js";
 import { refuseReservedSeedWrite, reservedSeedWriteDenial, reservedSeedSubjectDenial, isReservedSeedId, writeTargetIds } from "./seed-reservation.js";
 import { refuseContentSuffixId, refuseMemoryAttributeAddress, refuseSupersedesAttributeAddress, resolveMemoryReferenceId, supersedesTargetMissing, supersedesTargetUnreadable, memoryAttributeSuffixDenial } from "./memory-id-guard.js";
-import { guardObjectBody } from "./object-body-guard.js";
+import { guardObjectBody, refuseObjectFields } from "./object-body-guard.js";
 
 /** flair#1940 A1' — a named 400 for an invalid host pointer (reject, never
  *  truncate). Same shape the pre-A1' inline checks returned. */
@@ -464,6 +464,19 @@ function patchDeclaredFields(content: any): string[] {
 
 function sameDeclaredField(stored: unknown, declared: unknown): boolean {
   return isDeepStrictEqual(stored, declared);
+}
+
+/** Queue the citations of a committed write (flair#744) to run once its id's lock
+ *  is released. A failure is logged and does not change the answer. */
+function queueCitations(verb: string, afterRelease: Array<() => Promise<void>>, ctx: any, auth: AgentAuthVerdict, usedMemoryIds: unknown): void {
+  if (usedMemoryIds === undefined) return;
+  afterRelease.push(async () => {
+    try {
+      await recordCitations(ctx, auth, usedMemoryIds, new Date().toISOString());
+    } catch (err) {
+      console.error("Memory.%s: citation recording failed (write already committed)", verb, err);
+    }
+  });
 }
 
 async function pausePostVerification(skill: boolean): Promise<void> {
@@ -3055,19 +3068,8 @@ export class Memory extends (databases as any).flair.Memory {
 
     // Content safety scan — covers content + summary (defense-in-depth for
     // agent-set summaries).
-    if (content.content || content.summary) {
-      const safety = scanFields(content, ["content", "summary"]);
-      if (!safety.safe) {
-        if (isStrictMode()) {
-          return new Response(JSON.stringify({
-            error: "content_safety_violation",
-            flags: safety.flags,
-            message: "Content flagged for potential prompt injection. Set FLAIR_CONTENT_SAFETY=warn to allow with tagging.",
-          }), { status: 400, headers: { "Content-Type": "application/json" } });
-        }
-        content._safetyFlags = safety.flags;
-      }
-    }
+    const unsafe = refuseUnsafeText(content);
+    if (unsafe) return unsafe;
 
     // ── flair#1542: SkillScan gate BEFORE the embed ──
     // Every skill-tagged write is statically scanned (shell/network/fs/env/
@@ -3328,15 +3330,7 @@ export class Memory extends (databases as any).flair.Memory {
 
     // flair#744: queue citation-on-write for post() (flair#2858).
     // A completed credit error is logged without changing the response payload.
-    if (usedMemoryIds !== undefined) {
-      afterRelease.push(async () => {
-        try {
-          await recordCitations(ctx, auth, usedMemoryIds, new Date().toISOString());
-        } catch (err) {
-          console.error("Memory.post: citation recording failed", err);
-        }
-      });
-    }
+    queueCitations("post", afterRelease, ctx, auth, usedMemoryIds);
 
     return buildWriteResponse(content, result, dedupMatch, redactedValues, postStaged, postRowId);
   }
@@ -3354,19 +3348,21 @@ export class Memory extends (databases as any).flair.Memory {
     const uncloneable = uncloneableWriteBodyResponse(content);
     if (uncloneable) return uncloneable;
     const phase = isReembedPatch(content) ? "patch-reembed" : "patch";
+    const afterRelease: Array<() => Promise<void>> = [];
     const outcome = await repeatChangedWrite("PATCH", ids[0], content, replayWriteBody(content), (body, basis) => withMemoryWriteLock(memoryWriteLockStore(), ids, async () => {
-      const result = await this.patchLocked(body, query, undefined, basis);
+      const result = await this.patchLocked(body, query, undefined, basis, afterRelease);
       // Test-only: the verb body has returned and the lock is still held. A body
       // that owned its transaction has committed it.
       const committed = txnPausePoint("memory-patch-committed");
       if (committed) await committed;
       return result;
     }, { phase }));
-    if (outcome.kind === "done") return outcome.value;
-    return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
+    if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
+    await this.drainAfterRelease(afterRelease);
+    return outcome.value;
   }
 
-  private async patchLocked(content: any, query?: any, checked?: unknown, basis?: RepeatBasis) {
+  private async patchLocked(content: any, query?: any, checked?: unknown, basis?: RepeatBasis, afterRelease: Array<() => Promise<void>> = []) {
     // flair#2478 part 3a: a checked write (patchMemoryWithLock) joins its locked
     // transaction; the ordinary verb passes no entry.
     const locked = takeCheckedEntry(checked);
@@ -3425,6 +3421,9 @@ export class Memory extends (databases as any).flair.Memory {
     // Pinned by test/unit/memory-host-source.test.ts (r20-patch) — RED if this
     // guard call is removed.
     extractPointerInputs(content);
+    // As in put(): the citations leave the body here; a checked write takes none.
+    const usedMemoryIds = content.usedMemoryIds;
+    if (locked && usedMemoryIds !== undefined) throw uncheckedBodyRefusal("citation-on-write");
     stripUndeclaredMemoryAttributes(content);
     // A1-iv item 3: strip server-stamped fields on patch too (a PATCH body may
     // not set instanceToken or provenance; the stored values stand, except that
@@ -3436,6 +3435,12 @@ export class Memory extends (databases as any).flair.Memory {
     // engine returns no vector), or the re-embed writes one with its vector. A
     // PATCH that supplies its own vector retains the stored hash beside it.
     delete content.embeddedContentHash;
+    // The server sets the result of the content check and the time of the write.
+    delete content._safetyFlags;
+    delete content.updatedAt;
+    // Only `meta` holds an object. A caller's `embedding` has a rule of its own (discardSuppliedVector, below).
+    const nested = refuseObjectFields(content, ["meta", "embedding"]);
+    if (nested) return nested;
     const declaredFields = patchDeclaredFields(content);
     // flair#2478 slice 1 — the ordinary PATCH runs in ONE owned transaction whose
     // FIRST operation is the authoritative stored read; the read, the decision
@@ -3578,6 +3583,12 @@ export class Memory extends (databases as any).flair.Memory {
       }
       const skillDenial = rejectSkillWritePath(content) ?? rejectSkillWritePath(existingForSkill);
       if (skillDenial) return skillDenial;
+      // A PATCH that names the text or the summary, also to clear it, checks both
+      // as this run stores them. One that names neither leaves the stored flags.
+      if (content.content !== undefined || content.summary !== undefined) {
+        const unsafe = refuseUnsafeText(content, existingForSkill);
+        if (unsafe) return unsafe;
+      }
       // ── flair#1960 r2: a SEMANTIC patch re-stamps provenance ────────────────
       // patch() strips a caller-supplied `provenance` (above) so a body can never
       // SET a `verified.*` field, but stripping alone would leave the STORED blob
@@ -3672,7 +3683,6 @@ export class Memory extends (databases as any).flair.Memory {
         // flair#2465: the refreshed vector gets a newly computed hash of the text
         // it embedded (null for an empty owner).
         body.embeddedContentHash = computed ? (embeddedTextHash({ ...(existingForSkill ?? {}), ...body }) ?? null) : null;
-        body.updatedAt = new Date().toISOString();
         return null;
       };
       const readField = vectorFieldOver(existingForSkill);
@@ -3719,6 +3729,10 @@ export class Memory extends (databases as any).flair.Memory {
       // found no row; an administrator or an internal caller may create one.
       const createRefusal = existingForSkill ? null : patchCreateRefusal("Memory", auth);
       if (createRefusal) throw createRefusal;
+      // A PATCH that changes the row read above stamps the time; one that changes nothing does not.
+      if (Object.keys(content).some((field) => !isDeepStrictEqual(content[field] ?? null, existingForSkill?.[field] ?? null))) {
+        content.updatedAt = new Date().toISOString();
+      }
       // flair#2478 slice 1: the ordinary PATCH runs in the transaction this call
       // already owns (opened in patchLocked); super.patch joins it, so the row
       // write commits when this callback returns, before the write lock releases.
@@ -3731,7 +3745,7 @@ export class Memory extends (databases as any).flair.Memory {
       if (!locked) {
         await guardStagedWrite(journal, memoryWriteLockStore(), String(existingForSkill?.id ?? (this as any).getId?.()), existingForSkill ?? null, Infinity);
       }
-      return { result, staged, identity: { expectedToken }, rowId: existingForSkill?.id, stampNote };
+      return { result, staged, identity: { expectedToken }, rowId: existingForSkill?.id, stampNote, auth };
     }).catch((err) => {
       if (err instanceof CommittedRowChanged) return changedRowRefusal(readRow, err.row);
       throw err;
@@ -3768,6 +3782,7 @@ export class Memory extends (databases as any).flair.Memory {
     // A verified re-embed answers with its own response (it declares no text
     // fields, so its check is the row's identity).
     if ((patched as any).reembed) return (patched as any).reembed;
+    queueCitations("patch", afterRelease, ctx, (patched as any).auth, usedMemoryIds);
     // As in put(): the verified row gates the answer; the response is the
     // PATCH's own result, never the stored row (see put()).
     return rowWriteResponse((patched as any).result, content?.id ?? (this as any).getId?.() ?? (patched as any).rowId, redactedValues, storedMemoryText(staged, suppliedText));
@@ -4294,22 +4309,8 @@ export class Memory extends (databases as any).flair.Memory {
         if (entitiesError) return entitiesError;
 
         // Content safety scan on updated content + summary.
-        if (content.content || content.summary) {
-          const safety = scanFields(content, ["content", "summary"]);
-          if (!safety.safe) {
-            if (isStrictMode()) {
-              return new Response(JSON.stringify({
-                error: "content_safety_violation",
-                flags: safety.flags,
-                message: "Content flagged for potential prompt injection.",
-              }), { status: 400, headers: { "Content-Type": "application/json" } });
-            }
-            content._safetyFlags = safety.flags;
-          } else {
-            // Clear previous flags if both fields are now clean
-            content._safetyFlags = null;
-          }
-        }
+        const unsafe = refuseUnsafeText(content);
+        if (unsafe) return unsafe;
 
         // ── flair#1542: SkillScan gate BEFORE the embed (mirrors post()) ──
         // Every skill-tagged write is statically scanned before any embedding is
@@ -4605,16 +4606,7 @@ export class Memory extends (databases as any).flair.Memory {
     // flair#744 slice A: citation-on-write — POST-COMMIT, fully
     // failure-isolated (see post()'s identical comment above). flair#2478: it
     // is queued here and put() runs it after releasing this id's lock.
-    if (putResult.usedMemoryIds !== undefined) {
-      const { auth: citingAuth, usedMemoryIds } = putResult;
-      afterRelease.push(async () => {
-        try {
-          await recordCitations(ctx, citingAuth, usedMemoryIds, new Date().toISOString());
-        } catch (err) {
-          console.error("Memory.put: citation recording failed (write already committed)", err);
-        }
-      });
-    }
+    queueCitations("put", afterRelease, ctx, putResult.auth, putResult.usedMemoryIds);
 
     return buildWriteResponse(putResult.content, result, putResult.dedupMatch, putResult.redactedValues, putStaged);
   }

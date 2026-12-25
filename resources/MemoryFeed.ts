@@ -6,6 +6,8 @@ import { allowVerified, resolveAgentAuth } from "./agent-auth.js";
 import { subscribeInProcess } from "./table-subscription-policy.js";
 import { feedStream, signedFeedSubscriber, type FeedHandle, type FeedStream } from "./feed-delivery.js";
 import { computeContentHash, findExistingMemoryByContentHash } from "./memory-feed-lib.js";
+import { refuseUnsafeText } from "./content-safety.js";
+import { refuseObjectFields } from "./object-body-guard.js";
 import { FORBIDDEN, UNAUTH, stampAttribution } from "./record-type-kit.js";
 import { guardAuthorityFields, stripAuthorityFields } from "./authority-field-guard.js";
 import { assertValidVisibility, assertVisibilityAllowedForDurability, stampCreateVisibility, PRIVATE_VISIBILITY, SHARED_VISIBILITY } from "./memory-visibility.js";
@@ -165,6 +167,13 @@ export class FeedMemories extends Resource {
     const preparedSkill = await prepareSkillBody(content, existingRecord, auth, basis?.closes);
     if (preparedSkill instanceof Response) return preparedSkill;
     content = preparedSkill.content;
+    // A skill write can take fields from the version it closes: whether the caller may close that one comes first.
+    const denied = isSkillWrite(content) ? await authorizeSkillOwners(ctx, auth, [preparedSkill.predecessor], {}) : null;
+    if (denied) return denied;
+    const nested = refuseObjectFields({ content: content.content });
+    if (nested) return nested;
+    // An ordinary feed write stores its text as a string: that string is redacted and checked.
+    if (!isSkillWrite(content) && content.content != null) content.content = String(content.content);
     let redactedValues = redactMemoryWrite(content).count;
     // Duplicate top-level metadata keys are refused; otherwise redact name/description and tags.
     redactedValues += redactSkillWrite(content);
@@ -176,6 +185,10 @@ export class FeedMemories extends Resource {
         headers: { "Content-Type": "application/json" },
       });
     }
+
+    // The content check of a Memory POST. The skill writer checks a skill version once more, as it is stored.
+    const unsafe = refuseUnsafeText(content);
+    if (unsafe) return unsafe;
 
     // ── flair#1542: skill-tagged writes are gated (SkillScan + forced durability) ──
     // This endpoint writes via the RAW table object below — NOT Memory.post()/

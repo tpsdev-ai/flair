@@ -59,7 +59,7 @@ const REFLECT_WRITER = "reflect-sources";
 
 /** The authored full-row field set the feed ingest stages for the row below. */
 const FEED_FIELDS = [
-  "agentId", "archived", "content", "contentHash", "createdAt", "durability",
+  "_safetyFlags", "agentId", "archived", "content", "contentHash", "createdAt", "durability",
   "id", "instanceToken", "provenance", "updatedAt", "visibility", "writeBackWriteId",
 ].sort();
 

@@ -279,7 +279,7 @@ describe("flair#2466 — ordinary PATCH embedding cases", () => {
       expect(stored.content).toBe("the replacement text");
       expect(stored.embedding).toBeNull();
       expect(stored.embeddingModel).toBe(pairedNulls ? null : "old-model");
-      expect(stored.updatedAt).toBeUndefined();
+      expect(stored.updatedAt).toBeString();
       expect(embedInputs).toEqual([]);
     });
   }
@@ -319,7 +319,7 @@ describe("flair#2466 — ordinary PATCH embedding cases", () => {
     expect(stored.trigger).toBe("when the deploy job fails");
     expect(stored.embedding).toEqual([0.01, 0.02, 0.03]);
     expect(stored.embeddingModel).toBe("old-model");
-    expect(stored.updatedAt).toBeUndefined();
+    expect(stored.updatedAt).toBeString();
     expect(embedInputs).toEqual([]);
   });
 
@@ -345,7 +345,7 @@ describe("flair#2466 — ordinary PATCH embedding cases", () => {
     expect(stored.trigger).toBe(`when ${REDACTED} expires`);
     expect(stored.embedding).toEqual([0.01, 0.02, 0.03]);
     expect(stored.embeddingModel).toBe("old-model");
-    expect(stored.updatedAt).toBeUndefined();
+    expect(stored.updatedAt).toBeString();
     expect(embedInputs).toEqual([]);
   });
 

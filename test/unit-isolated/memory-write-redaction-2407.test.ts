@@ -646,7 +646,7 @@ describe("flair#2573 — a vector or stamp counts as caller-supplied only when i
 });
 
 describe("flair#2407 — a deduplicated feed write reports the count in its response only", () => {
-  it("the duplicate response reports redaction without the unsupplied hash or commit marker", async () => {
+  it("the duplicate response reports redaction without the unsupplied hash, flags or commit marker", async () => {
     const f: any = new (FeedMemories as any)();
     f.getContext = () => ({ request: agentCtx(AGENT) });
     const original = `feed memory carrying ${GITHUB_TOKEN} twice`;
@@ -655,8 +655,9 @@ describe("flair#2407 — a deduplicated feed write reports the count in its resp
 
     const { redactedValues, ...rest } = second;
     expect(redactedValues).toBe(1);
-    const { contentHash, writeBackWriteId, ...reported } = memoryStore.get(first.id);
+    const { contentHash, writeBackWriteId, _safetyFlags, ...reported } = memoryStore.get(first.id);
     expect(typeof contentHash).toBe("string");
+    expect(_safetyFlags).toBeNull();
     expect(writeBackWriteId).toBeString();
     expect(rest).not.toHaveProperty("writeBackWriteId");
     expect(rest).toEqual(reported);

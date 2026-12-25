@@ -8,7 +8,8 @@ import { storageResult } from "./memory-write-response.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { recordVersion, readHead, readVersionRecord, readVersionRecordAfter, skillRefReadable, SKILL_SUBJECT_TYPE, type RecordVersionOutcome } from "./instruction-version-record.js";
-import { SKILL_TAG, enforceSkillDurability, skillEmbedText, skillMetadataHasDuplicateKey } from "./skill-write.js";
+import { SKILL_TAG, enforceSkillDurability, skillEmbedText, skillMetadataHasDuplicateKey, skillScanGate } from "./skill-write.js";
+import { refuseUnsafeText } from "./content-safety.js";
 import { stripUndeclaredMemoryAttributes } from "./memory-declared-attributes.js";
 import { stripAuthorityFields } from "./authority-field-guard.js";
 import { skillWriteSource } from "./skill-write-policy.js";
@@ -888,6 +889,10 @@ async function runSkillVersionAttempt(args: RunSkillVersionWriteArgs, joined: bo
         const visibilityDenial = grantedSuccessorVisibilityDenial(built);
         if (visibilityDenial) return visibilityDenial;
         if (args.closes && !sameMemory(head, args.closes)) return storedRowChangedRefusal("Memory");
+        // Checked as it is stored, with what it takes from the head. The plan has decided that the
+        // caller may close that head.
+        const unsafe = built.kind === "delete" ? null : refuseUnsafeText(built.successor) ?? skillScanGate(built.successor);
+        if (unsafe) return unsafe;
         plan = built;
         headRow = head;
         // The close carries the fields read above, so it must not land above a

@@ -263,7 +263,7 @@ flair doctor    # check for issues
 
 **Cause:** Content matched a prompt injection pattern and strict mode is enabled (`FLAIR_CONTENT_SAFETY=strict`).
 
-**Fix:** Either rephrase the content to avoid injection patterns, or switch to default mode (remove `FLAIR_CONTENT_SAFETY=strict` from environment). In default mode, flagged content is stored but tagged — not rejected.
+**Fix:** Either rephrase the content to avoid injection patterns, or switch to default mode (remove `FLAIR_CONTENT_SAFETY=strict` from environment). In default mode, flagged content is stored but tagged — not rejected. A `PATCH` that names `content` or `summary` is checked with the stored value of the other field, so that field can be the one to change; send both to replace them together.
 
 ### "no writable migration data directory" / migrations reported failed
 

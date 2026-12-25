@@ -184,12 +184,11 @@ describe("restore verifies preserved content (#2226)", () => {
   for (const [field, value] of [
     ["embedding", [0.5, 0.6]],
     ["embeddingModel", "corrupted-model"],
-    ["_safetyFlags", ["corrupted-flag"]],
   ] as const) {
     test(`supplied ${field} corruption after PUT fails verification`, async () => {
       const archived = {
         id: "m1", agentId: "flint", content: "", summary: "",
-        embedding: [0.1, 0.2], embeddingModel: "archived-model", _safetyFlags: ["archived-flag"],
+        embedding: [0.1, 0.2], embeddingModel: "archived-model",
       };
       const restored = { ...archived, [field]: value };
       expect(comparePreservedFields("Memory", archived, restored)).toEqual([field]);
@@ -224,9 +223,10 @@ describe("restore verifies preserved content (#2226)", () => {
     expect((await run(archive, [{ method: "GET", path: "/Memory/m1", body: restored }])).exitCode).toBe(0);
   });
 
-  test("a skill without scan text preserves flags", () => {
-    const archived = { content: "", summary: "", trigger: "", tags: ["skill"], _safetyFlags: ["archived-flag"] };
-    expect(comparePreservedFields("Memory", archived, { ...archived, _safetyFlags: null })).toEqual(["_safetyFlags"]);
+  test("`_safetyFlags` is set by the server on every write and is not compared, with a text or without one", () => {
+    for (const fields of [{ content: "a note" }, { content: "", summary: "" }, { content: "", summary: "", trigger: "", tags: ["skill"] }]) {
+      expect(comparePreservedFields("Memory", { ...fields, _safetyFlags: ["archived-flag"] }, { ...fields, _safetyFlags: null })).toEqual([]);
+    }
   });
 
   test("a missing nested key differs from a null nested value", () => {

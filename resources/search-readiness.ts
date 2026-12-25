@@ -31,6 +31,7 @@
 import type { RetrievalMode } from "./bm25.js";
 import { bm25SearchLagReason } from "./bm25-status.js";
 import { MEMORY_REEMBED_PATCH_CAPABILITY } from "../src/lib/reembed-server-support.js";
+import { MEMORY_PATCH_CONTENT_SAFETY_CAPABILITY } from "./content-safety.js";
 
 /**
  * How a ready result was verified. Constant strings — no interpolation
@@ -189,7 +190,7 @@ export function buildPublicHealthBody(
     searchReady: readiness.searchReady,
     // flair#2337: this build advertises the re-embed PATCH token.
     // The shared constant aligns this build's CLI and server literals.
-    capabilities: [MEMORY_REEMBED_PATCH_CAPABILITY],
+    capabilities: [MEMORY_REEMBED_PATCH_CAPABILITY, MEMORY_PATCH_CONTENT_SAFETY_CAPABILITY],
   };
   // Ready-path verification constants stay on the decision object (flair#1411).
   if (!readiness.searchReady && readiness.searchReadyReason) {
