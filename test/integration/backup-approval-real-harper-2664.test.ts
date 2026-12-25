@@ -23,13 +23,9 @@
  * Memory row (deleted since the backup) is re-created and the Soul row
  * (changed since the backup) is restored, and restore verifies both. The
  * Agent row, which exists on the target, is written through its admin PUT,
- * with that PUT's field rules: the archived name is stored, while the PUT
- * keeps the target's stored `createdAt` and `publicKey` (the key rotated since
- * the backup stays); restore's read-back verifies the Agent row's id only, and
- * restore exits zero. An Agent row ABSENT on the target is refused by that
- * PUT with HTTP 404 (`agent_put_requires_existing`), so restore reports it
- * and exits non-zero while the Memory and Soul rows restore; restoring agents
- * into a fresh instance needs a creation route (flair#2703).
+ * and restore verifies its fields. An Agent row ABSENT on the target is
+ * created from the archived one. An agent with another public key is a case of
+ * restore-creates-agents-2703.test.ts.
  *
  * Archived promotion verdicts: restoring a promoted Memory needs the server
  * writer of slice 2. Until then the authority-field guard refuses the admin
@@ -254,10 +250,8 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
 
     await op({ operation: "delete", database: "flair", table: "Memory", ids: [MEMORY_ID] });
     await op({ operation: "upsert", database: "flair", table: "Soul", records: [{ id: SOUL_ID, value: "Changed since the backup" }] });
-    const rotatedKey = Buffer.from(nacl.sign.keyPair().publicKey).toString("base64");
-    await op({ operation: "upsert", database: "flair", table: "Agent", records: [{ id: AGENT_ID, name: "Renamed since the backup", publicKey: rotatedKey }] });
+    await op({ operation: "upsert", database: "flair", table: "Agent", records: [{ id: AGENT_ID, name: "Renamed since the backup" }] });
     expect(await row("Memory", MEMORY_ID)).toBeUndefined();
-    expect(archived.agents.find((a: any) => a.id === AGENT_ID)?.publicKey, "the archive already carries the rotated key").not.toBe(rotatedKey);
 
     const restoreArgs = ["restore", archive, "--url", harper.httpURL];
     // restore has no --ops-port: the credential check (flair#3232) takes this
@@ -284,9 +278,8 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
     expect(restored.code).toBe(0);
     expect(restored.stdout).toContain("Restore complete");
 
-    // The admin PUT restored the archived name and kept the target's stored
-    // createdAt and publicKey (the key rotated since the backup).
-    expect(await row("Agent", AGENT_ID)).toMatchObject({ id: AGENT_ID, name: "Restore Agent", publicKey: rotatedKey, createdAt: CREATED_AT });
+    // The admin PUT restored the archived name.
+    expect(await row("Agent", AGENT_ID)).toMatchObject({ id: AGENT_ID, name: "Restore Agent", createdAt: CREATED_AT });
     expect(await row("Soul", SOUL_ID)).toMatchObject({ agentId: AGENT_ID, key: "identity", value: "The agent that the restore round trip brings back" });
     expect(await row("Memory", MEMORY_ID)).toMatchObject({
       agentId: AGENT_ID, content: "An ordinary note kept across backup and restore", durability: "persistent", tags: ["note"], createdAt: CREATED_AT,
@@ -325,11 +318,12 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
     expect(await row("Agent", AGENT_ID)).toMatchObject({ id: AGENT_ID, name: "Restore Agent" });
   }, 300_000);
 
-  test("an archived Agent row absent on the target is refused (HTTP 404) and restore exits non-zero while the Memory and Soul rows restore", async () => {
+  test("an archived Agent row absent on the target is created, from the approved copy", async () => {
     const home = tempDir("flair-2664-real-home-");
     const archive = await backup(home, "absent-agent.json");
     rmSync(`${archive}.sha256`);
     const digest = sha256Of(archive);
+    const agentBefore = await row("Agent", AGENT_ID);
     await op({ operation: "delete", database: "flair", table: "Agent", ids: [AGENT_ID] });
     await op({ operation: "upsert", database: "flair", table: "Soul", records: [{ id: SOUL_ID, value: "Changed before the absent-agent restore" }] });
     expect(await row("Agent", AGENT_ID)).toBeUndefined();
@@ -337,13 +331,10 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
     const admitted = await runCli(["backup-approval", "legacy-admit", archive, "--confirm-digest", digest, ...credentials()], home);
     expect(admitted.code).toBe(0);
     const restored = await runCli(["restore", archive, "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OPS_PORT: opsPort });
-    expect(restored.code).toBe(1);
-    expect(restored.stdout).not.toContain("Restore complete");
-    expect(restored.stderr.trimEnd().split("\n").sort()).toEqual([
-      `Error: Agent ${AGENT_ID} (agent ${AGENT_ID}): GET failed (HTTP 404): verification failed`,
-      `Error: Agent ${AGENT_ID} (agent ${AGENT_ID}): PUT failed (HTTP 404): agent_put_requires_existing`,
-    ].sort());
-    expect(await row("Agent", AGENT_ID), "the refused Agent PUT created a row").toBeUndefined();
+    expect(restored.stderr).toBe("");
+    expect(restored.code).toBe(0);
+    expect(restored.stdout).toContain("Restore complete");
+    expect(await row("Agent", AGENT_ID)).toMatchObject({ id: AGENT_ID, name: "Restore Agent", publicKey: agentBefore.publicKey, createdAt: CREATED_AT });
     expect(await row("Soul", SOUL_ID)).toMatchObject({ value: "The agent that the restore round trip brings back" });
     expect(await row("Memory", MEMORY_ID)).toMatchObject({ content: "An ordinary note kept across backup and restore" });
   }, 300_000);
@@ -363,12 +354,6 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
       _originatorInstanceId: "instance-peer-2664", _syncedFrom: "instance-peer-2664", _syncedAt: "2026-01-05T06:07:08.000Z",
     });
 
-    // This file's absent-Agent case deleted the Agent row; restore writes an
-    // Agent only when the target has one.
-    await op({
-      operation: "upsert", database: "flair", table: "Agent",
-      records: [{ id: AGENT_ID, name: "Restore Agent", role: "agent", publicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString("base64"), createdAt: CREATED_AT }],
-    });
     // The stamped row is the only entry in the archive's `memories` array.
     await op({ operation: "delete", database: "flair", table: "Memory", ids: [MEMORY_ID] });
 

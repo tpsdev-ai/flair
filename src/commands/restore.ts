@@ -12,7 +12,11 @@ import { readBackupArtifact } from "../lib/backup-artifact.js";
 import { loadApprovedArchive } from "../lib/backup-approval-store.js";
 import type { RestoreArchive } from "../lib/restore-archive.js";
 import { encodeRecordId } from "../lib/record-id-path.js";
+import { prepareAgentCreation } from "../lib/agent-creation.js";
+import { decodeAgentPublicKey, storedAgentKeyMatches } from "../lib/agent-public-key.js";
 import { invalidAgentKindMessage, isAgentKindInput, storedAgentKindRefusal } from "../lib/principal-kind.js";
+import { isPrincipalDeactivated } from "../lib/principal-status.js";
+import { escapeTerminalText } from "../lib/terminal-text.js";
 import { comparePreservedFields } from "../lib/restore-verify.js";
 import { refuseSkillAssignmentWrite, skillSourceIsFilesystemPath } from "../lib/skill-assignment-preflight.js";
 import { suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
@@ -112,25 +116,23 @@ addAdminPassOptions(
     }
 
     const { agents, memories, souls } = archive;
+    const label = (name: string, row: any): string =>
+      escapeTerminalText(`${name} ${row.id} (agent ${name === "Agent" ? row.id : row.agentId})`);
     // flair#2084 — an archived Agent may carry only an absent, "agent" or
     // "human" kind. Checked for every row in every mode, dry run included,
     // before the command action sends any request.
     const archivedKindRefusals = agents.filter((row) => !isAgentKindInput(row.kind));
     if (archivedKindRefusals.length > 0) {
       for (const row of archivedKindRefusals) {
-        console.error(`Error: Agent ${row.id} (agent ${row.id}): ${invalidAgentKindMessage(row.kind)} Obtain a corrected archive with a matching digest or a fresh approval, then re-run; no rows were changed.`);
+        console.error(`Error: ${label("Agent", row)}: ${escapeTerminalText(invalidAgentKindMessage(row.kind))} Obtain a corrected archive with a matching digest or a fresh approval, then re-run; no rows were changed.`);
       }
       process.exitCode = 1;
       return;
     }
-    const collections = [
-      { name: "Agent", rows: agents },
-      { name: "Soul", rows: souls },
-      { name: "Memory", rows: memories },
-    ];
     const failures: string[] = [];
-    // flair#3452 — in merge mode an Agent PUT answered 400 or 403 marks that
-    // principal as refused, so restore skips the Soul and Memory writes and
+    // flair#3452, flair#2703 — in merge mode an Agent that could not be created,
+    // or whose PUT is answered 400, 403 or 404, marks that principal as
+    // refused, so restore skips the Soul and Memory writes and
     // verification reads whose archived agentId matches that Agent's ID.
     // The Agent refusal does not stop the remaining attempts. Restore exits 1
     // after verification unless its credential guard terminates the command
@@ -161,7 +163,7 @@ addAdminPassOptions(
     console.log(`  Memories: ${memories.length}`);
     console.log(`  Souls:    ${souls.length}`);
 
-    async function adminWrite(method: "PUT" | "DELETE", path: string, body?: unknown): Promise<{ status: number | undefined; error: string | undefined; redirected: boolean }> {
+    async function adminWrite(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number | undefined; answer?: any; redirected: boolean }> {
       try {
         const res = await send(`${baseUrl}${path}`, {
           method,
@@ -171,19 +173,13 @@ addAdminPassOptions(
           signal: AbortSignal.timeout(10_000),
         });
         if (res.status >= 300 && res.status < 400) {
-          return { status: res.status, error: undefined, redirected: true };
+          return { status: res.status, redirected: true };
         }
         // The refusal name is read from the body, never the outcome: a body
         // that cannot be read keeps the status this write answered with.
-        let error: string | undefined;
-        try {
-          error = errorName(await res.text());
-        } catch {
-          error = undefined;
-        }
-        return { status: res.status, error, redirected: false };
+        return { status: res.status, answer: await res.json().catch(() => undefined), redirected: false };
       } catch {
-        return { status: undefined, error: undefined, redirected: false };
+        return { status: undefined, redirected: false };
       }
     }
 
@@ -192,18 +188,6 @@ addAdminPassOptions(
       `${label(name, row)}: ${method} was answered with HTTP ${status} redirect, which restore does not follow; `
         + "no request was sent to the redirected location";
 
-    /** The `error` name in a refusal body, when it carries one. */
-    function errorName(text: string): string | undefined {
-      try {
-        const error = (JSON.parse(text) as { error?: unknown })?.error;
-        return typeof error === "string" ? error : undefined;
-      } catch {
-        return undefined;
-      }
-    }
-
-    const label = (name: string, row: any): string =>
-      `${name} ${row.id} (agent ${name === "Agent" ? row.id : row.agentId})`;
     const diagnostic = (name: string, row: any, method: string, status: number | undefined): string =>
       `${label(name, row)}: ${method} failed (HTTP ${status ?? "unavailable"})`;
 
@@ -364,8 +348,8 @@ addAdminPassOptions(
         // A refusal already collected stays visible even when a later listing
         // read fails: the operator should see each refusal collected so far,
         // not only the error that stopped it (flair#2941).
-        for (const refusal of refusals) console.error(refusal);
-        console.error(`Error: ${err?.message ?? String(err)}`);
+        for (const refusal of refusals) console.error(escapeTerminalText(refusal));
+        console.error(escapeTerminalText(`Error: ${err?.message ?? String(err)}`));
         console.error(
           "Error: the replace stopped before any delete: a Soul write rule could not be checked against "
             + "the live rows; check the target's Memory listing and MemoryCandidate listing responses, "
@@ -376,47 +360,93 @@ addAdminPassOptions(
       }
 
       if (refusals.length > 0) {
-        for (const refusal of refusals) console.error(refusal);
+        for (const refusal of refusals) console.error(escapeTerminalText(refusal));
         process.exitCode = 1;
         return;
       }
+    }
 
-      // flair#2084 — the deletes below run before the Agent PUTs, so each
-      // archived Agent's live row is read first: a read that fails or does not
-      // answer this Agent's row object (an object whose id is this Agent's), or
-      // a stored kind that may not act, stops the replace before any delete. A
-      // missing row (404) keeps the Agent PUT's own answer.
-      for (const agent of agents) {
-        const where = `Agent ${agent.id} (agent ${agent.id})`;
-        let live: unknown;
-        try {
-          live = await preflightCall("GET", `/Agent/${encodeRecordId(agent.id)}`);
-        } catch (err: unknown) {
-          if (err instanceof ApiHttpError && err.status === 404) continue;
-          // The status only: the server's text and the exception's message are not printed.
-          const answer = err instanceof ApiHttpError ? `HTTP ${err.status}` : "unavailable";
-          console.error(`Error: ${where}: GET of the live row failed (${answer}); the replace stopped before any delete. No rows were deleted.`);
-          process.exitCode = 1;
-          return;
-        }
-        if (live === null || typeof live !== "object" || Array.isArray(live) || (live as { id?: unknown }).id !== agent.id) {
-          console.error(`Error: ${where}: the live row read did not answer this Agent's row; the replace stopped before any delete. No rows were deleted.`);
-          process.exitCode = 1;
-          return;
-        }
-        const refusal = storedAgentKindRefusal((live as { kind?: unknown }).kind);
-        if (refusal !== null) {
-          console.error(`Error: ${where}: the live row's stored kind may not act (${refusal}); the replace stopped before any delete. No rows were deleted.`);
-          process.exitCode = 1;
-          return;
-        }
+    // flair#2084, flair#2703 — each archived Agent's live row is read before the
+    // first write; null when the instance does not hold it (404). Any other
+    // failed read, or an answer that is not this Agent's row, stops the restore
+    // here. So does a stored kind that may not act, in replace mode only: merge
+    // deletes nothing and reports the answer to that Agent's PUT.
+    const live = new Map<string, any>();
+    const stopped = mode === "replace"
+      ? "the replace stopped before any delete. No rows were deleted."
+      : "the restore stopped before any write. No rows were changed.";
+    for (const agent of agents) {
+      let row: any = null;
+      let problem: string | undefined;
+      try {
+        row = await preflightCall("GET", `/Agent/${encodeRecordId(agent.id)}`);
+        const refusal = storedAgentKindRefusal(row?.kind);
+        if (row === null || typeof row !== "object" || row.id !== agent.id) problem = "the live row read did not answer this Agent's row";
+        else if (mode === "replace" && refusal !== null) problem = `the live row's stored kind may not act (${refusal})`;
+      } catch (err: unknown) {
+        // The status only: the server's text and the exception's message are not printed.
+        const answer = err instanceof ApiHttpError ? `HTTP ${err.status}` : "unavailable";
+        if (answer !== "HTTP 404") problem = `GET of the live row failed (${answer})`;
       }
-
-      if (dryRun) {
-        console.log("\n✅ Dry run complete — no changes made");
+      if (problem !== undefined) {
+        console.error(`Error: ${label("Agent", agent)}: ${problem}; ${stopped}`);
+        process.exitCode = 1;
         return;
       }
+      live.set(agent.id, row);
+    }
+    /** What an archived Agent is stored as: `role` decides about `admin`; a stored one keeps its key and creation time, and stays deactivated. */
+    const agentRow = (row: any): any => {
+      const held = live.get(row.id);
+      return { ...row, admin: row.role === "admin", ...(held && { publicKey: held.publicKey, createdAt: held.createdAt }), ...(isPrincipalDeactivated(held) && { status: held.status }) };
+    };
+    /** A Memory as it is sent: without the mark of the last write-back on the backed-up instance, which the server refuses from every client and sets itself, and without promotion fields that all hold no value, as an edit leaves them. */
+    const memoryRow = ({ writeBackWriteId: _mark, ...row }: any): any => {
+      const promotion = ["promotionStatus", "promotedAt", "promotedBy", "promotionContentHash"];
+      if (promotion.every((field) => row[field] == null)) for (const field of promotion) delete row[field];
+      return row;
+    };
+    const holdsArchivedKey = (row: any): boolean => {
+      const [key, stored] = [decodeAgentPublicKey(row.publicKey), live.get(row.id).publicKey];
+      return stored === row.publicKey || (key !== null && storedAgentKeyMatches(stored, key));
+    };
+    const toCreate = agents.filter((row) => live.get(row.id) === null);
+    const otherKey = agents.filter((row) => live.get(row.id) !== null && !holdsArchivedKey(row));
+    const sameKey = agents.filter((row: any) => live.get(row.id) !== null && holdsArchivedKey(row));
+    // An Agent that equals the archive is not written: a PUT would give it a new updatedAt.
+    const toUpdate = sameKey.filter((row) => comparePreservedFields("Agent", agentRow(row), live.get(row.id)).length > 0);
+    const say = (text: string, rows: readonly any[], more = ""): void => {
+      if (rows.length > 0) console.log(`  ${text} (${rows.length}): ${rows.map((row) => escapeTerminalText(row.id)).join(", ")}${more}`);
+    };
+    say("Agents to create", toCreate);
+    say("Agents to update", toUpdate);
+    say("Left as stored, since the stored agent has another public key", otherKey.filter((row) => live.get(row.id).publicKey !== "pending"),
+      "\n    The archived Souls and Memories are written; they then belong to the agent with the stored key.");
+    say("Left as stored, since the stored agent has no public key yet", otherKey.filter((row) => live.get(row.id).publicKey === "pending"),
+      "\n    The archived Souls and Memories are written. For the archived key, run flair agent remove <id> --keep-keys and restore again; the removal also deletes Memories and Souls that the archive does not hold. For a new key, run flair agent rotate-key <id>.");
+    say("Stays deactivated, until flair principal enable <id>", sameKey.filter((row: any) => isPrincipalDeactivated(live.get(row.id)) && !isPrincipalDeactivated(row)));
+    say("Becomes deactivated", toUpdate.filter((row: any) => !isPrincipalDeactivated(live.get(row.id)) && isPrincipalDeactivated(row)));
+    say("Becomes an administrator", [...toCreate, ...toUpdate].filter((row) => row.role === "admin" && live.get(row.id)?.role !== "admin"));
+    say("No longer an administrator by its role", toUpdate.filter((row) => row.role !== "admin" && live.get(row.id).role === "admin"));
 
+    // For this purpose the server checks the form of the id and does not look it up, so one fixed id serves every archive.
+    if (toCreate.length > 0) {
+      const prepared = await prepareAgentCreation({ httpUrl: baseUrl, opsUrl: endpoints.opsUrl!, adminUser, adminPass }, "restore", "restoreAgent");
+      if (prepared.kind !== "prepared") {
+        console.error(`Error: ${prepared.kind === "upgrade_required"
+          ? "the server cannot create archived agents (it does not know restoreAgent); upgrade it, then run the restore again"
+          : `the server did not confirm that it can create archived agents (${"observed" in prepared ? prepared.observed : "code" in prepared ? `HTTP ${prepared.status} ${prepared.code}` : "not sent"})`}; ${stopped}`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+
+    if (dryRun) {
+      console.log("\n✅ Dry run complete — no changes made");
+      return;
+    }
+
+    if (mode === "replace") {
       console.log("\nDeleting existing data (replace mode)...");
       // Memory rows go first: the learned-content check above assumes the
       // archived Memory ids are gone before a Soul write. A Memory DELETE the
@@ -442,7 +472,7 @@ addAdminPassOptions(
         // Attempt the archived Memory write-backs, verify each successful PUT,
         // and report any PUT or verification failure by id.
         for (const row of memoriesToRestore) {
-          const { status, redirected } = await adminWrite("PUT", `/Memory/${encodeRecordId(row.id)}`, row);
+          const { status, redirected } = await adminWrite("PUT", `/Memory/${encodeRecordId(row.id)}`, memoryRow(row));
           if (redirected || status === undefined || status < 200 || status >= 300) {
             failures.push(
               `${label("Memory", row)}: could not be restored after a later DELETE failed (`
@@ -491,32 +521,57 @@ addAdminPassOptions(
       }
     }
 
-    if (dryRun) {
-      console.log("\n✅ Dry run complete — no changes made");
-      return;
-    }
-
+    const collections = [
+      { name: "Agent", rows: [...toCreate, ...toUpdate] },
+      { name: "Soul", rows: souls },
+      { name: "Memory", rows: memories },
+    ];
+    const sourceInstanceId = (typeof archive.instanceId === "string" && archive.instanceId) || null;
+    const failedAgents = new Set<string>();
     for (const { name, rows } of collections) {
       console.log(`Restoring ${name} records...`);
       for (const row of rows) {
         if (name !== "Agent" && refusedPrincipals.has(String(row.agentId))) continue;
-        const { status, error, redirected } = await adminWrite("PUT", `/${name}/${encodeRecordId(row.id)}`, row);
-        if (redirected) {
-          failures.push(redirectFailure(name, row, "PUT", status!));
-        } else if (status === undefined || status < 200 || status >= 300) {
-          // A failed Soul or Agent write appends the `error` name of the answer,
-          // if it has one, so a learned-content 403, a 409 or a 404 is named
-          // rather than read as an auth failure (flair#2931, #2941, #3489).
-          const named = name === "Soul" || name === "Agent";
-          failures.push(`${diagnostic(name, row, "PUT", status)}${named && error ? `: ${error}` : ""}`);
-          if (mode === "merge" && name === "Agent" && (status === 400 || status === 403)) refusedPrincipals.add(String(row.id));
+        const creates = name === "Agent" && live.get(row.id) === null;
+        if (name === "Agent" && !creates) {
+          // The PUT replaces the whole row, so a change since the first read would be lost. A row that is gone answers 404 to the PUT too.
+          const now = await adminWrite("GET", `/Agent/${encodeRecordId(row.id)}`);
+          if (now.status !== 404 && comparePreservedFields("Agent", live.get(row.id), { ...(now.status === 200 && now.answer) }).length > 0) {
+            failedAgents.add(row.id);
+            failures.push(`${label(name, row)}: not written, since the agent changed or could not be read again while the restore ran; run the restore again`);
+            continue;
+          }
         }
+        const method = creates ? "POST" : "PUT";
+        const { status, answer, redirected } = creates
+          ? await adminWrite(method, "/AgentAdminMutation", { op: "restoreAgent", id: row.id, agent: row, sourceInstanceId })
+          : await adminWrite(method, `/${name}/${encodeRecordId(row.id)}`, name === "Agent" ? agentRow(row) : name === "Memory" ? memoryRow(row) : row);
+        if (!redirected && status !== undefined && status >= 200 && status < 300) {
+          if (creates && answer?.configured_admin === true) say("Administrator by the server's FLAIR_ADMIN_AGENTS, whatever its row says", [row]);
+          continue;
+        }
+        let failure = redirected ? redirectFailure(name, row, method, status!) : diagnostic(name, row, method, status);
+        // A failed Soul or Agent write appends the `error` name of the answer,
+        // if it has one, so a learned-content 403, a 409 or a 404 is named
+        // rather than read as an auth failure (flair#2931, #2941, #3489).
+        if (name !== "Memory" && typeof answer?.error === "string") failure += escapeTerminalText(`: ${answer.error}${typeof answer.field === "string" ? ` (${answer.field})` : ""}`);
+        if (name === "Agent") {
+          failedAgents.add(row.id);
+          if (status === 404 || status === 409 || answer?.error === "agent_write_unavailable") failure += "; the agent may have changed while the restore ran, run the restore again";
+          else if (answer?.error === "write_outcome_unknown") failure += "; whether it was written is not known, run the restore again; if it says the same, restart the server first";
+          if (mode === "merge" && (creates || status === 400 || status === 403 || status === 404)) {
+            refusedPrincipals.add(row.id);
+            const owned = (list: readonly any[]): number => list.filter((item) => item.agentId === row.id).length;
+            failure += `; its Souls (${owned(souls)}) and Memories (${owned(memories)}) were not written`;
+          }
+        }
+        failures.push(failure);
       }
     }
 
     for (const { name, rows } of collections) {
       for (const row of rows) {
-        if (name !== "Agent" && refusedPrincipals.has(String(row.agentId))) continue;
+        if (name === "Agent" ? failedAgents.has(row.id) : refusedPrincipals.has(String(row.agentId))) continue;
         const path = `/${name}/${encodeRecordId(row.id)}`;
         let status: number | undefined;
         let restored: any;
@@ -545,14 +600,14 @@ addAdminPassOptions(
           continue;
         }
         // Report mismatched field names without mismatched content values.
-        const mismatched = comparePreservedFields(name, row, restored);
+        const mismatched = comparePreservedFields(name, name === "Agent" ? agentRow(row) : row, restored);
         if (mismatched.length > 0) {
           failures.push(`${label(name, row)}: GET verification failed (field mismatch: ${mismatched.join(", ")})`);
         }
       }
     }
     if (failures.length) { fail(); return; }
-    const agentCount = agents.length;
+    const agentCount = agents.length - otherKey.length;
     const memoryCount = memories.length;
     const soulCount = souls.length;
 

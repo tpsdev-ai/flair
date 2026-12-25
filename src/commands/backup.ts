@@ -11,6 +11,7 @@ import { adminPassSource, resolveAdminUser } from "../lib/auth-resolve.js";
 import { endCommandOnRefusal, instanceOpsFetcher, instanceTerminalRestFetcher, type InstanceCredential } from "../lib/instance-credential-send.js";
 import { flairBackupOutputPath } from "../lib/flair-paths.js";
 import { publishBackupArtifact } from "../lib/backup-artifact.js";
+import { decideInstanceAnswer, readableInstanceRows } from "../lib/instance-identity-row.js";
 import * as render from "../render.js";
 
 export type BackupCli = {
@@ -266,10 +267,19 @@ addSharedCredentialOptions(
       }
     }
 
+    // Restore tells the agents of this instance from those of another by this id (flair#2703).
+    const instanceRead: any = await opsPost({
+      operation: "search_by_value", database: "flair", table: "Instance", search_attribute: "id", search_value: "*", get_attributes: ["id"],
+    }, "Instance");
+    const instanceRows = Array.isArray(instanceRead) ? instanceRead : instanceRead?.results;
+    if (!Array.isArray(instanceRows)) throw new Error("Instance: expected a row array");
+    const instance = decideInstanceAnswer(readableInstanceRows(instanceRows));
+
     const backup = {
       version: 1,
       createdAt: new Date().toISOString(),
       source: baseUrl,
+      instanceId: instance.kind === "answer" ? instance.row.id : null,
       agents,
       memories,
       souls,

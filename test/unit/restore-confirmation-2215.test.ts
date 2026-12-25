@@ -13,7 +13,8 @@ const archive = {
   memories: [{ id: "m/1?#%", agentId: "flint", content: "a note" }, { id: "m2", agentId: "kern", content: "another note" }],
 };
 const memoryPath = "/Memory/m%2F1%3F%23%25";
-type Fault = { method: string; path: string; status?: number; body?: unknown; error?: string; raw?: string };
+/** `after`: how many matching requests get the normal answer first; an Agent is read before the first write too (flair#2703). */
+type Fault = { method: string; path: string; status?: number; body?: unknown; error?: string; raw?: string; after?: number };
 
 async function run(faults: Fault[] = [], backup: unknown = archive, flags: string[] = [], extraEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "restore-2215-"));
@@ -30,7 +31,7 @@ async function run(faults: Fault[] = [], backup: unknown = archive, flags: strin
       const faults = ${JSON.stringify(faults)};
       const calls = [];
       const rows = new Map(Object.entries({ Agent: archive.agents, Soul: archive.souls, Memory: archive.memories })
-        .flatMap(([name, records]) => records.map(row => [name + "/" + row.id, row])));
+        .flatMap(([name, records]) => records.map(row => [name + "/" + row.id, name === "Agent" ? { ...row, displayName: "before" } : row])));
       const saveRows = () => writeFileSync(${JSON.stringify(join(dir, "rows.json"))}, JSON.stringify([...rows]));
       saveRows();
       globalThis.fetch = async (url, options = {}) => {
@@ -38,7 +39,8 @@ async function run(faults: Fault[] = [], backup: unknown = archive, flags: strin
         const method = options.method ?? "GET";
         calls.push({ method, path, auth: new Headers(options.headers).get("authorization"), body: options.body });
         writeFileSync(${JSON.stringify(join(dir, "calls.json"))}, JSON.stringify(calls));
-        const fault = faults.find(f => f.path === path && f.method === method);
+        const fault = faults.find(f => f.path === path && f.method === method
+          && calls.filter(call => call.path === path && call.method === method).length > (f.after ?? 0));
         if (fault?.error) throw new Error(fault.error);
         if (fault) return new Response(fault.raw ?? JSON.stringify("body" in fault ? fault.body : { error: "fixture failure" }), { status: fault.status ?? 200 });
         // The replace preflight lists MemoryCandidates before deletion only
@@ -49,6 +51,13 @@ async function run(faults: Fault[] = [], backup: unknown = archive, flags: strin
         }
         if (method === "GET" && path.startsWith("/AdminMemoryCandidates/")) {
           return Response.json({ candidates: [], hasMore: false });
+        }
+        if (path === "/AgentAdminMutation") {
+          const command = JSON.parse(options.body);
+          if (command.op === "prepare") return Response.json({ ...command, protocol: 1, mode: null, version: null });
+          rows.set("Agent/" + command.id, command.agent);
+          saveRows();
+          return Response.json({ op: command.op, effect: "inserted" });
         }
         const [_, name, id] = path.split("/");
         const key = name + "/" + decodeURIComponent(id);
@@ -103,9 +112,9 @@ describe("restore confirms archived IDs (#2215)", () => {
     ]);
     refused(result, "flint", "unavailable", "kern:soul", "403", "m2", "500", "m/1?#%", "404");
     expect(result.calls.filter(call => call.method === "PUT")).toHaveLength(6);
-    // The six per-record verification reads; the replace preflight's listing
-    // reads are not per-record.
-    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(6);
+    // The two reads of each Agent before its write, and the per-record
+    // verification reads: five, since a failed Agent write is not read back.
+    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(9);
   });
 
   for (const collection of ["agents", "souls", "memories"]) {
@@ -128,7 +137,7 @@ describe("restore confirms archived IDs (#2215)", () => {
 
   for (const path of ["/Agent/kern", "/Soul/kern%3Asoul"]) {
     test(`verifies ${path}`, async () => {
-      refused(await run([{ method: "GET", path, status: 404 }]), "kern", "404");
+      refused(await run([{ method: "GET", path, status: 404, after: path.startsWith("/Agent") ? 2 : 0 }]), "kern", "404", "verification failed");
     });
   }
 
@@ -137,13 +146,11 @@ describe("restore confirms archived IDs (#2215)", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stderr.replace(/^Notice: this command sends the admin credential given with --admin-pass to https:\/\/restore\.invalid[^\n]*\n/gm, "")).toBe("");
     expect(result.stdout).toContain("Restore complete");
-    expect(result.calls.map(call => call.method)).toEqual([...Array(6).fill("PUT"), ...Array(6).fill("GET")]);
-    expect(result.calls.slice(0, 6).map(call => call.path)).toEqual([
-      "/Agent/flint", "/Agent/kern", "/Soul/flint%3Asoul", "/Soul/kern%3Asoul", memoryPath, "/Memory/m2",
-    ]);
-    expect(result.calls.slice(6).map(call => call.path)).toEqual(result.calls.slice(0, 6).map(call => call.path));
+    expect(result.calls.map(call => call.method)).toEqual(["GET", "GET", "GET", "PUT", "GET", "PUT", ...Array(4).fill("PUT"), ...Array(6).fill("GET")]);
+    const written = ["/Agent/flint", "/Agent/kern", "/Soul/flint%3Asoul", "/Soul/kern%3Asoul", memoryPath, "/Memory/m2"];
+    expect(result.calls.map(call => call.path)).toEqual(["/Agent/flint", "/Agent/kern", "/Agent/flint", "/Agent/flint", "/Agent/kern", "/Agent/kern", ...written.slice(2), ...written]);
     expect(result.calls.every(call => call.auth === `Basic ${Buffer.from("admin:fixture").toString("base64")}`)).toBe(true);
-    expect(JSON.parse(result.calls.find(call => call.path === memoryPath)!.body)).toEqual(archive.memories[0]);
+    expect(JSON.parse(result.calls.find(call => call.method === "PUT" && call.path === memoryPath)!.body)).toEqual(archive.memories[0]);
   });
 
   test("replace restores an earlier deleted Soul row after a later Soul deletion fails", async () => {
@@ -158,9 +165,9 @@ describe("restore confirms archived IDs (#2215)", () => {
     ]);
     expect(result.calls.filter(call => call.method === "DELETE")).toHaveLength(4);
     expect(result.calls.filter(call => call.method === "PUT")).toHaveLength(6);
-    // The six per-record verification reads, plus the replace preflight's
-    // read of each archived Agent's live row (flair#2084); the listing reads are not per-record.
-    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(8);
+    // The six per-record verification reads, plus the two reads of each
+    // archived Agent before its write (flair#2084, flair#2703); the listing reads are not per-record.
+    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(10);
   });
 
   for (const method of ["DELETE", "PUT", "GET"]) {
@@ -188,9 +195,9 @@ describe("restore confirms archived IDs (#2215)", () => {
     const result = await run([{ method: "DELETE", path: memoryPath, status: 404 }], archive, ["--replace"]);
     expect(result.exitCode).toBe(0);
     expect(result.calls.filter(call => call.method === "DELETE")).toHaveLength(4);
-    // The six per-record verification reads, plus the replace preflight's
-    // read of each archived Agent's live row (flair#2084); the listing reads are not per-record.
-    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(8);
+    // The six per-record verification reads, plus the two reads of each
+    // archived Agent before its write (flair#2084, flair#2703); the listing reads are not per-record.
+    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(10);
   });
 
   // flair#2084: the replace preflight classifies the live row only when the
@@ -247,12 +254,16 @@ describe("restore confirms archived IDs (#2215)", () => {
     }
   }
 
-  // A 404 live-row read continues: the deletes and the Agent PUT are sent.
+  // A 404 live-row read continues: the deletes are sent, and the Agent is created (flair#2703).
   test("restore-replace:continue-on-missing-live-agent", async () => {
     const result = await run([{ method: "GET", path: "/Agent/kern", status: 404 }], archive, ["--replace"]);
     expect(result.stderr).not.toContain("the replace stopped before any delete");
     expect(result.calls.filter(call => call.method === "DELETE")).toHaveLength(4);
-    expect(result.calls.filter(call => call.method === "PUT" && call.path === "/Agent/kern")).toHaveLength(1);
+    expect(result.calls.filter(call => call.method === "PUT" && call.path.startsWith("/Agent/")).map(call => call.path)).toEqual(["/Agent/flint"]);
+    expect(result.calls.filter(call => call.path === "/AgentAdminMutation").map(call => JSON.parse(call.body))).toEqual([
+      { op: "prepare", id: "restore", for: "restoreAgent" },
+      { op: "restoreAgent", id: "kern", agent: archive.agents[1], sourceInstanceId: null },
+    ]);
   });
 
   // An archived Agent kind other than absent, "agent" or "human" is refused in
@@ -268,10 +279,10 @@ describe("restore confirms archived IDs (#2215)", () => {
     });
   }
 
-  test("dry run sends no requests", async () => {
+  test("a merge dry run only reads the archived Agents", async () => {
     const result = await run([], archive, ["--dry-run"]);
     expect(result.exitCode).toBe(0);
-    expect(result.calls).toEqual([]);
+    expect(result.calls.map(({ method, path }) => `${method} ${path}`)).toEqual(["GET /Agent/flint", "GET /Agent/kern"]);
     expect(result.stdout).not.toContain("Restore complete");
   });
 

@@ -26,8 +26,9 @@
  * Schema admission (flair#2953): a row of a table restore writes is also
  * checked against that table's GraphQL schema (schemas/*.graphql). A `!`
  * column the row does not hold is refused, except a field the write supplies
- * itself (RESTORE_WRITE_SUPPLIED_FIELDS: Agent copies createdAt and publicKey
- * from the stored row and refuses when no stored row exists);
+ * itself (RESTORE_WRITE_SUPPLIED_FIELDS: an Agent PUT copies createdAt and
+ * publicKey from the stored row; restoreAgent, which creates a row, supplies
+ * createdAt and refuses an archived row without a publicKey);
  * every present non-null held column must hold the JS value its declared type
  * names. Admission runs before any delete. After admission and preflight,
  * a non-dry-run replace attempts the archived Memory DELETEs and, only if that
@@ -147,7 +148,9 @@ export const RESTORE_TABLE_FIELDS: Readonly<Record<"Agent" | "Soul" | "Memory", 
  * Required columns the write supplies, so an archived row may omit them:
  * The admission test pins assignment on every path to Soul's validate,
  * Agent's super.put or Memory's content table PUT through putLocked, plus
- * Agent's stored-field copies and refusal when no stored row exists.
+ * Agent's stored-field copies and refusal when no stored row exists. An Agent
+ * that restore creates goes through restoreAgent instead, which needs the
+ * publicKey and names it when it is missing.
  */
 export const RESTORE_WRITE_SUPPLIED_FIELDS: Readonly<Record<"Agent" | "Soul" | "Memory", ReadonlySet<string>>> = Object.freeze({
   Agent: new Set(["createdAt", "publicKey"]),
@@ -169,7 +172,7 @@ export interface RestoreArchiveOwnedRow extends RestoreArchiveRow {
 }
 
 /** A parsed archive that passed the shape checks. Other top-level fields
- *  (`createdAt`, `source`) are kept as parsed and not checked. */
+ *  (`createdAt`, `source`, `instanceId`) are kept as parsed and not checked. */
 export interface RestoreArchive {
   readonly version: typeof RESTORE_ARCHIVE_VERSION;
   readonly agents: readonly RestoreArchiveRow[];

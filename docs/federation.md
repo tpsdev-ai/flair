@@ -336,8 +336,7 @@ Choose the command by the result you need:
 - **The id must never sign in here again:** run `flair principal disable <id>`
   and do not remove the agent. A sync does not change the stored status: a
   record that would is skipped whole as `agent_status_not_federated`. A restore
-  does: `flair restore` writes the status its archive holds, so after restoring
-  an archive written before the agent was disabled, disable the agent again. A
+  does not re-enable it either: `flair restore` keeps a disabled agent disabled. A
   paired instance that already has the agent keeps its own status, so disable the
   agent on each instance where it must not sign in.
 - **The agent must be gone:** run `flair agent remove <id>` on every paired
