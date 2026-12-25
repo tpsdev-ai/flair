@@ -33,6 +33,10 @@
  * Control cases show that a held close with no competing change lands, and
  * that a competing change to a skill row that leaves visibility as it was lets
  * the grant-authorized skill write land.
+ *
+ * The last describe is about a later PUT of the grantee's own successor, which
+ * keeps the visibility that is stored when the write reads it, while that row,
+ * the closed predecessor or the grant changes.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -306,5 +310,79 @@ describe("a grant-authorized skill successor: a predecessor visibility change be
     expect(response.status, (await response.text()).slice(0, 300)).toBeLessThan(300);
     expect((await stored(succ))?.visibility, "successor visibility").toBe("private");
     expect(await versionCount(pred), "the supersede appended no version").toBe(2);
+  }, 60_000);
+});
+
+describe("a grantee's PUT of its stored successor while a row or the grant changes (real Harper)", () => {
+  /** The grantee's private memory over the owner's closed one. */
+  async function pair(label: string, predecessor = "shared"): Promise<{ id: string; pred: string; body: Record<string, any> }> {
+    const pred = (await ownerMemory(label, predecessor)).id;
+    const id = `gvc-succ-${randomUUID()}`;
+    const body = { ...memory(id, grantee.id, `${label} grantee successor, long enough for the gate`), supersedes: pred };
+    const created = await send(grantee, "PUT", `/Memory/${id}`, body);
+    expect(created.status, (await created.text()).slice(0, 300)).toBeLessThan(300);
+    const patch = await send(grantee, "PATCH", `/Memory/${id}`, { visibility: "private" });
+    expect(patch.status, (await patch.text()).slice(0, 300)).toBeLessThan(300);
+    return { id, pred, body: { ...body, content: `${label} changed text, long enough for the gate` } };
+  }
+  /** PUT `body`, run `compete` while the write is held at `point`, and return the answer and what is stored then. */
+  async function heldPut(point: string, { id, pred, body }: { id: string; pred: string; body: Record<string, any> }, compete: () => Promise<number>) {
+    const { response, competed, released } = await withPausedClose(point, () => send(grantee, "PUT", `/Memory/${id}`, body), compete);
+    expect(released, "the write was not paused and released by this test").toBe("go");
+    expect(competed, "the competing change failed").toBeLessThan(300);
+    const error = (JSON.parse((await response.text()) || "{}") as any)?.error;
+    const [row, predecessor] = [await stored(id), await stored(pred)];
+    return {
+      status: response.status, error, visibility: row?.visibility, changed: row?.content === body.content,
+      predecessor: [predecessor?.visibility, !!predecessor?.validTo],
+    };
+  }
+
+  const share = async (id: string) => (await send(owner, "PATCH", `/Memory/${id}`, { visibility: "shared" })).status;
+
+  // Held before the write reads the row, and between that read and the commit: then the write runs again.
+  for (const point of ["memory-put-pre", "memory-put"]) {
+    it(`the row is shared while the PUT is held at ${point}: a PUT without a visibility keeps shared`, async () => {
+      const own = await pair(`own-${point}`, "private");
+      expect(await heldPut(point, own, () => rawUpdate(own.id, { visibility: "shared" })))
+        .toEqual({ status: 200, error: undefined, visibility: "shared", changed: true, predecessor: ["private", true] });
+    }, 60_000);
+
+    it(`the row is shared while the PUT is held at ${point}: a PUT that names private changes it, and is refused`, async () => {
+      const own = await pair(`named-${point}`);
+      own.body.visibility = "private";
+      expect(await heldPut(point, own, () => rawUpdate(own.id, { visibility: "shared" })))
+        .toEqual({ status: 403, error: "grant_cannot_change_visibility", visibility: "shared", changed: false, predecessor: ["shared", true] });
+    }, 60_000);
+  }
+
+  it("the owner shares the closed predecessor before the PUT reads it: each memory keeps its own visibility", async () => {
+    const own = await pair("pred-before", "private");
+    expect(await heldPut("memory-put-pre", own, () => share(own.pred)))
+      .toEqual({ status: 200, error: undefined, visibility: "private", changed: true, predecessor: ["shared", true] });
+  }, 60_000);
+
+  it("the owner opens the predecessor again after the PUT read it: 409, nothing written", async () => {
+    const own = await pair("pred-open");
+    const open = async () => (await send(owner, "PUT", `/Memory/${own.pred}`, memory(own.pred, owner.id, "pred-open owner memory text, long enough for the gate"))).status;
+    expect(await heldPut("memory-put", own, open))
+      .toEqual({ status: 409, error: "stored_row_changed", visibility: "private", changed: false, predecessor: ["shared", false] });
+  }, 60_000);
+
+  it("the owner shares the closed predecessor while its close is staged: 409, nothing written", async () => {
+    const own = await pair("pred-staged", "private");
+    expect(await heldPut("granted-close-staged", own, () => share(own.pred)))
+      .toEqual({ status: 409, error: "stored_row_changed", visibility: "private", changed: false, predecessor: ["shared", true] });
+  }, 60_000);
+
+  it("the write grant is withdrawn while the close is staged: 409, nothing written", async () => {
+    const own = await pair("grant");
+    const grant = { id: `${owner.id}:${grantee.id}:write`, ownerId: owner.id, granteeId: grantee.id, scope: "write", createdAt: new Date().toISOString() };
+    try {
+      expect(await heldPut("granted-close-staged", own, async () => (await adminOp({ operation: "delete", database: "flair", table: "MemoryGrant", ids: [grant.id] })).status))
+        .toEqual({ status: 409, error: "granted_close_revoked", visibility: "private", changed: false, predecessor: ["shared", true] });
+    } finally {
+      expect((await adminOp({ operation: "upsert", database: "flair", table: "MemoryGrant", records: [grant] })).status).toBe(200);
+    }
   }, 60_000);
 });

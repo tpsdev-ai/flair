@@ -18,7 +18,7 @@
  * re-read is covered by grant-visibility-close-contention.test.ts. The rule
  * governs that write: an ordinary successor is the grantee's own row, and the
  * grantee may later change that row's visibility as its owner (a control below
- * pins this).
+ * pins this). A later PUT of that row keeps its visibility (last describe).
  *
  * Each grantee write path is covered in both directions (naming shared on a
  * private predecessor, and private on a shared one): PUT /Memory and POST
@@ -366,5 +366,117 @@ describe("a write grant does not include changing a memory's visibility", () => 
     const patch = await send(grantee, "PATCH", `/Memory/${pred}`, { visibility: "shared" });
     expect(patch.status, (await patch.text()).slice(0, 200)).toBe(403);
     expect((await stored(pred))?.visibility).toBe("private");
+  }, 60_000);
+});
+
+describe("a PUT of a stored memory that supersedes another agent's keeps the stored visibility", () => {
+  /** The grantee's memory over a closed one of the owner; its own visibility is set by a later PATCH. */
+  async function pair(label: string, own: string, predecessor: string): Promise<{ id: string; pred: string }> {
+    const pred = await ownerMemory(label, "persistent", predecessor);
+    const id = `gv-succ-${randomUUID()}`;
+    const res = await send(grantee, "PUT", `/Memory/${id}`, memorySuccessor(id, pred, `${label} grantee text`, "persistent"));
+    expect(res.status, (await res.text()).slice(0, 300)).toBeLessThan(300);
+    const patch = await send(grantee, "PATCH", `/Memory/${id}`, { visibility: own });
+    expect(patch.status, (await patch.text()).slice(0, 300)).toBeLessThan(300);
+    expect([(await stored(id))?.visibility, !!(await stored(pred))?.validTo]).toEqual([own, true]);
+    return { id, pred };
+  }
+  /** Read the memory, change its text (and `change`), and PUT it back; without `visibility` unless `change` names one. */
+  async function putBack(id: string, change: Record<string, unknown> = {}): Promise<{ status: number; error?: string }> {
+    const { visibility: _read, ...row } = (await (await send(grantee, "GET", `/Memory/${id}`)).json()) as any;
+    const res = await send(grantee, "PUT", `/Memory/${id}`, { ...row, content: `changed ${id}`, ...change });
+    return { status: res.status, error: (JSON.parse((await res.text()) || "{}") as any)?.error };
+  }
+  /** The memory as [visibility, was the changed text stored?], and each other memory as [visibility, closed?]. */
+  async function state(id: string, ...others: string[]): Promise<unknown[]> {
+    const row = await stored(id);
+    const rest = await Promise.all(others.map(async (other) => { const o = await stored(other); return [o?.visibility, !!o?.validTo]; }));
+    return [[row?.visibility, row?.content === `changed ${id}`], ...rest];
+  }
+  const REFUSED = { status: 403, error: REFUSAL };
+  const DIRECTIONS = [["private", "shared"], ["shared", "private"]] as const;
+
+  for (const [own, predecessor] of DIRECTIONS) {
+    it(`a ${own} memory over a ${predecessor} one: a new text is stored, with the visibility named or not`, async () => {
+      for (const change of [{}, { visibility: null }, { visibility: own }]) {
+        const { id, pred } = await pair("keep", own, predecessor);
+        expect(await putBack(id, change), JSON.stringify(change)).toEqual({ status: 200, error: undefined });
+        expect(await state(id, pred), JSON.stringify(change)).toEqual([[own, true], [predecessor, true]]);
+      }
+    }, 60_000);
+
+    it(`a ${own} memory over a ${predecessor} one: a new \`supersedes\` is stored when that memory is ${own} too`, async () => {
+      for (const change of [{}, { visibility: own }]) {
+        const { id, pred } = await pair("like", own, predecessor);
+        const next = await ownerMemory("like-next", "persistent", own);
+        expect(await putBack(id, { ...change, supersedes: next }), JSON.stringify(change)).toEqual({ status: 200, error: undefined });
+        expect(await state(id, pred, next), JSON.stringify(change)).toEqual([[own, true], [predecessor, true], [own, true]]);
+      }
+    }, 60_000);
+
+    it(`a ${own} memory over a ${predecessor} one: a new \`supersedes\` is refused when that memory is ${predecessor}`, async () => {
+      for (const change of [{}, { visibility: own }]) {
+        const { id, pred } = await pair("unlike", own, predecessor);
+        const open = await ownerMemory("unlike-open", "persistent", predecessor);
+        const closed = (await pair("unlike-closed", predecessor, predecessor)).pred;
+        for (const supersedes of [open, closed]) {
+          expect(await putBack(id, { ...change, supersedes }), JSON.stringify(change)).toEqual(REFUSED);
+        }
+        expect(await state(id, pred, open, closed), JSON.stringify(change))
+          .toEqual([[own, false], [predecessor, true], [predecessor, false], [predecessor, true]]);
+      }
+    }, 60_000);
+
+    it(`a ${own} memory over a ${predecessor} one that is open again: the PUT would close it, and is refused`, async () => {
+      for (const change of [{}, { visibility: own }]) {
+        const { id, pred } = await pair("open", own, predecessor);
+        const reopened = await send(owner, "PUT", `/Memory/${pred}`, memory(pred, owner.id, "open owner memory text", "persistent"));
+        expect(reopened.status, (await reopened.text()).slice(0, 300)).toBeLessThan(300);
+        expect(await putBack(id, change), JSON.stringify(change)).toEqual(REFUSED);
+        expect(await state(id, pred), JSON.stringify(change)).toEqual([[own, false], [predecessor, false]]);
+      }
+    }, 60_000);
+
+    it(`a ${own} memory over a ${own} one: a PUT that names ${predecessor} is refused`, async () => {
+      const { id, pred } = await pair("named", own, own);
+      expect(await putBack(id, { visibility: predecessor })).toEqual(REFUSED);
+      expect(await state(id, pred)).toEqual([[own, false], [own, true]]);
+    }, 60_000);
+  }
+
+  it("a private memory over a shared one is archived and restored, and stays private", async () => {
+    const { id, pred } = await pair("archive", "private", "shared");
+    for (const [action, archived] of [["basement", true], ["restore", false]] as const) {
+      const res = await send(grantee, "POST", "/MemoryArchive", { id, action });
+      expect(res.status, `${action}: ${(await res.text()).slice(0, 300)}`).toBe(200);
+      expect((await stored(id))?.archived, action).toBe(archived);
+      expect(await state(id, pred), action).toEqual([["private", false], ["shared", true]]);
+    }
+  }, 60_000);
+
+  it("a stored memory without a visibility reads as shared, and is compared as shared", async () => {
+    const { id, pred } = await pair("legacy", "shared", "private");
+    const raw = await adminOp({ operation: "update", database: "flair", table: "Memory", records: [{ id, visibility: null }] });
+    expect([raw.status, (await stored(id))?.visibility]).toEqual([200, null]);
+    const next = await ownerMemory("legacy-next", "persistent", "private");
+    expect(await putBack(id, { supersedes: next })).toEqual(REFUSED);
+    expect(await putBack(id)).toEqual({ status: 200, error: undefined });
+    expect(await state(id, pred, next)).toEqual([[undefined, true], ["private", true], ["private", false]]);
+  }, 60_000);
+
+  it("control: without a write grant the PUT is refused, also when it changes the text only", async () => {
+    const { id, pred } = await pair("no-grant", "private", "shared");
+    const grantId = `${owner.id}:${grantee.id}:write`;
+    expect((await adminOp({ operation: "delete", database: "flair", table: "MemoryGrant", ids: [grantId] })).status).toBe(200);
+    try {
+      expect(await putBack(id)).toEqual({ status: 403, error: "forbidden: cannot supersede a memory owned by another agent without a write grant" });
+      expect(await state(id, pred)).toEqual([["private", false], ["shared", true]]);
+    } finally {
+      const grant = await adminOp({
+        operation: "insert", database: "flair", table: "MemoryGrant",
+        records: [{ id: grantId, ownerId: owner.id, granteeId: grantee.id, scope: "write", createdAt: new Date().toISOString() }],
+      });
+      expect(grant.status).toBe(200);
+    }
   }, 60_000);
 });

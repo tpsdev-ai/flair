@@ -9,6 +9,7 @@ import {
   grantVisibilityRefusal,
   grantedSuccessorVisibilityDenial,
   readVisibility,
+  supersedeStands,
   visibilityChanges,
 } from "../../resources/grant-visibility";
 
@@ -56,6 +57,20 @@ describe("grant-visibility: a write grant does not include changing a record's v
     const content: Record<string, any> = { visibility: "private" };
     expect(applyGrantedVisibility(content, { visibility: "private" }, "private")).toBeNull();
     expect(content.visibility).toBe("private");
+  });
+
+  it("a supersede stands when the stored row, its reference, its visibility and the closed predecessor stay as they are", () => {
+    const closed = { visibility: "shared", validTo: "2026-01-01T00:00:00.000Z" };
+    const stored = { visibility: "private", supersedes: "a" };
+    expect(supersedeStands(stored, "a", closed, "private")).toBe(true);
+    expect(supersedeStands({ supersedes: "a" }, "a", closed, "shared"), "no stored visibility reads as shared").toBe(true);
+    expect(supersedeStands(null, "a", closed, "private"), "a new row").toBe(false);
+    expect(supersedeStands(stored, "b", closed, "private"), "another reference").toBe(false);
+    expect(supersedeStands({ visibility: "private" }, "a", closed, "private"), "no stored reference").toBe(false);
+    expect(supersedeStands(stored, "a", closed, "shared"), "another visibility").toBe(false);
+    for (const validTo of [undefined, null, ""]) {
+      expect(supersedeStands(stored, "a", { ...closed, validTo }, "private"), "an open predecessor").toBe(false);
+    }
   });
 
   it("the skill-version writer check applies only to a grant-authorized successor", () => {
