@@ -412,18 +412,19 @@ public key.
   home on the receiving instance: send an `update` of `flair.Agent` with
   `{id, publicKey, updatedAt}` through the receiving instance's operations API,
   with the current time in UTC (ISO 8601) as `updatedAt`. Until then a new key
-  does not sign in there.
+  does not sign in there. Read the key at the home right before you store it, and
+  check afterwards that the agent signs in on the receiving instance.
 - **The agent keeps its key file on the receiving instance's machine:** run the
   command there. Then store the new `publicKey` at the agent's home, with the
   same `update` through the home's operations API.
 
 While the agent's key on the receiving instance differs from the one at its home,
 each Agent record for it from its home is skipped whole, also when only another
-field changed. Once both have the same key, in any text form (hex, base64 or
-base64url), the next change at its home is merged, and brings the fields of the
-skipped records. Once the agent is no longer an administrator on the receiving
-instance, the next change at its home is merged there, with the key it has at its
-home.
+field changed. A later change at its home is merged once both have the same key, in
+any text form (hex, base64 or base64url), or once the agent is no longer an
+administrator on the receiving instance. It brings the fields of the skipped
+records, and in the second case also the key that the agent has at its home. The
+`updatedAt` of that change must be later than that of the receiving instance's row.
 
 A sync does not set or change `role: "admin"` or `admin: true`: a new row is
 stored without them, and an existing row keeps its stored admin state (whether
