@@ -1,1 +1,1 @@
-- **A verified Memory `PATCH` passes the stored row to the lexical index hook before returning.** ([#3304](https://github.com/tpsdev-ai/flair/pull/3304))
+- **Keyword search knows a memory's new text as soon as the `PATCH` that changed it is answered.** ([#3304](https://github.com/tpsdev-ai/flair/pull/3304))

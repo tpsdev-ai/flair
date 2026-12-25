@@ -1,2 +1,7 @@
 - **`flair mcp enable`, `grant`, `revoke` and `token` reject issuers outside the canonical HTTP or HTTPS origin format.** ([#3470](https://github.com/tpsdev-ai/flair/pull/3470))
-  A single trailing slash is accepted. The issuer diagnostic omits user information, paths, queries and fragments.
+  The issuer diagnostic omits user information, paths, queries and fragments.
+
+  > **Heads-up:** give the issuer as an origin only, such as
+  > `https://flair.example.com`, in `--issuer`, `FLAIR_MCP_ISSUER` or
+  > `FLAIR_PUBLIC_URL`. A path, a query, a user name, a default port or uppercase
+  > letters are refused. One trailing slash is accepted.

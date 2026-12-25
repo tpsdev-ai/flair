@@ -1,1 +1,1 @@
-- **The lockfile resolves protobufjs 7.6.6.** ([#3346](https://github.com/tpsdev-ai/flair/pull/3346))
+- **Flair's own lockfile moves to protobufjs 7.6.6 and css-what 8.1.0.** ([#3346](https://github.com/tpsdev-ai/flair/pull/3346))

@@ -1,19 +1,18 @@
-- **`flair principal enable`, `disable`, `promote` and `recheck` address `POST /AgentAdminMutation`.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
-  After target selection and guard approval, each sends one command to the
-  served instance. The endpoint admits only an administrator. It writes
-  status and promotion changes under the per-principal Agent write lock.
-  Success for those writes needs a 200 answer that acknowledges
-  exactly that id with no skips and reports the requested stored field with a
-  parseable timestamp. An untyped 404/405 makes `enable` and `promote` refuse
-  and say to upgrade the instance if it does not serve the command. `disable`
-  alone falls back to the operations API on such an answer, without the
-  lock, and prints one warning on stderr. It exits 0 only when its update is
-  acknowledged and an independent read-back shows `deactivated`.
-  Only a recognized (status, code, command) refusal prints "no change was
-  made". A recognized `401 authentication required` on `enable` adds the
-  self-lockout remedy. On `503 agent_busy`, a write reports "outcome not
-  confirmed" with a recovery command for the selected instance. An explicit `--ops-port`
-  selects the local instance under `FLAIR_URL` when `--instance` is omitted.
-  `recheck` sends no write. Its answer must name the matching id and carry a
-  boolean fence verdict; when the server reads the matching row it clears that
-  worker's fence. The answer includes stored status and trust tier when present.
+- **`flair principal enable`, `disable`, `promote` and `recheck` now go through the server's administrator command.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  Each sends one request to `POST /AgentAdminMutation`, which admits only an
+  administrator. The server writes the status or the trust tier under the lock
+  for that agent. `enable`, `disable` and `promote` report success only when the
+  server names exactly that principal and the value it stored. They print "no
+  change was made" only for a refusal they recognize. When you try to enable your
+  own deactivated principal, `enable` says to use another administrator.
+  `recheck` changes no record: it reads the principal and ends the refusals that
+  follow `503 write_outcome_unknown` (see the entry on changes to one agent's
+  record).
+
+  > **Heads-up:** upgrade the server first (see the `flair agent add` entry). On an
+  > older server `enable` and `promote` refuse. `disable` falls back to the operations
+  > API without the lock, prints a warning and exits 0 only when a read-back shows
+  > `deactivated`. A local server has the same limits as a local target in the
+  > `flair init --target` entry. `--ops-port` now selects the local instance also when
+  > `FLAIR_URL` is set, unless you give `--instance`. When a write reports "outcome
+  > not confirmed", run the `flair principal recheck` command it prints.

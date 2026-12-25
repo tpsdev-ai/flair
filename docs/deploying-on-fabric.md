@@ -57,10 +57,11 @@ flair init --target https://<cluster>.<org>.harperfabric.com \
 
 - `--force` is required — this writes to a live instance.
 - `--remote` marks it a federation **hub** and creates the `flair_pair_initiator` role;
-  without it, pairing later fails role-not-found.
+  `flair federation token` does both too, if that is not done yet.
 - `--agent-id <id>` registers that agent through the server's administrator command. It
-  needs `https`, or `http` on `127.0.0.1` or `localhost`, with one host for both
-  endpoints (`127.0.0.1` and `localhost` count as one), and a target without a path.
+  needs `https` on a host that is not loopback, or `http` on `127.0.0.1` or
+  `localhost`, with one host for both endpoints (`127.0.0.1` and `localhost` count as
+  one), and a target without a path.
   With an existing id, init goes on only when the stored key is the local one. When the
   result is unknown, init prints a command that resumes without provisioning again. If
   the instance already has other agents and this one was not stored, that command stops
@@ -92,7 +93,7 @@ flair status --target https://<cluster>.<org>.harperfabric.com
 ```bash
 export FLAIR_URL=https://<cluster>.<org>.harperfabric.com
 
-# Register an agent — --ops-target is required, see Ports below
+# Register an agent — see Ports below for when --ops-target is needed
 flair agent add mybot --target "$FLAIR_URL" --ops-target <ops-url>
 ```
 
@@ -136,27 +137,18 @@ Three things worth knowing about that file:
 
 ## Ports: the derivation trap
 
-Locally, Flair serves data on `19926` and the ops API on `19925`. The CLI derives
-**ops = data − 1** everywhere.
+Locally, Flair serves data on `19926` and the ops API on `19925`. For a target with an
+explicit port other than HTTPS 443, the CLI derives **ops = data − 1**.
 
-A managed endpoint is HTTPS on 443 with no port, so derivation produces **`:442`** —
-where nothing answers:
-
-```bash
-# --target https://<cluster>.<org>.harperfabric.com   → ops derived as :442  ✗
-# --target https://<fabric-node>:19926/<instance>     → ops derived as :19925 ✓
-```
-
-**Fabric's ops API runs on the same hostname at port 9925** <!-- docs-freshness-allow: Fabric ops API port, not legacy data port --> (the deploy/upgrade path already targets this port). For a managed `*.harperfabric.com` instance:
+A managed endpoint is HTTPS on 443 with no port. **Fabric's ops API runs on the same hostname at port 9925** <!-- docs-freshness-allow: Fabric ops API port, not legacy data port -->, and the CLI derives that port for it:
 
 ```bash
-# Same hostname, port 9925 — not port 442 <!-- docs-freshness-allow: Fabric ops API -->
-flair init --target https://<cluster>.<org>.harperfabric.com \
-    --ops-target https://<cluster>.<org>.harperfabric.com:9925 <!-- docs-freshness-allow: Fabric ops API -->
+# --target https://<cluster>.<org>.harperfabric.com   → ops derived as :9925 <!-- docs-freshness-allow: Fabric ops API -->
+# --target https://<fabric-node>:19926/<instance>     → ops derived as :19925
 ```
 
-**Pass `--ops-target <url>` explicitly** (or set `FLAIR_OPS_TARGET`) on any command that
-touches the ops API: `init --target`, `agent add --target`, `federation token --target`.
+**Pass `--ops-target <url>`** (or set `FLAIR_OPS_TARGET`) when the ops API answers at another
+address, on any command that touches it: `init --target`, `agent add --target`, `federation token --target`.
 `--agent-id` does not accept a target with a path segment.
 
 Precedence: `--target` > `--url` > `FLAIR_TARGET` > `FLAIR_URL` > localhost. For ops:

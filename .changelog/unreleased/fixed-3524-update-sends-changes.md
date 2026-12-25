@@ -1,2 +1,15 @@
-- **A change that another client makes to a memory while `memory_update` runs is no longer undone.** The tool, and `memory.update()` of `@tpsdev-ai/flair-client`, sent the whole memory back as they had read it, so a visibility, a tag, an archive state, metadata or a usage count stored in between was lost. They now send only what the caller changes. So does openclaw-flair when it closes a superseded memory. `memory_basement` and `memory_restore` of the built-in `/mcp` server now run `POST /MemoryArchive`, which takes an optional `claimedClient`. `memory.update()` asks `GET /Health` once; a server that does not list `memory-patch-content-safety` still gets the whole memory, from v0.57.0 on without its `visibility`, unless it is an ordinary memory that supersedes another. A skill, and an update with a host source, go that way too. ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
-  > **Heads-up:** the result of `memory.update()` names `visibility` only when it was sent or the server's answer names it, and after a `PATCH` it has no `updatedAt`; read the memory again if you need them. A text that another client stored before your update arrives is still replaced by yours. An ordinary update in place no longer redacts a credential that was stored in the summary or trigger before Flair redacted them. When the text changes while the update is stored, the 409 now says to read the memory again.
+- **A change that another client makes to a memory while `memory_update` runs is no longer undone.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  The tool, and `memory.update()` of `@tpsdev-ai/flair-client`, now send only what the caller changes. So does openclaw-flair when it closes a superseded memory. `memory_basement` and `memory_restore` of the built-in `/mcp` server now run `POST /MemoryArchive`, which takes an optional `claimedClient`. The whole memory is still sent for a skill, for an update with a host source, and by `memory.update()` to a server whose `GET /Health` does not list `memory-patch-content-safety`.
+
+  > **Heads-up:** the result of `memory.update()` names `visibility` only when it was sent
+  > or the server's answer names it, and after a `PATCH` it has no `updatedAt`. Read the
+  > memory again if you need them. A text that another client stored before your update
+  > arrives is still replaced by yours. An ordinary update in place no longer redacts a
+  > credential that was stored in the summary or trigger before Flair redacted them. When
+  > the text changes while the update is stored, the 409 now says to read the memory again.
+  >
+  > `/MemoryArchive` and the MCP tools `memory_update` (without `preserveHistory`),
+  > `memory_basement` and `memory_restore` now refuse another agent's memory with
+  > `forbidden: cannot modify Memory owned by another principal`. The status stays 403.
+  > They also refuse a memory without an owner, which they used to change; an
+  > administrator can still change it.

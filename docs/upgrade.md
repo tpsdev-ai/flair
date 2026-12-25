@@ -770,6 +770,8 @@ The block stops at the first failed step: until the two `mv` lines run, `~/.flai
 
 This downgrade procedure covers the default `~/.flair/data` instance only.
 
+Flair 0.64.0 and earlier cut the id in a path at its first dot when the text after it is `json`, `csv`, `cbor`, `msgpack` or a column name: there, `DELETE /Memory/plain.json` deletes the row `plain`. After a downgrade to one of them, do not address a row by such a path.
+
 The only full rollback is restoring the pre-upgrade physical data-directory snapshot.
 `flair backup`/`restore` logically exports/imports only Agent, Memory and Soul rows
 through a running server into a fresh compatible instance; it does not restore the

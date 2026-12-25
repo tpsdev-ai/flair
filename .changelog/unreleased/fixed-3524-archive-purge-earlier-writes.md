@@ -1,1 +1,8 @@
-- **Ordinary memory `PUT`, `PATCH`, archive and purge, and skill updates and deletes, no longer silently overwrite a later write to the same row.** On Harper 5.4.6 a write that started later and committed meanwhile could be lost; a private memory could become shared again. Now the archive writes nothing and returns 409 `stored_row_changed` or `memory_changed`. `PUT` and `PATCH` return `stored_row_changed` when a field they check after the commit differs. The purge keeps the changed row and returns 409 `memory_purge_unconfirmed`. The archive, the purge (409 `memory_purge_targets_changed`), usage recording and non-admin `Credential`, `MemoryGrant`, `WorkspaceState`, `MemoryCandidate` and `Relationship` deletes keep a write that started earlier. Other paths are not covered. ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+- **Archiving, restoring or purging a memory answers 409 when another write changes the memory at the same time, instead of overwriting that change.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  Recording the use of a memory does not overwrite such a change either.
+
+  > **Heads-up:** after a 409 from `POST /MemoryArchive` or `POST /MemoryPurge`, read the
+  > memory before you send the request again. The archive stores nothing on
+  > `memory_changed`; `stored_row_changed` can also follow an archive that was stored. The
+  > purge deletes nothing on `memory_purge_targets_changed`. On `memory_purge_unconfirmed`
+  > the changed memory stays, and the others are deleted.

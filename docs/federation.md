@@ -310,9 +310,9 @@ key: syncing A's registered-key row cannot complete B's pending copy, and that
 key needs direct action on B. The remedy is on B, for
 a sync-originated or foreign-home copy: B's administrator writes the agent's
 public key (the one registered on A) onto B's copy through B's operations API,
-an `update` of `flair.Agent` with `{id, publicKey, updatedAt}`. That is the raw
-write `flair agent rotate-key` makes, but `rotate-key` generates a new keypair,
-so B's copy would then hold a different key from A's. A B row that is absent
+an `update` of `flair.Agent` with `{id, publicKey, updatedAt}`. Do not use
+`flair agent rotate-key` for this: it generates a new keypair, so B's copy would
+then hold a different key from A's. A B row that is absent
 can receive A's registered-key row: the pending-key guard applies only to a row B
 already holds with `publicKey: "pending"`.
 
@@ -334,17 +334,30 @@ push sends](#what-a-push-sends) keep arriving here after a removal.
 Choose the command by the result you need:
 
 - **The id must never sign in here again:** run `flair principal disable <id>`
-  and do not remove the agent. A sync does not change the stored status: a
+  and do not remove the agent. Where `FLAIR_URL` is set, add `--ops-port` with
+  the operations port of the instance you mean: without it, the command acts on
+  the instance `FLAIR_URL` names. A sync does not change the stored status: a
   record that would is skipped whole as `agent_status_not_federated`. A restore
   does: `flair restore` writes the status its archive holds, so after restoring
   an archive written before the agent was disabled, disable the agent again. A
   paired instance that already has the agent keeps its own status, so disable the
   agent on each instance where it must not sign in.
 - **The agent must be gone:** run `flair agent remove <id>` on every paired
-  instance that has it, first on those that sync to this one, then here.
+  instance that has it, first on those that sync to this one, then here. When
+  two instances sync to each other, no order fits both: run
+  `flair federation sync disable` on both, remove the agent on both, then run
+  `flair federation sync enable` again.
+  Afterwards, look for the agent on every instance once more: a sync that sent
+  older changes again while one instance still had it can have created it on
+  another.
+
+`GET /MCPClientMetadata/<id>` still answers for a disabled agent. It answers 404
+once the agent is removed.
 
 `flair agent remove` names the paired instances before its prompt: every peer
-that `flair federation status` lists, except revoked ones.
+that `flair federation status` lists, except revoked ones. When that list cannot
+be read, one line says so instead. For an id outside the agent-id rule it prints
+neither: a sync never creates such an agent.
 
 ### An agent's key, home and admin fields in a sync
 

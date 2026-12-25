@@ -1,3 +1,15 @@
-- **A shared per-id write lock helper for Agent records is in place.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
-  `AgentAdminMutation.post` uses it for its `status` and `promote` writes; the
-  remaining Agent writers are deferred to later slices.
+- **Most changes to one agent's record now run one after another instead of at the same time.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  They take one lock for each agent: `POST /AgentAdminMutation`, which the
+  `flair` commands use, `PUT`, `PATCH` and `DELETE /Agent/<id>`, the home stamp,
+  key registration, and the first MCP tool call that creates a principal.
+  `POST /Agent`, `POST /AgentSeed`, a `jwt-bearer` grant that creates a
+  principal, the operations API and a federation sync write without it.
+
+  > **Heads-up:** `PUT`, `PATCH` and `DELETE` of an agent can now answer
+  > `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`,
+  > `409 stored_row_changed`, `500 stored_row_lookup_failed` or
+  > `500 agent_write_not_applied`. After `503 write_outcome_unknown` the server
+  > does not know whether the change was stored. Look at the agent, then run
+  > `flair principal recheck <id>`. Until that command has read the agent's record,
+  > or the server restarts, changes that take this lock are refused for the agent,
+  > except an administrator's `PUT`, removal or change of `status`.
