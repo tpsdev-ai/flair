@@ -1491,6 +1491,25 @@ describe("slice 2 — capture normalisation, ids and outcomes", () => {
     expect(res.details.supersedeClosed).toBe(false);
     expect(res.details.errors.length).toBe(1);
   });
+
+  test("flair#3524: a 409 for a memory that changed meanwhile says what to do next, for the close and for the write", async () => {
+    writeKey("A");
+    const plugin = await loadPlugin();
+    const oldId = "A-old-target";
+    const outcomes: unknown[] = [];
+    for (const refused of ["PATCH", "PUT"]) {
+      installFetchStub((call) => {
+        if (call.method === refused) return { status: 409, body: { error: "stored_row_changed" } };
+        return { status: 200, body: call.method === "GET" ? { id: oldId, content: "old", agentId: "A" } : {} };
+      });
+      const api = createMockApi();
+      plugin.register(api as any);
+      const { details } = await api._resolveTool("memory_store", { agentId: "A" }).execute("1", { text: "remember this", supersedes: oldId });
+      outcomes.push([details.written, details.supersedeClosed, details.errors]);
+    }
+    const told = expect.stringContaining('409: The memory changed during this write. Read it again before you repeat the write. {"error":"stored_row_changed"}');
+    expect(outcomes).toEqual([[true, false, [told]], [false, false, [told]]]);
+  });
 });
 
 // ── flair#2560 — the pinned host's real agent_end dispatch, synthetic snapshots ──
@@ -2987,7 +3006,7 @@ describe("slice 2 round 2 — tombstone, bounds and failed primary writes", () =
 
     const encoded = `/Memory/${encodeURIComponent(oldId)}`;
     const closes = calls.filter((c) => c.method !== "GET" && new URL(c.url).pathname === encoded);
-    // Only the two fields the close changes: a change made after the read stays (flair#3524).
+    // Only what the close changes: a change made after the read stays (flair#3524).
     expect(closes.map((c) => [c.method, c.body])).toEqual([["PATCH", { archived: true, archivedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), updatedAt: closes[0].body.archivedAt }]]);
     const u = new URL(closes[0].url);
     expect(u.pathname.split("/").filter(Boolean).length).toBe(2); // assertion: /Memory/<one segment>

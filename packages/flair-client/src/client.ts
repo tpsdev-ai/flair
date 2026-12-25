@@ -152,8 +152,9 @@ function anySignal(a: AbortSignal, b: AbortSignal): { signal: AbortSignal; clean
 
 /**
  * How an in-place memory update goes to a server: a `patch` of the fields the
- * caller named; a `put` of the row it read without that row's visibility; or a
- * `put-whole` of the row it read.
+ * caller named; a `put` of the row it read without that row's visibility (an
+ * ordinary memory that supersedes another keeps it); or a `put-whole` of the
+ * row it read.
  */
 type InPlaceUpdate = "patch" | "put" | "put-whole";
 
@@ -781,8 +782,11 @@ class MemoryApi {
     delete merged.updatedAt;
     applyPointerFields(merged);
     const how = await this.client.inPlaceUpdate();
-    if (how !== "put-whole") delete merged.visibility;
-    const patches = how === "patch" && !existing.tags?.includes("skill") && opts.hostSource === undefined && opts.hostSourceScope === undefined;
+    const skill = existing.tags?.includes("skill");
+    const patches = how === "patch" && !skill && opts.hostSource === undefined && opts.hostSourceScope === undefined;
+    // An ordinary memory that supersedes another names its visibility also in a PUT, so that the server checks it
+    // instead of filling it in.
+    if (patches || (how !== "put-whole" && (skill || !merged.supersedes))) delete merged.visibility;
     if (!patches) merged.updatedAt = new Date().toISOString();
     const response = await this.client.request<Record<string, unknown>>(patches ? "PATCH" : "PUT", `/Memory/${encodeRecordId(id)}`, patches ? sent : merged);
     return writeResultAfterRedaction(response, { ...merged, id, written: true, ...(response ?? {}) }) as unknown as Memory;

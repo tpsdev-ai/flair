@@ -236,6 +236,15 @@ describe("flair-client update() with options", () => {
     expect(await stored(id)).toMatchObject({ content: "the second text", visibility: "private" });
     expect((await rows("MemoryHostSource", "memoryId", id)).map((row) => JSON.parse(row.hostSource))).toEqual([expect.objectContaining(HOST_SOURCE)]);
   }, 60_000);
+
+  test("a private memory that supersedes another agent's shared one stays private, whether an update of it is stored or refused", async () => {
+    await insert("MemoryGrant", [{ id: `grant-${sfx}`, ownerId: other.id, granteeId: owner.id, scope: "write", createdAt: SEEDED_AT }]);
+    const id = await seed({ visibility: "private", supersedes: await seed({ agentId: other.id }) });
+    await client.memory.update(id, "the second text");
+    expect(await stored(id)).toMatchObject({ content: "the second text", visibility: "private" });
+    expect((await failure(client.memory.update(id, "the third text", { hostSource: HOST_SOURCE }))).status).toBe(403);
+    expect(await stored(id)).toMatchObject({ content: "the second text", visibility: "private" });
+  }, 60_000);
 });
 
 describe("archive and restore", () => {

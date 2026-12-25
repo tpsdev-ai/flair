@@ -3,7 +3,7 @@
  * caller names (flair#3524), and what it sends to a server that does not say in
  * `/Health` that its PATCH does what an update needs.
  *
- * Every case compares the whole request body. The real-Harper counterpart is
+ * The cases about a request compare its whole body. The real-Harper counterpart is
  * test/integration/memory-update-sends-changes-3524.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -110,6 +110,19 @@ describe("a server that says its PATCH does what an update needs", () => {
     expect(writes()).toEqual([{ method: "PUT", path: "/Memory/mem-1", body: { ...WITHOUT_VISIBILITY, content: "new text", updatedAt: NOW, ...pointer } }]);
   });
 
+  test("a memory that supersedes another: the PATCH and its result name no visibility, the PUT with a host source does, and that of a skill does not", async () => {
+    row.supersedes = "mem-0";
+    expect(await client().memory.update("mem-1", "new text")).not.toHaveProperty("visibility");
+    await client().memory.update("mem-1", "new text", { hostSource: HOST_SOURCE });
+    row.tags = ["skill"];
+    await client().memory.update("mem-1", "new text");
+    expect(writes().map((request) => request.body)).toEqual([
+      { content: "new text" },
+      { ...SENT_WITH_PUT, supersedes: "mem-0", content: "new text", updatedAt: NOW, hostSource: HOST_SOURCE },
+      { ...WITHOUT_VISIBILITY, supersedes: "mem-0", tags: ["skill"], content: "new text", updatedAt: NOW },
+    ]);
+  });
+
   test("preserveHistory asks nothing and writes a new row, without the flags of the old one", async () => {
     const result = await client().memory.update("mem-1", "new text", { preserveHistory: true });
     expect(sent.map(({ method, path }) => [method, path])).toEqual([["GET", "/Memory/mem-1"], ["PUT", `/Memory/${result.id}`]]);
@@ -132,6 +145,18 @@ describe("what another server gets", () => {
     expect(writes()).toEqual([{ method: "PUT", path: "/Memory/mem-1", body: { ...WITHOUT_VISIBILITY, content: "new text", updatedAt: NOW } }]);
     expect(result).not.toHaveProperty("visibility");
     expect(result).toMatchObject({ id: "mem-1", content: "new text", updatedAt: NOW });
+  });
+
+  test("0.64.0: the PUT of a memory that supersedes another names its visibility, that of a skill does not", async () => {
+    health = [release("0.64.0")];
+    row.supersedes = "mem-0";
+    await client().memory.update("mem-1", "new text");
+    row.tags = ["skill"];
+    await client().memory.update("mem-1", "new text");
+    expect(writes().map((request) => request.body)).toEqual([
+      { ...SENT_WITH_PUT, supersedes: "mem-0", content: "new text", updatedAt: NOW },
+      { ...WITHOUT_VISIBILITY, supersedes: "mem-0", tags: ["skill"], content: "new text", updatedAt: NOW },
+    ]);
   });
 
   const unknown: Array<[string, unknown]> = [
