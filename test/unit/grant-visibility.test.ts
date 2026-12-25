@@ -106,6 +106,7 @@ describe("grant-visibility: a write grant does not include changing a record's v
     const body = await res.json();
     expect(Object.keys(body).sort()).toEqual(["error", "message"]);
     expect(body.error).toBe(PREDECESSOR_VISIBILITY_CHANGED);
+    expect(body.message).toBe("the superseded record's visibility changed during this write; nothing was written. A new record that omits visibility carries its current visibility");
     expect(new PredecessorVisibilityChanged().message.startsWith(PREDECESSOR_VISIBILITY_CHANGED)).toBe(true);
   });
 });
