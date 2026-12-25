@@ -591,6 +591,7 @@ program
           console.error(renderStartLaunchdUnavailable("flair start", loadability));
           launchdFellBack = true;
         } else {
+          let ownerChecked = false;
           try {
             // flair#1022, same pre-flight as startFlairProcess: launchctl exits 0
             // for a job it cannot exec, so a stale plist is only ever observable
@@ -615,6 +616,7 @@ program
             // job's pid is the identity to check; a job that reports no pid
             // passes null, which the check reports as unavailable.
             await verifyHttpListenerOwnershipAfterStart(port, dataDir, recorded.recorded ? recorded.pid : readLaunchdJobPid(label));
+            ownerChecked = true;
             readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture on the freshly-created socket
             stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
             if (recorded.recorded) {
@@ -650,6 +652,11 @@ program
             // A foreign HTTP holder is not a launchd failure to fall back from:
             // a direct start would put a second Harper on the port.
             if (err instanceof HttpListenerOwnershipError) throw err;
+            // A step after the owner check is not a failed launchd attempt: the job keeps running.
+            if (ownerChecked) {
+              console.error(`❌ ${err?.message ?? err}\n   The launchd job stays loaded.`);
+              process.exit(1);
+            }
             // flair#2040: start directly below only when no job for this
             // instance could start underneath the direct process. A failed LOAD
             // is unloaded again and verified gone; a VALIDATION refusal loaded

@@ -38,17 +38,37 @@ let home = tempDir("flair2485-home-");
 process.env.HOME = home;
 Object.defineProperty(process, "platform", { value: "darwin" });
 Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+/** The launchctl commands that change a job, in order, and the servers started directly (flair#3585 follow-up). */
+const launchctlChanges: string[] = [];
+const directSpawns: string[][] = [];
+let jobLoaded = false;
+let kickstartFails = false;
 mock.module("node:os", () => ({ ...require("node:os"), homedir: () => home }));
 mock.module("node:child_process", () => ({
   ...childProcess,
   execSync: (cmd: string) => {
-    if (cmd.startsWith("launchctl ")) return "";
+    if (cmd.startsWith("launchctl ")) {
+      const verb = cmd.split(" ")[1];
+      if (verb === "print") {
+        if (jobLoaded) return "";
+        throw Object.assign(new Error("Could not find service"), { status: 113 });
+      }
+      launchctlChanges.push(verb);
+      if (verb === "bootstrap") jobLoaded = true;
+      if (verb === "bootout") jobLoaded = false;
+      if (verb === "kickstart" && kickstartFails) throw new Error("fixture kickstart failure");
+      return "";
+    }
     throw new Error(`unexpected execSync: ${cmd}`);
   },
   execFileSync: (cmd: string) => {
     if (cmd === "lsof") return "";
     if (cmd === "ps" || cmd === "/bin/ps") return "";
     throw new Error(`unexpected execFileSync: ${cmd}`);
+  },
+  spawn: (_cmd: string, args: string[]) => {
+    directSpawns.push(args);
+    return { pid: 4242, exitCode: null, signalCode: null, unref() {} };
   },
   spawnSync: (cmd: string, args: string[]) => {
     if (cmd === "plutil") return { status: 0, stdout: "OK", stderr: "" };
@@ -172,7 +192,9 @@ function fixture(): string {
   return dataDir;
 }
 
-async function runStart(): Promise<string> {
+const exitCodes: unknown[] = [];
+
+async function runStart(verb = "start"): Promise<string> {
   const errLines: string[] = [];
   const errSpy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
     errLines.push(args.map(String).join(" "));
@@ -180,10 +202,13 @@ async function runStart(): Promise<string> {
   });
   const logSpy = spyOn(console, "log").mockImplementation(() => undefined as unknown as void);
   const exitSpy = spyOn(process, "exit").mockImplementation(((code?: number) => {
+    exitCodes.push(code);
     throw new Error(`unexpected process.exit(${code})`);
   }) as unknown as typeof process.exit);
   try {
-    await program.parseAsync(["node", "flair", "start", "--port", String(port)]);
+    await program.parseAsync(["node", "flair", verb, "--port", String(port)]);
+  } catch (err) {
+    if (exitCodes.length === 0) throw err;
   } finally {
     errSpy.mockRestore();
     logSpy.mockRestore();
@@ -195,6 +220,11 @@ async function runStart(): Promise<string> {
 beforeEach(() => {
   noAuthProbes = 0;
   healthSequence.length = 0;
+  launchctlChanges.length = 0;
+  directSpawns.length = 0;
+  exitCodes.length = 0;
+  jobLoaded = false;
+  kickstartFails = false;
 });
 
 afterEach(async () => {
@@ -235,4 +265,44 @@ describe("flair#2485 — `flair start` names what the managed-start confirmation
     expect(text).toContain(`did not return Flair health (unreachable)`);
     expect(text).not.toContain("Flair is running on port");
   });
+});
+
+describe("a launchd start whose server answers is not undone by a later step (follow-up to flair#3587)", () => {
+  const savedGroup = process.env.FLAIR_SOCKET_GROUP;
+  afterEach(() => {
+    if (savedGroup === undefined) delete process.env.FLAIR_SOCKET_GROUP;
+    else process.env.FLAIR_SOCKET_GROUP = savedGroup;
+  });
+
+  for (const [verb, message] of [
+    ["start", "❌ Invalid FLAIR_SOCKET_GROUP 'no such group': "],
+    ["restart", "❌ Flair failed to restart: Invalid FLAIR_SOCKET_GROUP 'no such group': "],
+  ]) {
+    test(`flair ${verb}: an invalid FLAIR_SOCKET_GROUP names itself, and the job stays loaded`, async () => {
+      outcome = "refused";
+      await startProbed("refused");
+      fixture();
+      process.env.FLAIR_SOCKET_GROUP = "no such group";
+      const text = await runStart(verb);
+      expect(text).toContain(message);
+      expect(text).not.toMatch(/timeout|could not start the job/);
+      expect(exitCodes[0]).toBe(1);
+      expect(launchctlChanges.slice(-3)).toEqual(["bootout", "bootstrap", "kickstart"]);
+      expect(jobLoaded).toBe(true);
+      expect(directSpawns).toEqual([]);
+    });
+
+    test(`flair ${verb}: a job that launchd does not start is unloaded, and Flair starts directly`, async () => {
+      outcome = "refused";
+      await startProbed("refused");
+      fixture();
+      delete process.env.FLAIR_SOCKET_GROUP;
+      kickstartFails = true;
+      const text = await runStart(verb);
+      expect(text).toContain("launchd could not start the job");
+      expect(launchctlChanges.slice(-3)).toEqual(["bootstrap", "kickstart", "bootout"]);
+      expect(directSpawns).toHaveLength(1);
+      expect(exitCodes).toEqual([]);
+    });
+  }
 });

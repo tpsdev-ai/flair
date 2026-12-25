@@ -623,6 +623,90 @@ for (const [index, { step, seedPending, deps, prints }] of FAILING_STEPS.entries
   }, 20_000);
 }
 
+const unconfirmed = async () => ({ recorded: false, confirmation: "flair", detail: "fixture: not confirmed" });
+/** What `flair start` under launchd does when one step fails: `fallsBack` names the steps up to the owner check. */
+const LAUNCHD_STEPS: Array<{ step: string; fallsBack: boolean; deps: Record<string, unknown>; error: string }> = [
+  { step: "the load", fallsBack: true, deps: { ensureLaunchdServiceLoaded: () => { throw new Error("fixture load failure"); } }, error: "fixture load failure" },
+  { step: "the health wait", fallsBack: true, deps: { recordManagedStartSidecar: async () => { throw new Error("fixture health failure"); } }, error: "fixture health failure" },
+  { step: "the owner check", fallsBack: true, deps: { verifyHttpListenerOwnershipAfterStart: async () => { throw new Error("fixture check failure"); } }, error: "fixture check failure" },
+  { step: "the socket posture", fallsBack: false, deps: { readyOpsSocketPosture: () => { throw new Error("fixture posture failure"); } }, error: "fixture posture failure" },
+  { step: "the engine stamp", fallsBack: false, deps: { stampEngineVersionIfRunning: () => { throw new Error("fixture stamp failure"); } }, error: "fixture stamp failure" },
+  {
+    step: "the report on an unconfirmed process",
+    fallsBack: false,
+    deps: { recordManagedStartSidecar: unconfirmed, observeLaunchdManagement: () => { throw new Error("fixture report failure"); } },
+    error: "fixture report failure",
+  },
+];
+async function launchdStart(port: number, deps: Record<string, unknown>, prepare?: (dataDir: string) => void) {
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  const home = tempDir("launchd-step");
+  const dataDir = join(home, "data");
+  mkdirSync(dataDir, { mode: 0o700 });
+  prepare?.(dataDir);
+  const plistPath = join(home, "job.plist");
+  writeFileSync(plistPath, "<plist></plist>");
+  const fallbacks: string[] = [];
+  const noDirectStart = () => { throw new Error("a direct start must not run"); };
+  bindStartDeps(dataDir, port, {
+    writeDaemonSidecar: noDirectStart,
+    waitForHealth: noDirectStart,
+    resolveLaunchdLabel: () => ({ label: "unused", plistPath, isLegacy: false }),
+    recordManagedStartSidecar: async () => ({ recorded: true, pid: process.pid, detail: "fixture" }),
+    readLaunchdJobPid: () => process.pid,
+    afterFailedLaunchdAttempt: (_actor: string, _label: string, _labels: string[], err: Error) => {
+      fallbacks.push(err.message);
+      return { lines: ["fixture fallback"], directStart: false };
+    },
+    ...deps,
+  });
+  setHttpListenerOwnerReadForTests(() => socketsOn(port, process.pid));
+  setHttpListenerOwnerConnectForTests(async () => "refused");
+  const errors: string[] = [];
+  const exitCodes: unknown[] = [];
+  const originalError = console.error;
+  const realExit = process.exit;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  process.exit = ((code?: number) => {
+    exitCodes.push(code);
+    throw new Error("fixture exit");
+  }) as never;
+  try {
+    const program = new Command();
+    registerService(program);
+    await program.parseAsync(["start"], { from: "user" }).catch((err) => { if (err.message !== "fixture exit") throw err; });
+  } finally {
+    process.exit = realExit;
+    console.error = originalError;
+  }
+  return { errors, exitCodes, fallbacks };
+}
+for (const [index, { step, fallsBack, deps, error }] of LAUNCHD_STEPS.entries()) {
+  test(`launchd start: an error in ${step} ${fallsBack ? "goes to the fallback" : "leaves the job loaded, names itself and exits 1"}`, async () => {
+    expect(await launchdStart(19970 + index, deps)).toEqual({
+      errors: [fallsBack ? "fixture fallback" : `❌ ${error}\n   The launchd job stays loaded.`],
+      exitCodes: [1],
+      fallbacks: fallsBack ? [error] : [],
+    });
+  }, 20_000);
+}
+
+test("launchd start: a skill seed that fails is a warning, and the job stays loaded", async () => {
+  const savedPass = process.env.FLAIR_ADMIN_PASS;
+  process.env.FLAIR_ADMIN_PASS = "fixture";
+  globalThis.fetch = (async () => { throw new Error("fixture seed failure"); }) as unknown as typeof fetch;
+  try {
+    const { errors, exitCodes, fallbacks } = await launchdStart(19976, {}, (dataDir) => writeFileSync(skillSeedPendingPath(dataDir), ""));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toStartWith("⚠️  Flair started, but the using-flair skill seed is still pending: ");
+    expect(errors[0]).toContain("fixture seed failure");
+    expect({ exitCodes, fallbacks }).toEqual({ exitCodes: [], fallbacks: [] });
+  } finally {
+    if (savedPass === undefined) delete process.env.FLAIR_ADMIN_PASS;
+    else process.env.FLAIR_ADMIN_PASS = savedPass;
+  }
+}, 20_000);
+
 test("service direct start publishes after a rejecting health wait and reports the start failure", async () => {
   spawnState.pid = process.pid;
   const home = tempDir("sd-reject");

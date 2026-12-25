@@ -1,0 +1,2 @@
+- **`flair start` names its own error instead of a timeout, and an error after launchd has started the server no longer unloads the job.** ([#PR_PLACEHOLDER](https://github.com/tpsdev-ai/flair/pull/PR_PLACEHOLDER))
+  An invalid `FLAIR_SOCKET_GROUP` was one such error: `flair start` said that Flair failed to start within the timeout, while the server was up. Only a health wait that ran out says so now. Under launchd, such an error made `flair start`, `flair restart` and `flair upgrade` unload the job and start Flair directly. Now the job stays loaded. The exit code stays 1.

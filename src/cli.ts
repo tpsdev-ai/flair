@@ -9232,6 +9232,7 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
       if (!loadabilityAllowsAttempt(loadability)) {
         console.error(renderStartLaunchdUnavailable("flair", loadability as Exclude<LaunchdLoadability, { state: "available" } | { state: "not-applicable" }>));
       } else {
+        let ownerChecked = false;
         try {
           // flair#1022: launchd will not tell us it cannot exec the job.
           // `launchctl load` and `launchctl start` BOTH exit 0 for a plist whose
@@ -9255,14 +9256,16 @@ async function startFlairProcess(port: number, dataDir: string): Promise<void> {
           });
           const managedPid = readLaunchctlJobState(launchdLabel(dataDir), realLaunchctlLister).pid;
           await verifyHttpListenerOwnershipOrExit(port, dataDir, managedPid);
+          ownerChecked = true;
           readyOpsSocketPosture(dataDir); // flair#763: re-assert socket posture across restart/upgrade
           stampEngineVersionIfRunning(dataDir); // flair#1047: stamp the store with the engine version
           return;
         } catch (err: any) {
           // A foreign HTTP holder is not a launchd start failure to fall back
           // from: a direct start would put a second Harper on the port. Let the
-          // typed error reach the caller.
-          if (err instanceof HttpListenerOwnershipError) throw err;
+          // typed error reach the caller. A step after the owner check is not a
+          // failed launchd attempt either: the job keeps running.
+          if (ownerChecked || err instanceof HttpListenerOwnershipError) throw err;
           // flair#2040: start directly only when no job for this instance could
           // start underneath the direct process. A failed LOAD is unloaded again
           // and verified gone; a VALIDATION refusal loaded and unloaded nothing,
