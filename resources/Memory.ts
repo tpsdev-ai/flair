@@ -3068,10 +3068,8 @@ export class Memory extends (databases as any).flair.Memory {
 
     // Content safety scan — covers content + summary (defense-in-depth for
     // agent-set summaries).
-    if (content.content || content.summary) {
-      const unsafe = refuseUnsafeText(content);
-      if (unsafe) return unsafe;
-    }
+    const unsafe = refuseUnsafeText(content);
+    if (unsafe) return unsafe;
 
     // ── flair#1542: SkillScan gate BEFORE the embed ──
     // Every skill-tagged write is statically scanned (shell/network/fs/env/
@@ -4308,10 +4306,8 @@ export class Memory extends (databases as any).flair.Memory {
         if (entitiesError) return entitiesError;
 
         // Content safety scan on updated content + summary.
-        if (content.content || content.summary) {
-          const unsafe = refuseUnsafeText(content);
-          if (unsafe) return unsafe;
-        }
+        const unsafe = refuseUnsafeText(content);
+        if (unsafe) return unsafe;
 
         // ── flair#1542: SkillScan gate BEFORE the embed (mirrors post()) ──
         // Every skill-tagged write is statically scanned before any embedding is

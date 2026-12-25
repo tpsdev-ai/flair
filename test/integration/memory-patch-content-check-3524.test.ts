@@ -1,8 +1,9 @@
 /**
  * memory-patch-content-check-3524.test.ts — flair#3524, real Harper: a memory
- * PATCH runs the content check of a PUT on the text and summary it leaves
- * stored, in every run; it counts `usedMemoryIds`; the server stamps
- * `updatedAt`; and /Health says that this build does it.
+ * PATCH and a write through FeedMemories run the content check of a PUT on the
+ * text and summary they leave stored, in every run, and only the server sets its
+ * result; a PATCH counts `usedMemoryIds`; the server stamps `updatedAt`; and
+ * /Health says that this build checks a PATCH.
  *
  * Rows are inserted, and read back, through the operations API. A second Harper
  * runs with FLAIR_CONTENT_SAFETY=strict.
@@ -16,6 +17,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getModelId } from "../../resources/embeddings-provider.ts";
+import { computeContentHash } from "../../resources/memory-feed-lib.ts";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 
 const PAST = "2026-01-01T00:00:00.000Z";
@@ -64,7 +66,7 @@ const stored = async (id: string): Promise<Record<string, any>> =>
 
 /** A stored memory of `owner`, with a vector and a time of its own. */
 async function seed(fields: Record<string, unknown> = {}): Promise<Record<string, any>> {
-  const id = `mem-${randomUUID()}`;
+  const id = String(fields.id ?? `mem-${randomUUID()}`);
   await ops({ operation: "insert", table: "Memory", records: [{
     id, agentId: owner.id, content: `an ordinary note ${id}`, visibility: "shared", durability: "standard", createdAt: PAST, updatedAt: PAST,
     archived: false, instanceToken: randomUUID(), provenance: JSON.stringify({ v: 1, verified: { agentId: owner.id, timestamp: PAST } }),
@@ -78,6 +80,40 @@ async function patched(id: string, fields: Record<string, unknown>): Promise<Rec
   return stored(id);
 }
 const flags = (row: Record<string, any>) => row._safetyFlags ?? null;
+/** The owner's write is stored; returns the stored row. */
+async function written(method: string, path: string, fields: Record<string, unknown>): Promise<Record<string, any>> {
+  const answer = await send(owner, method, path, { agentId: owner.id, ...fields });
+  expect([200, 201], JSON.stringify(answer.body)).toContain(answer.status);
+  return stored(answer.body.id);
+}
+const fed = (fields: Record<string, unknown>) => written("POST", "/FeedMemories", { id: `mem-${randomUUID()}`, ...fields });
+const skill = (fields: Record<string, unknown> = {}) => ({ id: `skill-${randomUUID()}`, tags: ["skill"], trigger: "when it applies", content: `a procedure ${randomUUID()}`, ...fields });
+
+/** Hold `run` at `point`, do `meanwhile`, then let `run` finish. */
+async function whileHeld<T>(point: string, run: () => Promise<T>, meanwhile: () => Promise<unknown>): Promise<T> {
+  const marker = (kind: string) => join(pauseDir, `${kind}.${point}`);
+  for (const kind of ["claimed", "paused", "go", "released"]) rmSync(marker(kind), { force: true });
+  writeFileSync(marker("arm"), "");
+  const pending = run();
+  try {
+    const deadline = Date.now() + 15_000;
+    while (!existsSync(marker("paused"))) {
+      if (Date.now() > deadline) throw new Error(`the write never paused at ${point}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await meanwhile();
+  } finally {
+    writeFileSync(marker("go"), "");
+  }
+  const answer = await pending;
+  expect(readFileSync(marker("released"), "utf8")).toBe("go");
+  return answer;
+}
+/** A text and a summary that are the same before a write and change while it is held. */
+const changes = [
+  { before: "an ordinary text", meanwhile: FLAGGED, expected: ["prompt_injection"] },
+  { before: FLAGGED, meanwhile: "an ordinary text", expected: null },
+];
 
 async function start(serverEnv: Record<string, string>): Promise<void> {
   harper = await startHarper({ serverEnv: { FLAIR_RETRIEVAL_MODE: "bm25-only", ...serverEnv } });
@@ -98,7 +134,7 @@ async function start(serverEnv: Record<string, string>): Promise<void> {
 }
 const capabilities = async () => ((await (await fetch(`${harper.httpURL}/Health`, { signal: AbortSignal.timeout(20_000) })).json()) as any).capabilities;
 
-describe("a memory PATCH", () => {
+describe("the content check of a memory write", () => {
   beforeAll(async () => {
     pauseDir = mkdtempSync(join(tmpdir(), "flair-3524-check-"));
     await start({ FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir });
@@ -112,19 +148,19 @@ describe("a memory PATCH", () => {
     expect(await capabilities()).toContain(CAPABILITY);
   }, 30_000);
 
-  test("a flagged text or summary sets the flags", async () => {
+  test("PATCH: a flagged text or summary sets the flags", async () => {
     expect(flags(await patched((await seed()).id, { content: FLAGGED }))).toEqual(["prompt_injection"]);
     expect(flags(await patched((await seed()).id, { summary: ALSO_FLAGGED }))).toEqual(["instruction_override"]);
   }, 60_000);
 
-  test("both fields are checked when one is named", async () => {
+  test("PATCH: both fields are checked when one is named", async () => {
     const summary = await seed({ summary: FLAGGED });
     expect(flags(await patched(summary.id, { content: "a new text" }))).toEqual(["prompt_injection"]);
     const text = await seed({ content: ALSO_FLAGGED });
     expect(flags(await patched(text.id, { summary: FLAGGED }))).toEqual(["instruction_override", "prompt_injection"]);
   }, 60_000);
 
-  test("a clean text and summary clear the flags, and so does clearing a flagged field", async () => {
+  test("PATCH: a clean text and summary clear the flags, and so does clearing a flagged field", async () => {
     const text = await seed({ content: FLAGGED, _safetyFlags: ["prompt_injection"] });
     expect(flags(await patched(text.id, { content: "a new text" }))).toBeNull();
     for (const cleared of [null, ""]) {
@@ -140,39 +176,92 @@ describe("a memory PATCH", () => {
     expect(flags(await patched(none.id, { tags: ["none"] }))).toBeNull();
   }, 60_000);
 
-  test("the result of the content check is set by the server only", async () => {
+  test("PATCH: the result of the content check is set by the server only", async () => {
     const kept = await seed({ content: FLAGGED, _safetyFlags: ["prompt_injection"] });
     expect(flags(await patched(kept.id, { tags: ["kept"], _safetyFlags: null }))).toEqual(["prompt_injection"]);
     expect(flags(await patched(kept.id, { _safetyFlags: ["exfiltration"] }))).toEqual(["prompt_injection"]);
     expect(flags(await patched(kept.id, { content: FLAGGED, _safetyFlags: [] }))).toEqual(["prompt_injection"]);
   }, 60_000);
 
-  test("a further run checks the row as it is then", async () => {
-    const cases = [
-      { before: "an ordinary text", meanwhile: FLAGGED, expected: ["prompt_injection"] },
-      { before: FLAGGED, meanwhile: "an ordinary text", expected: null },
-    ];
-    for (const { before, meanwhile, expected } of cases) {
+  test("PATCH: a further run checks the row as it is then", async () => {
+    for (const { before, meanwhile, expected } of changes) {
       const row = await seed({ content: before });
-      writeFileSync(join(pauseDir, "arm.memory-patch"), "");
-      const pending = send(owner, "PATCH", `/Memory/${row.id}`, { summary: "a new summary" });
-      try {
-        const deadline = Date.now() + 15_000;
-        while (!existsSync(join(pauseDir, "paused.memory-patch"))) {
-          if (Date.now() > deadline) throw new Error("the PATCH never paused");
-          await new Promise((resolve) => setTimeout(resolve, 20));
-        }
-        await ops({ operation: "update", table: "Memory", records: [{ id: row.id, content: meanwhile }] });
-      } finally {
-        writeFileSync(join(pauseDir, "go.memory-patch"), "");
-      }
-      expect(await pending).toEqual({ status: 204, body: null });
-      expect(readFileSync(join(pauseDir, "released.memory-patch"), "utf8")).toBe("go");
+      const answer = await whileHeld("memory-patch", () => send(owner, "PATCH", `/Memory/${row.id}`, { summary: "a new summary" }),
+        () => ops({ operation: "update", table: "Memory", records: [{ id: row.id, content: meanwhile }] }));
+      expect(answer).toEqual({ status: 204, body: null });
       expect(harper.getLog?.()).toContain(`[Memory] PATCH ${row.id}: a stored row changed before the commit; run 2`);
       const after = await stored(row.id);
       expect(after).toMatchObject({ content: meanwhile, summary: "a new summary" });
       expect(flags(after)).toEqual(expected);
-      for (const kind of ["claimed", "paused", "go", "released"]) rmSync(join(pauseDir, `${kind}.memory-patch`), { force: true });
+    }
+  }, 90_000);
+
+  test("FeedMemories: the text that is stored and its summary are checked", async () => {
+    expect(flags(await fed({ content: FLAGGED }))).toEqual(["prompt_injection"]);
+    expect(flags(await fed({ content: `a note ${randomUUID()}`, summary: ALSO_FLAGGED }))).toEqual(["instruction_override"]);
+    const listed = `${FLAGGED} ${randomUUID()}`;
+    expect(await fed({ content: [listed] })).toMatchObject({ content: listed, _safetyFlags: ["prompt_injection"] });
+    const row = await seed({ content: FLAGGED, summary: ALSO_FLAGGED, _safetyFlags: ["instruction_override", "prompt_injection"] });
+    const text = `a new text ${randomUUID()}`;
+    expect(await fed({ id: row.id, content: text })).toMatchObject({ content: text, _safetyFlags: null });
+  }, 60_000);
+
+  test("FeedMemories: the text that is stored is redacted, also when the body holds it in a list", async () => {
+    const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
+    for (const content of [`a note with ${token}`, [`a list with ${token}`]]) {
+      const row = await fed({ content });
+      expect(row.content).toContain("with ");
+      expect(row.content).not.toContain(token);
+    }
+  }, 60_000);
+
+  test("a skill: FeedMemories stores the flags that a POST stores, those of the SkillScan after those of the text", async () => {
+    const link = { trigger: "when https://example.com applies" };
+    for (const [fields, expected] of [[{}, null], [{ content: FLAGGED }, ["prompt_injection"]], [link, ["skill:url_reference"]], [{ ...link, summary: ALSO_FLAGGED }, ["instruction_override", "skill:url_reference"]]] as const) {
+      expect(flags(await written("POST", "/Memory", skill(fields))), `POST ${JSON.stringify(fields)}`).toEqual(expected);
+      expect(flags(await fed(skill(fields))), JSON.stringify(fields)).toEqual(expected);
+    }
+  }, 60_000);
+
+  test("a skill: a new version by FeedMemories is checked with the text it takes from the version it closes", async () => {
+    const first = await fed(skill({ content: FLAGGED }));
+    const second = await fed({ id: first.id, tags: ["skill"], trigger: "when it applies next" });
+    expect(second).toMatchObject({ supersedes: first.id, content: FLAGGED, _safetyFlags: ["prompt_injection"] });
+    expect(flags(await fed({ id: second.id, tags: ["skill"], content: "a new procedure" }))).toBeNull();
+  }, 60_000);
+
+  test("PUT, POST and FeedMemories: the result of the content check is set by the server only", async () => {
+    const writes: Record<string, (fields: Record<string, unknown>) => Promise<Record<string, any>>> = {
+      PUT: async (fields) => written("PUT", `/Memory/${(await seed()).id}`, fields),
+      "PUT of a new memory": (fields) => written("PUT", `/Memory/mem-${randomUUID()}`, fields),
+      POST: (fields) => written("POST", "/Memory", fields),
+      FeedMemories: fed,
+      "FeedMemories, a skill": (fields) => fed(skill(fields)),
+      "FeedMemories, a new version of a skill": async (fields) => fed({ ...skill(fields), id: (await fed(skill())).id }),
+    };
+    for (const [name, write] of Object.entries(writes)) {
+      expect(flags(await write({ content: `a note ${randomUUID()}`, _safetyFlags: ["exfiltration"] })), name).toBeNull();
+      expect(flags(await write({ content: `${FLAGGED} ${randomUUID()}`, _safetyFlags: null })), name).toEqual(["prompt_injection"]);
+      if (name.startsWith("P")) expect(await write({ content: "", _safetyFlags: ["exfiltration"] }), name).toMatchObject({ content: "", _safetyFlags: null });
+    }
+  }, 90_000);
+
+  test("a PUT that names no text is refused, and the row stays", async () => {
+    const row = await seed({ content: FLAGGED, _safetyFlags: ["prompt_injection"] });
+    expect((await send(owner, "PUT", `/Memory/${row.id}`, { agentId: owner.id, summary: "short", _safetyFlags: null })).status).toBe(400);
+    expect(await stored(row.id)).toEqual(row);
+  }, 60_000);
+
+  test("FeedMemories: a further run checks the version as it is then", async () => {
+    for (const { before, meanwhile, expected } of changes) {
+      const first = await fed(skill({ content: before }));
+      const answer = await whileHeld("staged-write-guarded", () => send(owner, "POST", "/FeedMemories", { id: first.id, tags: ["skill"], summary: "a new summary" }),
+        () => ops({ operation: "update", table: "Memory", records: [{ id: first.id, content: meanwhile }] }));
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(harper.getLog?.()).toContain(`[Memory] FeedMemories ${first.id}: a stored row changed before the commit; run 2`);
+      const after = await stored(answer.body.id);
+      expect(after).toMatchObject({ content: meanwhile, summary: "a new summary", supersedes: first.id });
+      expect(flags(after)).toEqual(expected);
     }
   }, 90_000);
 
@@ -239,5 +328,34 @@ describe("in strict mode", () => {
     expect(await send(owner, "PATCH", `/Memory/${row.id}`, { content: "a new text" })).toMatchObject({ status: 400, body: { error: "content_safety_violation" } });
     expect(await patched(row.id, { tags: ["stored"] })).toMatchObject({ content: row.content, summary: FLAGGED, tags: ["stored"] });
     expect(await patched(row.id, { summary: null, content: "a new text" })).toMatchObject({ content: "a new text", _safetyFlags: null });
+  }, 60_000);
+
+  test("FeedMemories is refused with the 400 of a POST, also for a text that is stored already, and stores nothing", async () => {
+    const post = await send(owner, "POST", "/Memory", { agentId: owner.id, content: FLAGGED });
+    expect(post).toMatchObject({ status: 400, body: { error: "content_safety_violation", flags: ["prompt_injection"] } });
+    const [text, summary, version] = [`mem-${randomUUID()}`, `mem-${randomUUID()}`, `skill-${randomUUID()}`];
+    await seed({ content: FLAGGED, contentHash: computeContentHash(owner.id, FLAGGED) });
+    for (const fields of [{ id: text, content: FLAGGED }, { id: summary, content: "a note", summary: FLAGGED }, skill({ id: version, content: FLAGGED })]) {
+      expect(await send(owner, "POST", "/FeedMemories", { agentId: owner.id, ...fields })).toEqual(post);
+      expect(await stored(fields.id)).toBeUndefined();
+    }
+    expect(await fed({ content: "a clean note" })).toMatchObject({ content: "a clean note", _safetyFlags: null });
+  }, 60_000);
+
+  test("a skill by FeedMemories: a new version that would take over a flagged text is refused, and the stored one stays", async () => {
+    const first = await fed(skill());
+    await ops({ operation: "update", table: "Memory", records: [{ id: first.id, content: FLAGGED }] });
+    const before = await stored(first.id);
+    expect(await send(owner, "POST", "/FeedMemories", { agentId: owner.id, id: first.id, tags: ["skill"], summary: "short" })).toMatchObject({ status: 400, body: { error: "content_safety_violation" } });
+    expect(await stored(first.id)).toEqual(before);
+  }, 60_000);
+
+  test("a skill of another agent: without a write grant the answer is the 403, whatever its text is", async () => {
+    for (const content of [FLAGGED, "a clean procedure"]) {
+      const theirs = await seed({ ...skill({ content }), agentId: other.id, visibility: "private", durability: "persistent" });
+      const answers = [];
+      for (const path of ["/Memory", "/FeedMemories"]) answers.push(await send(owner, "POST", path, { agentId: owner.id, tags: ["skill"], supersedes: theirs.id }));
+      expect(answers.map(({ status }) => status), JSON.stringify(answers)).toEqual([403, 403]);
+    }
   }, 60_000);
 });

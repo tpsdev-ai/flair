@@ -92,10 +92,10 @@ export function isStrictMode(): boolean {
 export const MEMORY_PATCH_CONTENT_SAFETY_CAPABILITY = "memory-patch-content-safety";
 
 /**
- * The content check of a Memory POST, PUT and PATCH, over the text and summary
- * the write leaves stored: a field `body` does not name is `stored`'s. Sets the
- * flags on `body` (null when there are none); in strict mode a flagged write is
- * refused instead.
+ * The content check of a Memory POST, PUT and PATCH and of a FeedMemories POST,
+ * over the text and summary the write leaves stored: a field `body` does not
+ * name is `stored`'s. Sets on `body` the flags the write stores (null when there
+ * are none); in strict mode a flagged write is refused instead.
  */
 export function refuseUnsafeText(body: Record<string, any>, stored?: Record<string, any> | null): Response | null {
   const left = (field: string) => body[field] !== undefined ? body[field] : stored?.[field];

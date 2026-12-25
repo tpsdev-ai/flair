@@ -12,9 +12,8 @@
  *   - compared: supplied `embedding` and its `embeddingModel`. Without an
  *     embedding, exclude both when embedding text permits generation; the
  *     generated model comes from getModelId() (Memory.ts:505-544, 1750-1753).
- *   - compared: `_safetyFlags` when neither content safety nor SkillScan runs;
- *     exclude during scans because they can replace or append flags
- *     (Memory.ts:1689-1712; skill-write.ts:125-157).
+ *   - excluded: `_safetyFlags` (set by the server on every write;
+ *     resources/content-safety.ts, resources/skill-write.ts).
  *   - compared: `visibility` (defaulted on create when nullish), `createdAt`
  *     and `archived` (defaulted when nullish).
  *   - compared: `archivedAt`, `expiresAt`, `validFrom`; falsy values, including
@@ -90,7 +89,6 @@ export function comparePreservedFields(table: string, archived: unknown, restore
     const skillTrigger = skill && typeof from.trigger === "string" && from.trigger.length > 0;
     const embedText = skillTrigger ? from.trigger : from.content;
     if (from.embedding || !embedText) fields.push("embedding", "embeddingModel");
-    if (!from.content && !from.summary && !skillTrigger) fields.push("_safetyFlags");
   }
   const mismatched: string[] = [];
   for (const field of fields) {
