@@ -38,7 +38,7 @@ import { guardStagedWrite, stagedWrites } from "./staged-write-guard.js";
 import { changedRowRefusal, refuseChangedRow, repeatChangedWrite, repeatMayWrite, replayWriteBody, sameMemory, storedInstanceToken, uncloneableWriteBodyResponse, type RepeatBasis } from "./changed-row-repeat.js";
 import { WriteJournal } from "./write-journal.js";
 import { composesCallerWrite, CONCURRENT_WRITES, isJoinableTransaction, keepStartTime, withOwnedTransaction, withSharedWriteTransaction } from "./request-transaction.js";
-import { PredecessorVisibilityChanged, applyGrantedVisibility, committedVisibilityDiffers, predecessorVisibilityChangedRefusal } from "./grant-visibility.js";
+import { PredecessorVisibilityChanged, applyGrantedVisibility, committedVisibilityDiffers, predecessorVisibilityChangedRefusal, readVisibility, supersedeStands } from "./grant-visibility.js";
 import { CommittedRowChanged, GrantedCloseRevoked, confirmCommittedRow, grantedCloseRevokedRefusal, sameFullStoredRow, sameStoredRow, storedRowChangedRefusal, verifyCommittedFields, withoutHarperManagedFields, writeGrantHeld } from "./write-back.js";
 import { PAUSE_LIMIT_MS, txnFault, txnPausePoint } from "./txn-pause-point.js";
 import {
@@ -1444,15 +1444,17 @@ async function hasWriteGrant(granteeId: string, ownerId: string, ctx?: unknown):
  * A write grant does not include changing a record's visibility; visibility is
  * set by the owner or an admin. For the grant-authorized supersede write,
  * `requestedVisibility` (the visibility the caller's body named, read before
- * any merge, carry or default) must read the same as the target's as this
- * authorization read sees it, and the successor is given that visibility. The
- * close, staged in the successor's transaction, then compares it with the
- * target's visibility at its final committed-state re-read (stageGrantedClose;
- * the skill-version writer for a skill); a mismatch writes nothing, and a
- * change committed after that re-read is not seen by it. The rule governs this
- * write: an ordinary successor
- * is the grantee's own row, so the grantee may later change that row's
- * visibility as its owner, and a skill successor keeps its lineage owner
+ * any merge, carry or default), or else the visibility of `kept` (the row that a
+ * PUT replaces; a POST passes none), must read the same as the target's as this
+ * authorization read sees it, and the successor is given that visibility; an
+ * update that leaves the supersede as it stands (supersedeStands) keeps the
+ * row's own and closes nothing. The close, staged in the successor's
+ * transaction, then compares it with the target's visibility at its final
+ * committed-state re-read (stageGrantedClose; the skill-version writer for a
+ * skill); a mismatch writes nothing, and a change committed after that re-read
+ * is not seen by it. The rule governs this write: an ordinary successor is the
+ * grantee's own row, so the grantee may later change that row's visibility as
+ * its owner, and a skill successor keeps its lineage owner
  * (resources/grant-visibility.ts).
  *
  * flair#704: an explicit `supersedes: null` — the shape most JSON writers
@@ -1477,6 +1479,7 @@ async function validateAndAuthorizeSupersedes(
   stored: Record<string, any> | null,
   requestedVisibility: unknown,
   before?: any,
+  kept?: Record<string, any> | null,
 ): Promise<{ denial: Response | null; close: SupersedeClose | null; granted?: any }> {
   const refuse = (denial: Response) => ({ denial, close: null });
   if (content.supersedes === null) {
@@ -1515,7 +1518,9 @@ async function validateAndAuthorizeSupersedes(
     // private-only rule (flair#1257) is applied to that value. The close
     // compares it with the predecessor's visibility at its final
     // committed-state re-read (stageGrantedClose, resources/grant-visibility.ts).
-    const visibilityDenial = applyGrantedVisibility(content, target, requestedVisibility);
+    const visibility = requestedVisibility ?? (kept ? readVisibility(kept.visibility) : undefined);
+    const standing = supersedeStands(kept, content.supersedes, target, visibility);
+    const visibilityDenial = standing ? null : applyGrantedVisibility(content, target, visibility);
     if (visibilityDenial) return refuse(visibilityDenial);
     const tierError = assertVisibilityAllowedForDurability(content.durability ?? stored?.durability, content.visibility);
     if (tierError) {
@@ -1524,6 +1529,9 @@ async function validateAndAuthorizeSupersedes(
         { status: 400, headers: { "content-type": "application/json" } },
       ));
     }
+    // An update that leaves the supersede as it stands closes nothing: the
+    // owner's row stays as the owner has it.
+    if (standing) return { denial: null, close: null, granted: target };
     // flair#2333 (H10): the close re-checks this grant against committed state
     // before it lands, so the grantee id travels with the close plan.
     return { denial: null, close: { id: content.supersedes, ownerId: target.agentId, granteeId: auth.agentId }, granted: target };
@@ -4293,7 +4301,7 @@ export class Memory extends (databases as any).flair.Memory {
         // this too: HTTP POST /Memory reaches Memory.post(), and flair-client's
         // write() sends PUT, as does update() with preserveHistory, which
         // supplies a new id and `supersedes`).
-        const supersede = await validateAndAuthorizeSupersedes(content, auth, ctx, preExisting, requestedVisibility, held?.basis?.closes);
+        const supersede = await validateAndAuthorizeSupersedes(content, auth, ctx, preExisting, requestedVisibility, held?.basis?.closes, preExisting);
         if (supersede.denial) return supersede.denial;
         grantedRead = supersede.granted;
         if (content.supersedes && !content.validFrom) {

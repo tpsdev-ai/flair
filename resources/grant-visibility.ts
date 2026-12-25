@@ -8,8 +8,8 @@
  * not include changing a record's visibility; visibility is set by the owner or
  * an admin. So, for the grant-authorized successor write:
  *
- *   - the successor carries the predecessor's visibility when the write omits
- *     one;
+ *   - a new successor carries the predecessor's visibility when the write omits
+ *     one; a PUT of a stored row keeps that row's, as if the body named it;
  *   - a write naming a visibility that reads differently from the
  *     predecessor's (private where it is shared, or shared where it is
  *     private) is refused with {@link grantVisibilityRefusal}, a 403 that
@@ -35,7 +35,9 @@
  * The rule governs that one write. A later write follows the ordinary owner
  * rules: an ordinary (non-skill) successor is owned by the grantee, which may
  * later change that row's visibility as its owner; a skill successor keeps its
- * lineage owner.
+ * lineage owner. So an update of a successor that leaves its `supersedes` and
+ * its visibility as stored is not compared while the predecessor has a
+ * `validTo`, and does not write the predecessor ({@link supersedeStands}).
  *
  * The comparison is the read predicate's: memory-visibility.ts's
  * isPrivateVisibility decides who can read a row, so a row with no stored
@@ -68,7 +70,7 @@ export function grantVisibilityRefusal(): Response {
   return new Response(
     JSON.stringify({
       error: GRANT_VISIBILITY_REFUSAL,
-      message: "a write grant does not include changing a record's visibility; visibility is set by the owner or an admin",
+      message: "a write grant does not include changing a record's visibility; visibility is set by the owner or an admin. Name the visibility of the memory that `supersedes` names; a new memory may name none",
     }),
     { status: 403, headers: { "content-type": "application/json" } },
   );
@@ -76,16 +78,16 @@ export function grantVisibilityRefusal(): Response {
 
 /**
  * 409: the predecessor's committed visibility no longer reads the same as the
- * successor's, so nothing was written. A retry that omits visibility carries
- * the predecessor's current visibility; while the predecessor still has the
- * changed visibility, a retry that names the earlier value gets the 403
- * {@link grantVisibilityRefusal}.
+ * successor's, so nothing was written. A retry that creates the successor and
+ * omits visibility carries the predecessor's current visibility; while the
+ * predecessor still has the changed visibility, a retry that names the earlier
+ * value gets the 403 {@link grantVisibilityRefusal}.
  */
 export function predecessorVisibilityChangedRefusal(): Response {
   return new Response(
     JSON.stringify({
       error: PREDECESSOR_VISIBILITY_CHANGED,
-      message: "the superseded record's visibility changed during this write; nothing was written. A retry that omits visibility carries its current visibility",
+      message: "the superseded record's visibility changed during this write; nothing was written. A new record that omits visibility carries its current visibility",
     }),
     { status: 409, headers: { "content-type": "application/json" } },
   );
@@ -125,11 +127,21 @@ export function committedVisibilityDiffers(committed: Record<string, any> | null
 }
 
 /**
+ * Does this write leave a supersede as it stands: `stored` already names the
+ * `predecessor`, which has a `validTo`, and neither that nor its visibility changes?
+ */
+export function supersedeStands(
+  stored: Record<string, any> | null | undefined, supersedes: string, predecessor: Record<string, any>, visibility: unknown,
+): boolean {
+  return !!stored && !!predecessor.validTo && stored.supersedes === supersedes && !visibilityChanges(stored.visibility, visibility);
+}
+
+/**
  * Apply the rule to a grant-authorized successor body before it is written.
- * `requested` is the visibility the caller's body named (undefined or null when
- * it named none); `predecessor` is the owner's row the grant authorized
- * superseding. Returns the refusal, or null after setting `content.visibility`
- * to the predecessor's.
+ * `requested` is the visibility the caller's body named, else that of the row
+ * a PUT replaces (undefined or null when there is neither);
+ * `predecessor` is the owner's row the grant authorized superseding. Returns
+ * the refusal, or null after setting `content.visibility` to the predecessor's.
  */
 export function applyGrantedVisibility(
   content: Record<string, any>,
