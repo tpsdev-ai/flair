@@ -2649,6 +2649,7 @@
       "dist/resources/replay-store.js": [],
       "dist/resources/request-target.js": [],
       "dist/resources/request-transaction.js": [],
+      "dist/resources/restored-agent.js": [],
       "dist/resources/scoring.js": [],
       "dist/resources/search-readiness.js": [],
       "dist/resources/search-trace.js": [],
