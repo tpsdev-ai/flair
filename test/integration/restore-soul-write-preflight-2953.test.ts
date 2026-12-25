@@ -376,8 +376,9 @@ describe("non-dry-run flair restore --replace refuses the Soul write rules it co
   }, 300_000);
 });
 
-// flair#2705: a Soul row that is not stored takes the archived createdAt; a
-// stored one keeps its own, and restore names the field when the two differ.
+// flair#2705: a Soul row that is not stored takes the archived createdAt if it
+// is a UTC ISO time, else the server's; a stored one keeps its own. Restore
+// names the field when the archive holds one and the stored one differs.
 describe("flair#2705 — a restored Soul row and its createdAt", () => {
   const LATER = "2026-10-02T00:00:00.000Z";
   const restore = (archive: string, home: string, ...extra: string[]) =>
@@ -430,7 +431,7 @@ describe("flair#2705 — a restored Soul row and its createdAt", () => {
       harper = source;
       await stopHarper(target);
     }
-  }, HARPER_START_BUDGET_MS + HARPER_STOP_BUDGET_MS + 300_000);
+  }, 450_000);
 
   test("over a stored row, which keeps its own createdAt", async () => {
     const agent = "created-stored";

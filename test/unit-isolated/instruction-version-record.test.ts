@@ -590,7 +590,7 @@ describe("Soul resource version snapshots", () => {
 
   // flair#2705
   test("a PUT that creates the row keeps a UTC time of the body as createdAt, and the version holds it", async () => {
-    for (const createdAt of [NOW, "2020-01-01T00:00:00Z", "2020-01-01T00:00:00.123456+00:00"]) {
+    for (const createdAt of [NOW, "1970-01-01T00:00:00.000Z", "2020-01-01T00:00:00Z", "2020-01-01T00:00:00.123456+00:00"]) {
       for (const rows of [soulStore, store, eventStore]) rows.clear();
       const before = Date.now();
       const result = await soul("agent-a:role").put({ agentId: "agent-a", key: "role", value: "v1", createdAt, updatedAt: createdAt });
@@ -618,6 +618,14 @@ describe("Soul resource version snapshots", () => {
     const posted = soulStore.get("agent-a:role")!;
     expect(posted.createdAt).toBe(posted.updatedAt);
     expect(posted.createdAt).not.toBe(NOW);
+  });
+
+  test("a PUT over a row that is stored without a createdAt keeps the body's time, as an update", async () => {
+    for (const rows of [soulStore, store, eventStore]) rows.clear();
+    soulStore.set("agent-a:role", { id: "agent-a:role", agentId: "agent-a", key: "role", value: "before" });
+    await soul("agent-a:role").put({ agentId: "agent-a", key: "role", value: "v1", createdAt: NOW });
+    expect(soulStore.get("agent-a:role")).toMatchObject({ value: "v1", createdAt: NOW });
+    expect([...store.values()].map(({ kind }) => kind)).toEqual(["update"]);
   });
 
   test("PATCH strips client server fields before snapshotting the stored row", async () => {
