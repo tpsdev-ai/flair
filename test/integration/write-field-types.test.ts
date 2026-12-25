@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getModelId } from "../../resources/embeddings-provider.ts";
+import { expectedHarperRoot } from "../helpers/component-harper-links";
 import { nodeBin } from "../helpers/node-runtime";
 import { tempDir } from "../helpers/temp-dir";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
@@ -24,6 +25,8 @@ const PROTECTED_PORTS = new Set(["9925", "9926", "19925", "19926"]);
 const PAST = "2026-01-01T00:00:00.000Z";
 const TEXT = "zq-submitted-text";
 const NUMBER = 41973.0525;
+/** The version this run tests. */
+const HARPER_VERSION: string = JSON.parse(readFileSync(join(expectedHarperRoot(), "package.json"), "utf8")).version;
 
 const agent = (name: string) => {
   const pair = nacl.sign.keyPair();
@@ -46,8 +49,9 @@ function authorization(who: Caller, method: string, path: string): Record<string
 async function send(who: Caller, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
   const res = await fetch(harper.httpURL + path, {
     method,
-    headers: { "Content-Type": "application/json", ...authorization(who, method, path) },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    // `fetch` sets the content type of a form, with its boundary.
+    headers: { ...(body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...authorization(who, method, path) },
+    body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
     signal: AbortSignal.timeout(40_000),
   });
   const text = await res.text();
@@ -66,9 +70,9 @@ async function ops(operation: Record<string, unknown>): Promise<any> {
   expect(res.status, `${operation.operation}: ${text.slice(0, 300)}`).toBe(200);
   return JSON.parse(text);
 }
-/** Inserts rows past the resources. A memory gets a vector, so that the server does not add one later. */
+/** Inserts rows past the resources. A memory gets a vector and a visibility, so that the server does not add them later. */
 const insert = (table: string, ...records: Record<string, unknown>[]) => ops({ operation: "insert", table, records: records.map((record) =>
-  ({ createdAt: PAST, ...(table === "Memory" ? { embedding: Array(768).fill(0.1), embeddingModel: getModelId() } : {}), ...record })) });
+  ({ createdAt: PAST, ...(table === "Memory" ? { visibility: "private", embedding: Array(768).fill(0.1), embeddingModel: getModelId() } : {}), ...record })) });
 const stored = async (table: string, id: string): Promise<Record<string, any> | undefined> =>
   (await ops({ operation: `search_by_${table === "Presence" ? "value" : "id"}`, table, ...(table === "Presence" ? { search_attribute: "agentId", search_value: id } : { ids: [id] }), get_attributes: ["*"] }))[0];
 async function rows(table: string, key = "id"): Promise<Record<string, any>[]> {
@@ -211,6 +215,43 @@ describe("a declared field with a value of another type", () => {
       }
       expect(await stored(table, id), table).toEqual(row);
     }
+  }, 60_000);
+
+  test("an agent's own `status`: the refusal of its caller check, and the row is unchanged", async () => {
+    const row = await stored("Agent", owner.id);
+    const right = await send(owner, "PATCH", `/Agent/${owner.id}`, { status: "active" });
+    expect(right.status, JSON.stringify(right.body)).toBe(403);
+    expect(await send(owner, "PATCH", `/Agent/${owner.id}`, { status: NUMBER })).toEqual(right);
+    expect(await stored("Agent", owner.id)).toEqual(row);
+  }, 30_000);
+
+  test("a multipart/form-data body is refused with 400 on Harper 5.4: none of its fields is stored, and another agent's row keeps its owner refusal", async () => {
+    const png = new Blob([Buffer.from(PNG, "base64")], { type: "image/png" });
+    const form = (fields: Record<string, unknown>) => Object.entries(fields).reduce((data, [name, value]) => (data.append(name, value as string | Blob), data), new FormData());
+    // Harper 5.3 makes one object of the body, with a `contentType` and the unread form as `data`.
+    const onOneObject = HARPER_VERSION.startsWith("5.3.");
+    for (const [table, method, field, value] of [["Memory", "PATCH", "tags", TEXT], ["Asset", "PUT", "data", png]] as const) {
+      const [mine, theirs] = [owner, other].map(({ id }) => tables[table].body(id, idFor(table, id)));
+      await insert(table, mine, theirs);
+      const before = await rows(table);
+      const sent = { ...(method === "PUT" ? mine : {}), [field]: value };
+      const refused = await send(owner, method, `/${table}/${theirs.id}`, theirs);
+      expect(refused.status, `${table}: ${JSON.stringify(refused.body)}`).toBe(403);
+      expect(await send(owner, method, `/${table}/${theirs.id}`, form(sent)), table).toEqual(refused);
+      const answers = [await send(owner, method, `/${table}/${mine.id}`, form(sent)), await send("admin", method, `/${table}/${mine.id}`, form(sent))];
+      const after = await rows(table);
+      if (onOneObject) {
+        // A memory has neither field; an asset refuses that type, or first the missing `agentId`.
+        expect(answers.map(({ status }) => status), JSON.stringify(answers)).toEqual(table === "Memory" ? [204, 204] : [403, 400]);
+        const { updatedAt, instanceToken, ...row } = after.find((one) => one.id === mine.id)!;
+        expect(after.map((one) => (one.id === mine.id ? row : one)), table).toEqual(before);
+      } else {
+        for (const answer of answers) expect(answer, table).toMatchObject({ status: 400, body: { error: "write_body_unreadable" } });
+        expect(after, table).toEqual(before);
+      }
+    }
+    // `Agent.patch()` checks a form once it is read.
+    if (!onOneObject) expectTypeRefusal(await send(owner, "PATCH", `/Agent/${owner.id}`, form({ subjects: TEXT })), "subjects", "[String]", "Agent");
   }, 60_000);
 
   test("without a verified caller the answer is the one of a request with the right types", async () => {

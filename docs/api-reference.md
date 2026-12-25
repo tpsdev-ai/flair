@@ -47,18 +47,33 @@ Flair is a Harper application. Two things become HTTP paths:
    to it is refused.
 
    A `POST`, `PUT` or `PATCH` with a value of another type than the
-   [schema](#schema) declares for the field is refused with 400 and stores
-   nothing. The answer names the first such field, not its value:
+   [schema](#schema) declares for the field is refused with 400 before the write
+   is processed, and stores nothing. The answer names the first such field, not
+   its value:
    `{"code": "ValidationError", "title": "tags must be a list of strings",
    "detail": [{"path": "tags", "code": "type", "message": "tags must be a list of
-   strings"}], ...}`. This also holds for a declared field that the server sets
-   itself, such as `updatedAt`, and for an administrator; in a list, one such
-   record refuses the whole request. `null` is not a type error, and an object
-   fits only a field of the type `Any` (`Memory.meta`). Another agent's row is
-   refused for its owner first. A field that the table does not declare is not
-   checked. `POST` and `PUT /Agent`, and the tables that only an administrator
-   writes, are checked by Harper when the write commits; `/FeedMemories` has its
-   own answer, described below.
+   strings"}], ...}`.
+
+   - **Where:** `/Memory`, `/Soul`, `/Relationship`, `/OrgEvent`,
+     `/WorkspaceState`, `/Presence`, `/Integration`, `/Credential`, `/Asset`,
+     `/MemoryGrant`, `/MemoryCandidate`, `/MemoryUsage`, `/Message`, and
+     `PATCH /Agent`. `POST` and `PUT /Agent`, and the tables without an owner
+     field, such as `/Instance`, `/Peer` or `/IdpConfig`, keep Harper's check when
+     the write commits. `/FeedMemories` has its own answer, described below.
+   - **Who:** agents and administrators. Without valid credentials the answer
+     stays 401 or 403.
+   - **What comes first:** a refusal of the address or the owner, such as for
+     another agent's row, and on `PATCH /Agent` the one of a field that only an
+     administrator may change.
+   - **Which fields:** the declared ones, also one that the server sets itself,
+     such as `updatedAt`. In a list, one such record refuses the whole request.
+     An object, also Harper's `{"__op__": "add", "value": 1}`, fits only a field
+     of the type `Any`. A `BigInt` field also takes a whole number as text.
+   - **Not checked here:** `null`, a field that the table does not declare, the
+     primary key, `Asset.data` and `Memory.meta`.
+   - **Form bodies:** on Harper 5.4.x, a `multipart/form-data` body to these
+     tables, except `/Agent`, is refused with 400 `write_body_unreadable`. Send
+     JSON.
 2. **`export class Foo extends Resource`** in `resources/` — Harper mounts the
    class name as `/Foo`. Custom verbs are whatever the class implements
    (`post()` for actions, `get()` for reads).

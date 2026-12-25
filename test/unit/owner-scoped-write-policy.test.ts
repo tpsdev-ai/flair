@@ -233,7 +233,7 @@ describe("the field types of an admitted write", () => {
     const { Table, calls } = makeTable();
     const d = deps({ mine: { id: "mine", agentId: "caller" }, theirs: { id: "theirs", agentId: "owner" } }, extra);
     guardOwnerScopedWrites({ Memory: Table }, { Memory: "agentId" }, d);
-    return { getResource: (...args: unknown[]) => (Table as any).getResource(...args), calls };
+    return { getResource: (...args: unknown[]) => (Table as any).getResource(...args), calls, reads: d.reads };
   };
 
   for (const method of ["post", "put", "patch"]) {
@@ -254,6 +254,24 @@ describe("the field types of an admitted write", () => {
     expect(await refusalBody(getResource(entry(null, true), ctxWith(AGENT, { note: 7 }), { method: "post" }))).toEqual(REFUSED);
     expect(calls).toEqual([]);
   });
+
+  /** What Harper 5.4 hands over for a multipart/form-data body. */
+  const parts = () => ({ async *[Symbol.asyncIterator]() { throw new Error("a part was read"); } });
+  for (const method of ["post", "put", "patch"]) {
+    it(`${method}: a body in parts is refused for an agent and an administrator, and neither a stored row nor the table is reached`, async () => {
+      const { getResource, calls, reads } = guarded();
+      for (const [target, caller, data] of [
+        [entry("mine"), AGENT, parts()], [entry("theirs"), AGENT, Promise.resolve(parts())], [entry("mine"), ADMIN, parts()],
+        [entry(null, true), ADMIN, parts()], ...(method === "post" ? [[entry(null, true), AGENT, parts()] as const] : []),
+      ] as const) {
+        const { status, body } = await refusalBody(getResource(target, ctxWith(caller, data), { method }));
+        expect([status, body.error]).toEqual([400, "write_body_unreadable"]);
+      }
+      expect(reads).toEqual([]);
+      expect(calls).toEqual([]);
+      for (const caller of [ANON, INTERNAL]) expect("ok" in await outcome(getResource(entry("mine"), ctxWith(caller, parts()), { method }))).toBe(true);
+    });
+  }
 
   it("the owner refusal comes first, and the body id's", async () => {
     const { getResource } = guarded();

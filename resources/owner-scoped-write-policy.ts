@@ -122,12 +122,19 @@ export function unverifiedWriteCallerRefusal(table: string): Error & { statusCod
   );
 }
 
-/** A non-admin addressed write whose body could not be read: refused, never admitted. */
+/** A write whose body could not be read before the handler: refused, never admitted. */
 export function writeBodyUnreadableRefusal(table: string): Response {
   return new Response(JSON.stringify({
     error: "write_body_unreadable",
     message: `the ${table} write's body could not be read, so the record it names could not be checked`,
   }), { status: 400, headers: { "Content-Type": "application/json" } });
+}
+
+/** The body of a guarded write. A multipart/form-data body, which Harper 5.4 hands over in parts, cannot be checked before the handler: refused. */
+async function readWholeBody(table: string, context: unknown, deps: OwnerScopedWriteDeps): Promise<unknown> {
+  const body: any = await deps.readBody(context);
+  if (typeof body?.[Symbol.asyncIterator] === "function") throw writeBodyUnreadableRefusal(table);
+  return body;
 }
 
 /** The named refusal for an addressed write whose string or number body `id` names a record other than the one it addresses. */
@@ -234,7 +241,7 @@ export async function admitOwnerScopedWrite(
   if (BODY_ID_METHODS.has(method)) {
     let body: unknown;
     try {
-      body = await deps.readBody(context);
+      body = await readWholeBody(table, context, deps);
     } catch {
       // A body that cannot be read cannot be checked: refuse rather than admit.
       throw writeBodyUnreadableRefusal(table);
@@ -290,7 +297,7 @@ export function guardOwnerScopedWrites(
         return admitOwnerScopedWrite(name, ownerField, method, target, context, deps)
           .then(async (caller) => {
             // An anonymous caller keeps its 401 or 403. A server's own call has the check at commit.
-            if (caller.kind === "agent" && BODY_ID_METHODS.has(method)) checkFieldTypes(table, await deps.readBody(context));
+            if (caller.kind === "agent" && BODY_ID_METHODS.has(method)) checkFieldTypes(table, await readWholeBody(name, context, deps));
             return inherited.call(this, target, context, options);
           });
       },
