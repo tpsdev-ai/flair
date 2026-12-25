@@ -207,6 +207,14 @@ describe("federation-edge-hardening slice 1 / flair#1965 — Agent.put() keeps t
     expect(agentStore.get("agent-1")).toBe(row);
   });
 
+  it("PATCH writes a body that inherits its id and kind from a plain object", async () => {
+    agentStore.set("agent-1", { id: "agent-1", name: "Agent One", displayName: "One" });
+    const a: any = makeAgent(agentCtx("agent-1"));
+    a._targetId = "agent-1";
+    await a.patch(Object.assign(Object.create({ id: "agent-1", kind: "human" }), { displayName: "Two" }));
+    expect(agentStore.get("agent-1")).toMatchObject({ kind: "human", displayName: "Two" });
+  });
+
   it("PATCH looks at the shape of the body before it looks at the caller", async () => {
     agentStore.set("agent-2", { id: "agent-2", name: "Agent Two" });
     const answer = async (body: unknown) => {

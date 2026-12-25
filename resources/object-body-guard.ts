@@ -34,13 +34,15 @@ export function bodyMustBeObject(allowArrayObjects = false): Response {
 }
 
 /**
- * True for an object with the prototype `Object.prototype`, of any realm, or with none; false for a list, a `Map`,
- * a `Date`, bytes and any other class.
+ * True for an object with no prototype or with a root one (`Object.prototype` of any realm), and for an object that
+ * inherits from a plain one. False for a list, a `Map`, a `Date`, bytes, an instance of any other class, which the own
+ * `constructor` of its prototype shows, and for an object that inherits from one of those.
  */
 function isPlainObject(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const prototype = Object.getPrototypeOf(value);
-  return prototype === null || Object.getPrototypeOf(prototype) === null;
+  if (prototype === null || Object.getPrototypeOf(prototype) === null) return true;
+  return !Object.hasOwn(prototype, "constructor") && isPlainObject(prototype);
 }
 
 /**

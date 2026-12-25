@@ -72,6 +72,23 @@ describe("refuseNonPlainBody", () => {
     expect(refuseNonPlainBody(runInNewContext("[{ id: 'a' }]"))).toBeNull();
   });
 
+  test("an object that inherits from a plain object passes", () => {
+    const one = Object.assign(Object.create({ id: "a" }), { kind: "human" });
+    const two = Object.assign(Object.create(one), { name: "a" });
+    for (const body of [one, two, Object.create(Object.create(null)), runInNewContext("Object.create({ id: 'a' })")]) {
+      expect(refuseNonPlainBody(body)).toBeNull();
+      expect(refuseNonPlainBody([{}, body])).toBeNull();
+    }
+  });
+
+  test("an object that inherits from anything else is refused", () => {
+    class SubTag extends Tag {}
+    for (const base of [new Tag(), new SubTag(), Tag.prototype, new Map([["id", "a"]]), [{ id: "a" }], new Date(), Buffer.from("a"), new Error("a")]) {
+      const one = Object.assign(Object.create(base), { id: "a" });
+      for (const body of [one, Object.create(one), [one]]) expect(refuseNonPlainBody(body)?.status, String(base)).toBe(400);
+    }
+  });
+
   test("anything else is refused, also as an element of a list", async () => {
     const others = [undefined, null, "text", 7, 7n, true, new Map([["id", "a"]]), new Set(), new Date(), /a/, new Error("a"), Buffer.from("a"), new Float32Array(1), new Tag(), [{}], runInNewContext("new Map()")];
     for (const other of others) {
