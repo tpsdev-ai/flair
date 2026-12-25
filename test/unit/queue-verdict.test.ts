@@ -17,16 +17,19 @@ const REPO = "owner-a/repo-a";
 const RUN_ID = 50946927811;
 
 // The shape below is a real successful merge_group answer: the same display
-// names, count and conclusions, with the repository and queue branch renamed.
+// names and conclusions, with the repository and queue branch renamed and the
+// integration shards of today.
 const REAL_JOBS: Array<[string, string]> = [
   ["Launchd diagnostics redaction: fixture check", "success"],
   ["Darwin-gated unit tests", "success"],
-  ["Integration Tests (shard 1/4)", "success"],
-  ["Integration Tests (shard 2/4)", "success"],
+  ["Integration Tests (shard 1/6)", "success"],
+  ["Integration Tests (shard 2/6)", "success"],
+  ["Integration Tests (shard 5/6)", "success"],
   ["CodeQL SAST", "success"],
-  ["Integration Tests (shard 4/4)", "success"],
+  ["Integration Tests (shard 4/6)", "success"],
+  ["Integration Tests (shard 6/6)", "success"],
   ["Unit Tests (node 22, shard 3)", "success"],
-  ["Integration Tests (shard 3/4)", "success"],
+  ["Integration Tests (shard 3/6)", "success"],
   ["Build (shared dist)", "success"],
   ["Custody denial (root)", "success"],
   ["Integration Tests (heavy)", "success"],
@@ -278,7 +281,7 @@ describe("queue-verdict decide()", () => {
     data.pages = [{ page: 1, totalCount: data.totalCount }];
     const result = refused(input);
     expect(result.passed).toBe(false);
-    expect(result.reason).toContain("collected 46 of 47 jobs");
+    expect(result.reason).toContain("collected 48 of 49 jobs");
   });
 
   test("refuses a runs answer with no integer total_count", () => {
