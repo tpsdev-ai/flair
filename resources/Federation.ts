@@ -3,7 +3,7 @@ import { Resource, databases, server } from "harper";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import nacl from "tweetnacl";
 import { allowAdmin } from "./agent-auth.js";
-import { configuredAdminAgentIds } from "./agent-admin.js";
+import { agentIsAdmin, configuredAdminAgentIds } from "./agent-admin.js";
 import {
   canonicalize,
   signBody,
@@ -49,6 +49,7 @@ import {
   inboundChangesExistingPrincipalStatus,
   inboundChangesExistingPendingKey,
   agentAdminIdCreateRefusal,
+  agentAdminIdentityRefusal,
   agentIdentityRefusal,
   keepReceiverAgentAuthority,
   type FederationSyncTable,
@@ -1617,9 +1618,11 @@ export class FederationSync extends Resource {
               // names is not created. An existing row's publicKey and home
               // change only through a record whose batch-verified sender
               // (`instanceId`) is the row's stored home; a record from another
-              // sender that would change either is skipped whole. The merge
-              // does not set or change the `role: "admin"` / `admin: true`
-              // fields.
+              // sender that would change either is skipped whole. So is any
+              // record that would change either on a row that is an
+              // administrator here (agentIsAdmin, on the row read in this
+              // transaction). The merge does not set or change the
+              // `role: "admin"` / `admin: true` fields.
               if (record.table === "Agent") {
                 // flair#2084: a receiver row whose kind may not act is not
                 // changed, read in this transaction.
@@ -1628,7 +1631,8 @@ export class FederationSync extends Resource {
                 }
                 const agentRefusal =
                   agentAdminIdCreateRefusal(record, row, configuredAdminAgentIds()) ??
-                  agentIdentityRefusal(record, row, instanceId);
+                  agentIdentityRefusal(record, row, instanceId) ??
+                  agentAdminIdentityRefusal(record, row, agentIsAdmin(record.id, row));
                 if (agentRefusal) return { skip: true, reason: agentRefusal };
                 keepReceiverAgentAuthority(mergedData, row);
               }

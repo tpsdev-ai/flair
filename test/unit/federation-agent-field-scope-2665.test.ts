@@ -4,7 +4,9 @@
 import { describe, expect, test } from "bun:test";
 import { configuredAdminAgentIds } from "../../resources/agent-admin.ts";
 import {
+  SKIP_REASON_CLASS,
   agentAdminIdCreateRefusal,
+  agentAdminIdentityRefusal,
   agentIdentityRefusal,
   inboundChangesAgentIdentity,
   keepReceiverAgentAuthority,
@@ -65,6 +67,29 @@ describe("flair#2665 agentIdentityRefusal", () => {
     expect(agentIdentityRefusal(rec({ originatorInstanceId: "" }), stored({ originatorInstanceId: null }), OTHER)).toBeNull();
     expect(agentIdentityRefusal(rec({ publicKey: "key-2" }), null, OTHER)).toBeNull();
     expect(inboundChangesAgentIdentity(rec({ publicKey: "key-2" }, "Soul"), stored())).toBe(false);
+  });
+});
+
+describe("agentAdminIdentityRefusal", () => {
+  const REASON = "agent_admin_identity_not_federated";
+
+  test("a key change, a home change or both on an administrator's row are refused, and the reason is not retryable", () => {
+    for (const change of [{ publicKey: "key-2" }, { publicKey: null }, { originatorInstanceId: OTHER }, { originatorInstanceId: null }, { publicKey: "key-2", originatorInstanceId: OTHER }]) {
+      expect(agentAdminIdentityRefusal(rec(change), stored(), true), JSON.stringify(change)).toBe(REASON);
+    }
+    expect(SKIP_REASON_CLASS[REASON]).toBe("non_retryable");
+  });
+
+  test("a record that keeps the key and the home is not refused", () => {
+    expect(agentAdminIdentityRefusal(rec({ publicKey: "key-1", originatorInstanceId: HOME, name: "x" }), stored(), true)).toBeNull();
+    expect(agentAdminIdentityRefusal(rec({ name: "x" }), stored(), true)).toBeNull();
+    expect(agentAdminIdentityRefusal(rec({ originatorInstanceId: "" }), stored({ originatorInstanceId: null }), true)).toBeNull();
+  });
+
+  test("an agent that is no administrator, a new row and other tables are not refused", () => {
+    expect(agentAdminIdentityRefusal(rec({ publicKey: "key-2", originatorInstanceId: OTHER }), stored(), false)).toBeNull();
+    expect(agentAdminIdentityRefusal(rec({ publicKey: "key-2" }), null, true)).toBeNull();
+    expect(agentAdminIdentityRefusal(rec({ publicKey: "key-2" }, "Soul"), stored(), true)).toBeNull();
   });
 });
 

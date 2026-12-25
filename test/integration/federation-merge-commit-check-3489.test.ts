@@ -322,6 +322,14 @@ test("an administrator's change that starts after the merge and commits first st
   expect(await rowIn("Agent", id)).toMatchObject({ defaultTrustTier: "endorsed", name: "from peer" });
 }, 60_000);
 
+test("an agent that becomes an administrator before the merge's commit keeps its key against a later record of its home", async () => {
+  const { id, fromPeer } = await seedAgent();
+  const promotion = CHANGES.find((change) => change.name === "PATCH role")!;
+  const { answer, stored } = await adminChangeBeforeCommit(promotion, id, () => push("Agent", id, later(), { ...fromPeer, publicKey: publicKey() }));
+  expect(answer.refused).toEqual([{ table: "Agent", id, reason: "agent_admin_identity_not_federated" }]);
+  expect(await rowIn("Agent", id)).toMatchObject({ ...stored, name: "stored", publicKey: fromPeer.publicKey });
+}, 60_000);
+
 test("a row that changes in both decisions leaves the record skipped as merge_target_changed", async () => {
   const { id, fromPeer } = await seedAgent();
   const commitFirst = await startWriter("Agent", id, { runtime: "first" });

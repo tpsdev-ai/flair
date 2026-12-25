@@ -77,6 +77,11 @@ export type SkipReason =
   // flair#2665: an inbound Agent record that would create a row whose id the
   // receiver's FLAIR_ADMIN_AGENTS names (non-retryable).
   | "agent_admin_id_not_federated"
+  // An inbound Agent record from the row's stored home that would change the
+  // publicKey or home of an existing row that is an administrator on the
+  // receiver (non-retryable). A record from another sender keeps
+  // agent_identity_not_from_home.
+  | "agent_admin_identity_not_federated"
   // Emitted by FederationSync.post before the row is read: the payload's id is
   // missing or is not the envelope's id, so the record is not applied.
   | "id_mismatch"
@@ -160,6 +165,7 @@ export const SKIP_REASON_CLASS = {
   agent_pending_key_not_federated: "non_retryable",
   agent_identity_not_from_home: "non_retryable",
   agent_admin_id_not_federated: "non_retryable",
+  agent_admin_identity_not_federated: "non_retryable",
   id_mismatch: "non_retryable",
   invalid_expiry: "non_retryable",
   invalid_visibility: "non_retryable",
@@ -491,6 +497,20 @@ export function agentIdentityRefusal(
 ): SkipReason | null {
   if (!inboundChangesAgentIdentity(record, local)) return null;
   return senderIsAgentHome(local, senderInstanceId) ? null : "agent_identity_not_from_home";
+}
+
+/**
+ * The refusal for an inbound Agent record that would change the `publicKey` or
+ * home of an existing row that is an administrator on this instance, whoever
+ * the sender is, else null. `localIsAdmin` is resources/agent-admin.ts's
+ * agentIsAdmin() for that row.
+ */
+export function agentAdminIdentityRefusal(
+  record: SyncRecord,
+  local: Record<string, any> | null,
+  localIsAdmin: boolean,
+): SkipReason | null {
+  return localIsAdmin && inboundChangesAgentIdentity(record, local) ? "agent_admin_identity_not_federated" : null;
 }
 
 /**

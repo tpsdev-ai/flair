@@ -355,6 +355,22 @@ record from another peer that would change either is skipped whole as
 no home: such a row takes no key change from a peer and cannot acquire a
 non-empty home through a sync.
 
+No sync changes either field of an agent that is an administrator on the
+receiving instance, where its `role` is `"admin"` or `FLAIR_ADMIN_AGENTS` names
+its id, whoever the sender is. A record of its home that would is skipped whole
+as `agent_admin_identity_not_federated`, and the home's next sync does not send
+that record again; a record of another peer keeps `agent_identity_not_from_home`.
+
+To change such an agent's key, run `flair agent rotate-key <id>` on the
+receiving instance. It makes a new key pair and reaches only an instance on the
+same machine. For another instance, or to store the key the agent has at its
+home, send an `update` of `flair.Agent` with `{id, publicKey, updatedAt}`
+through the receiving instance's operations API. While its key there differs
+from the one at its home, each Agent record for it from its home is skipped
+whole, also when only another field changed. Once the agent is no longer an
+administrator on the receiving instance, the next change at its home is merged
+there, with the key it has at its home.
+
 A sync does not set or change `role: "admin"` or `admin: true`: a new row is
 stored without them, and an existing row keeps its stored admin state (whether
 `role` is `"admin"` and whether `admin` is `true`) when the record's would change
