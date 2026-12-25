@@ -1447,14 +1447,14 @@ async function hasWriteGrant(granteeId: string, ownerId: string, ctx?: unknown):
  * any merge, carry or default), or else the visibility of the `stored` row,
  * must read the same as the target's as this authorization read sees it, and
  * the successor is given that visibility; an update that leaves the supersede
- * as it stands (supersedeStands) keeps the row's own. The close, staged in the
- * successor's transaction, then compares it with the target's visibility at its
- * final committed-state re-read (stageGrantedClose; the skill-version writer
- * for a skill); a mismatch writes nothing, and a change committed after that
- * re-read is not seen by it. The rule governs this write: an ordinary successor
- * is the grantee's own row, so the grantee may later change that row's
- * visibility as its owner, and a skill successor keeps its lineage owner
- * (resources/grant-visibility.ts).
+ * as it stands (supersedeStands) keeps the row's own and closes nothing. The
+ * close, staged in the successor's transaction, then compares it with the
+ * target's visibility at its final committed-state re-read (stageGrantedClose;
+ * the skill-version writer for a skill); a mismatch writes nothing, and a
+ * change committed after that re-read is not seen by it. The rule governs this
+ * write: an ordinary successor is the grantee's own row, so the grantee may
+ * later change that row's visibility as its owner, and a skill successor keeps
+ * its lineage owner (resources/grant-visibility.ts).
  *
  * flair#704: an explicit `supersedes: null` — the shape most JSON writers
  * produce for an unset optional field (`JSON.stringify({supersedes: undefined})`
@@ -1527,9 +1527,12 @@ async function validateAndAuthorizeSupersedes(
         { status: 400, headers: { "content-type": "application/json" } },
       ));
     }
+    // An update that leaves the supersede as it stands closes nothing: the
+    // owner's row stays as the owner has it.
+    if (standing) return { denial: null, close: null, granted: target };
     // flair#2333 (H10): the close re-checks this grant against committed state
     // before it lands, so the grantee id travels with the close plan.
-    return { denial: null, close: { id: content.supersedes, ownerId: target.agentId, granteeId: auth.agentId, standing }, granted: target };
+    return { denial: null, close: { id: content.supersedes, ownerId: target.agentId, granteeId: auth.agentId }, granted: target };
   }
   return { denial: null, close: { id: content.supersedes, ownerId: target.agentId } };
 }
@@ -1546,8 +1549,6 @@ interface SupersedeClose {
    * state before that transaction commits (stageGrantedClose).
    */
   granteeId?: string;
-  /** The update leaves the supersede as it stands (supersedeStands): the two rows' visibilities may differ. */
-  standing?: boolean;
 }
 
 /**
@@ -1622,8 +1623,7 @@ interface GrantedCloseOptions { before?: any; refusedAtCommit?: () => void }
  *   - the committed visibility must read the same as the successor's
  *     (`successorVisibility`): a write grant does not include changing a
  *     record's visibility (grant-visibility.ts). A mismatch throws
- *     PredecessorVisibilityChanged. An update that leaves the supersede as it
- *     stands (`close.standing`) is not compared;
+ *     PredecessorVisibilityChanged;
  *   - the committed row must still be the one read: a staged write carries its
  *     transaction's timestamp, and Harper orders it before any later-committed
  *     change, so a close staged over a changed row is not retried here. It
@@ -1660,7 +1660,7 @@ async function stageGrantedClose(
   const stagedPause = txnPausePoint("granted-close-staged");
   if (stagedPause) await stagedPause;
   const committed = await (databases as any).flair.Memory.get(close.id, {});
-  if (!close.standing && committedVisibilityDiffers(committed, successorVisibility)) throw new PredecessorVisibilityChanged();
+  if (committedVisibilityDiffers(committed, successorVisibility)) throw new PredecessorVisibilityChanged();
   if (!isDeepStrictEqual(committed, existing)) throw new GrantedCloseTargetChanged();
   if (!(await writeGrantHeld((databases as any).flair.MemoryGrant, close.granteeId, close.ownerId as string, {}))) {
     throw new GrantedCloseRevoked();

@@ -444,6 +444,20 @@ describe("a PUT of a stored memory that supersedes another agent's keeps the sto
     }, 60_000);
   }
 
+  it("a PUT that leaves the supersede as it stands does not write the other memory: its times stay, also an end that is still to come", async () => {
+    const validTo = "2099-01-01T00:00:00.000Z";
+    for (const [own, change] of [["private", {}], ["private", { visibility: "private" }], ["shared", {}], ["private", { validFrom: validTo }]] as const) {
+      for (const end of [undefined, validTo]) {
+        const { id, pred } = await pair("times", own, "shared");
+        expect((await send(owner, "PATCH", `/Memory/${pred}`, { tags: ["edited"], ...(end ? { validTo: end } : {}) })).status).toBe(204);
+        const before = await stored(pred);
+        expect(await putBack(id, change), JSON.stringify([own, change, end])).toEqual({ status: 200, error: undefined });
+        expect((await stored(id))?.visibility).toBe(own);
+        expect(await stored(pred), JSON.stringify([own, change, end])).toEqual(before);
+      }
+    }
+  }, 60_000);
+
   it("a private memory over a shared one is archived and restored, and stays private", async () => {
     const { id, pred } = await pair("archive", "private", "shared");
     for (const [action, archived] of [["basement", true], ["restore", false]] as const) {

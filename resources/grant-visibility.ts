@@ -36,8 +36,8 @@
  * rules: an ordinary (non-skill) successor is owned by the grantee, which may
  * later change that row's visibility as its owner; a skill successor keeps its
  * lineage owner. So an update of a successor that leaves its `supersedes` and
- * its visibility as stored is not compared while the predecessor is closed
- * ({@link supersedeStands}).
+ * its visibility as stored is not compared while the predecessor has a
+ * `validTo`, and does not write the predecessor ({@link supersedeStands}).
  *
  * The comparison is the read predicate's: memory-visibility.ts's
  * isPrivateVisibility decides who can read a row, so a row with no stored
@@ -70,7 +70,7 @@ export function grantVisibilityRefusal(): Response {
   return new Response(
     JSON.stringify({
       error: GRANT_VISIBILITY_REFUSAL,
-      message: "a write grant does not include changing a record's visibility; visibility is set by the owner or an admin",
+      message: "a write grant does not include changing a record's visibility; visibility is set by the owner or an admin. Name the visibility of the memory that `supersedes` names; a new memory may name none",
     }),
     { status: 403, headers: { "content-type": "application/json" } },
   );
@@ -128,7 +128,7 @@ export function committedVisibilityDiffers(committed: Record<string, any> | null
 
 /**
  * Does this write leave a supersede as it stands: `stored` already names the
- * closed `predecessor`, and neither that nor its visibility changes?
+ * `predecessor`, which has a `validTo`, and neither that nor its visibility changes?
  */
 export function supersedeStands(
   stored: Record<string, any> | null, supersedes: string, predecessor: Record<string, any>, visibility: unknown,

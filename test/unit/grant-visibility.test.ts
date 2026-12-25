@@ -36,7 +36,7 @@ describe("grant-visibility: a write grant does not include changing a record's v
       expect(res?.status).toBe(403);
       expect(await res!.json()).toEqual({
         error: GRANT_VISIBILITY_REFUSAL,
-        message: "a write grant does not include changing a record's visibility; visibility is set by the owner or an admin",
+        message: "a write grant does not include changing a record's visibility; visibility is set by the owner or an admin. Name the visibility of the memory that `supersedes` names; a new memory may name none",
       });
       expect(content.visibility).toBe(requested);
     }
