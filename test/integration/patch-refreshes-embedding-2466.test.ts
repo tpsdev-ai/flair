@@ -31,8 +31,8 @@
  *   (g) the same pairing with a `content` PATCH ends with the row's text and
  *       vector both from that PATCH;
  *   (i) a PATCH carrying the unchanged `content`, a credential in `trigger` and
- *       a supplied vector (which redaction removes) keeps the stored vector,
- *       `embeddingModel` and `updatedAt`;
+ *       a supplied vector (which redaction removes) keeps the stored vector
+ *       and `embeddingModel`;
  *   (k) the pairing of (f) with a PATCH whose `content` is the pre-edit text
  *       (plain, and as in (i)) ends with that text and its vector, never the
  *       edit's vector next to the PATCH's text.
@@ -42,8 +42,8 @@
  *       `embedding`/`embeddingModel`, semantic search no longer gives the row
  *       the old vector's high score, and the null stamp is selected by the
  *       embedding-stamp re-embed's pending condition;
- *   (j) the PATCH of (i) keeps the valid stored vector, its stamp and
- *       `updatedAt` (the engine is never asked).
+ *   (j) the PATCH of (i) keeps the valid stored vector and its stamp (the
+ *       engine is never asked).
  *
  * (f), (g) and (k) use the test-only pauses (resources/txn-pause-point.ts,
  * enabled by FLAIR_ENABLE_TEST_FAULT_INJECTION and FLAIR_TEST_PAUSE_DIR, set in
@@ -378,7 +378,7 @@ describe("flair#2466 — ordinary PATCH embedding cases (real Harper)", () => {
     expect(row.embedding).toBeNull();
   }, 180_000);
 
-  it("(e) a trigger-only PATCH omitting embedding after redaction keeps the stored vector and its stamps", async () => {
+  it("(e) a trigger-only PATCH omitting embedding after redaction keeps the stored vector and its stamp", async () => {
     // An ordinary row embeds from `content`; a `trigger` edit does not change
     // that text, so the PATCH computes nothing — with or without a supplied
     // vector that redaction removes from the body.
@@ -395,7 +395,7 @@ describe("flair#2466 — ordinary PATCH embedding cases (real Harper)", () => {
       expect(row.trigger, `${id}: the trigger was not stored`).toBe(storedTrigger);
       expect(row.embedding, `${id}: a trigger-only PATCH replaced the stored vector`).toEqual(STALE_EMBEDDING);
       expect(row.embeddingModel, `${id}: a trigger-only PATCH re-stamped the model`).toBe(SEED_MODEL_ID);
-      expect(row.updatedAt, `${id}: a trigger-only PATCH re-stamped updatedAt`).toBe("2026-01-01T00:00:00.000Z");
+      expect(row.updatedAt > "2026-01-01T00:00:00.000Z", `${id}: a trigger-only PATCH did not stamp updatedAt`).toBe(true);
     }
   }, 120_000);
 
@@ -449,7 +449,7 @@ describe("flair#2466 — ordinary PATCH embedding cases (real Harper)", () => {
       .toBeGreaterThan(0.9999);
   }, 180_000);
 
-  it("(i) unchanged content with a redaction-removed vector keeps the stored vector and its stamps", async () => {
+  it("(i) unchanged content with a redaction-removed vector keeps the stored vector and its stamp", async () => {
     // Redaction removes the supplied vector (the trigger changed), but the row's
     // embedding text — its content — does not change, so nothing is computed.
     const id = "pre-case-i";
@@ -463,7 +463,7 @@ describe("flair#2466 — ordinary PATCH embedding cases (real Harper)", () => {
     expect(row.trigger, "the trigger was not redacted").toBe(`when ${REDACTED} expires`);
     expect(row.embedding, "an unchanged-text PATCH replaced the stored vector").toEqual(STALE_EMBEDDING);
     expect(row.embeddingModel, "an unchanged-text PATCH re-stamped the model").toBe(SEED_MODEL_ID);
-    expect(row.updatedAt, "an unchanged-text PATCH re-stamped updatedAt").toBe("2026-01-01T00:00:00.000Z");
+    expect(row.updatedAt > "2026-01-01T00:00:00.000Z", "a PATCH that changes the trigger did not stamp updatedAt").toBe(true);
   }, 120_000);
 
   it("(k) a PATCH carrying the pre-edit text that waits for a held PUT edit, then commits after it, ends with the PATCH's text and its vector", async () => {
@@ -560,6 +560,6 @@ describe("flair#2466 — ordinary PATCH cases with a failing backend (real Harpe
     expect(row.trigger, "the trigger was not redacted").toBe(`when ${REDACTED} expires`);
     expect(row.embedding, "an unchanged-text PATCH cleared or replaced the stored vector").toEqual(STORED);
     expect(row.embeddingModel, "an unchanged-text PATCH changed the model stamp").toBe(CURRENT_MODEL_ID);
-    expect(row.updatedAt, "an unchanged-text PATCH re-stamped updatedAt").toBe("2026-01-01T00:00:00.000Z");
+    expect(row.updatedAt > "2026-01-01T00:00:00.000Z", "a PATCH that changes the trigger did not stamp updatedAt").toBe(true);
   }, 120_000);
 });

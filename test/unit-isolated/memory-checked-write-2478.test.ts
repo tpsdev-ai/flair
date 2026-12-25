@@ -182,11 +182,12 @@ describe("checked Memory writes under a held lock (flair#2478 part 3a)", () => {
     expect(harnessState.memoryStore.get("prevA")).toEqual(twiceBefore);
   });
 
-  it("a checked PUT refuses a skill body, an _reindex body and a body naming citations; a checked PATCH refuses a re-embed", async () => {
+  it("a checked PUT refuses a skill body, an _reindex body and a body naming citations; a checked PATCH refuses a re-embed and a body naming citations", async () => {
     const cases: Array<[Verb, Record<string, unknown>]> = [
       ["put", { ...ROW, tags: ["skill"], content: "a skill body" }],
       ["put", { ...ROW, _reindex: true }],
       ["put", { ...ROW, content: "a body citing a memory", usedMemoryIds: ["m2"] }],
+      ["patch", { summary: "a body citing a memory", usedMemoryIds: ["m2"] }],
       ["patch", { embedding: null, embeddingModel: null }],
     ];
     for (const [verb, content] of cases) {

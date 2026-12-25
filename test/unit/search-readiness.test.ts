@@ -341,7 +341,7 @@ describe("buildPublicHealthBody (flair#1326)", () => {
       version: "0.46.0",
       buildCommit: identity.buildCommit,
       searchReady: true,
-      capabilities: [MEMORY_REEMBED_PATCH_CAPABILITY],
+      capabilities: [MEMORY_REEMBED_PATCH_CAPABILITY, "memory-patch-content-safety"],
     });
     expect("searchReadyReason" in ready).toBe(false);
 

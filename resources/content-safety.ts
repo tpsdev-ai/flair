@@ -88,6 +88,29 @@ export function isStrictMode(): boolean {
   return (process.env.FLAIR_CONTENT_SAFETY ?? "").toLowerCase() === "strict";
 }
 
+/** /Health advertises this: a Memory PATCH runs the check below. Fixed by the build, not by the mode. */
+export const MEMORY_PATCH_CONTENT_SAFETY_CAPABILITY = "memory-patch-content-safety";
+
+/**
+ * The content check of a Memory POST, PUT and PATCH, over the text and summary
+ * the write leaves stored: a field `body` does not name is `stored`'s. Sets the
+ * flags on `body` (null when there are none); in strict mode a flagged write is
+ * refused instead.
+ */
+export function refuseUnsafeText(body: Record<string, any>, stored?: Record<string, any> | null): Response | null {
+  const left = (field: string) => body[field] !== undefined ? body[field] : stored?.[field];
+  const { safe, flags } = scanFields({ content: left("content"), summary: left("summary") }, ["content", "summary"]);
+  if (!safe && isStrictMode()) {
+    return Response.json({
+      error: "content_safety_violation",
+      flags,
+      message: "Content flagged for potential prompt injection. Set FLAIR_CONTENT_SAFETY=warn to allow with tagging.",
+    }, { status: 400 });
+  }
+  body._safetyFlags = safe ? null : flags;
+  return null;
+}
+
 /**
  * Wrap content in safety delimiters for bootstrap context.
  */
