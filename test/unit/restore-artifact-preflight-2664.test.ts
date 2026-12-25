@@ -79,6 +79,13 @@ async function restore(bytes: Uint8Array, sidecar: Sidecar, flags: readonly stri
       const method = options.method ?? "GET";
       calls.push({ method, path, body: options.body });
       writeFileSync(${JSON.stringify(callsPath)}, JSON.stringify(calls));
+      if (path === "/AgentAdminMutation") {
+        // An Agent that the instance does not hold is created here (flair#2703).
+        const command = JSON.parse(options.body);
+        if (command.op === "prepare") return Response.json({ ...command, protocol: 1, mode: null, version: null });
+        rows.set("/Agent/" + command.id, { ...command.agent, createdAt: "2026-10-19T00:00:00.000Z" });
+        return Response.json({ op: command.op, effect: "inserted" });
+      }
       if (method === "PUT") rows.set(path, JSON.parse(options.body));
       if (method === "DELETE") rows.delete(path);
       if (method === "GET" && path === "/Memory") return Response.json([]);
@@ -124,14 +131,17 @@ describe("restore verifies the archive's digest sidecar before any request (#266
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain(`Archive SHA-256: ${sha256(COMPACT)} (matches ${result.archivePath}.sha256)`);
       if (label === "--dry-run") {
-        expect(result.calls).toEqual([]);
+        // Reads and the prepare command only: nothing is written.
+        expect(result.calls.map((call) => `${call.method} ${call.path}`)).toEqual(["GET /Agent/flint", "POST /AgentAdminMutation"]);
+        expect(JSON.parse(result.calls[1]!.body!).op).toBe("prepare");
         expect(result.stdout).toContain("Dry run complete");
         return;
       }
       expect(result.stdout).toContain("Restore complete");
       const puts = result.calls.filter((call) => call.method === "PUT");
-      expect(puts.map((call) => call.path)).toEqual(["/Agent/flint", "/Soul/flint%3Aidentity", "/Memory/m1"]);
-      expect(JSON.parse(puts[2]!.body!)).toEqual(archive.memories[0]);
+      expect(result.calls.filter((call) => call.method === "POST").map((call) => JSON.parse(call.body!).op)).toEqual(["prepare", "restoreAgent"]);
+      expect(puts.map((call) => call.path)).toEqual(["/Soul/flint%3Aidentity", "/Memory/m1"]);
+      expect(JSON.parse(puts[1]!.body!)).toEqual(archive.memories[0]);
     });
 
     test(`${label}: a missing sidecar refuses, naming the sidecar path`, async () => {

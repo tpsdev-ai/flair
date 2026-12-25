@@ -890,11 +890,11 @@ starts again from an older point. If the id must never sign in here again, use
 every paired instance too. See [removing or disabling an agent on a paired
 instance](federation.md#removing-or-disabling-an-agent-on-a-paired-instance).
 
-`flair restore` does not create a removed agent again: it reports the archived
-Agent row as failed and exits non-zero, and still writes the archive's Memory
-and Soul rows (see [restore](standalone-local.md#backup--restore)). It does
-write the archived status of an agent that still exists: an archive written
-before `flair principal disable` makes that agent active again.
+`flair restore` creates a removed agent again when the archive holds it, with
+its archived public key, and writes its Memory and Soul rows (see
+[restore](standalone-local.md#backup--restore)). An agent that is still there
+and deactivated stays deactivated, also when the archive was written before
+`flair principal disable`.
 
 The command also cleans up an id whose `Agent` record is already gone. That
 state is normal: on the server, `flair mcp revoke` deletes the record only, and

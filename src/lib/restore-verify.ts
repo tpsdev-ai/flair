@@ -1,6 +1,6 @@
 /**
- * Restore compares archived Memory and Soul fields, excluding the server stamps
- * and derived fields below.
+ * Restore compares archived Agent, Memory and Soul fields, excluding the server
+ * stamps and derived fields below.
  *
  * Memory.put() (resources/Memory.ts):
  *   - excluded: `updatedAt`, `provenance`, and `instanceToken` (new on create,
@@ -29,18 +29,32 @@
  *   - compared: `id`, `agentId`, `key`, `value`, `priority`, `metadata`,
  *     `durability`, `createdAt`.
  *
- * Agent rows retain the id-only check.
- * A field is compared only when the archived row owns it; conditional write
- * transformations of compared fields still fail closed on a mismatch.
+ * Agent (flair#2703), created by `restoreAgent` or updated by a PUT:
+ *   - excluded: `updatedAt`, `admin` (it follows `role`), and the home and sync
+ *     fields (`originatorInstanceId`, `_originatorInstanceId`, `_syncedFrom`,
+ *     `_syncedAt`).
+ *   - compared: the listed fields, also one that the archived row does not own:
+ *     the write replaces the whole row. Only `createdAt` is then the server's.
+ *     `status` is compared by its effect: an absent one is active, a null one
+ *     is deactivated.
+ *
+ * A Memory or Soul field is compared only when the archived row owns it;
+ * conditional write transformations of compared fields still fail closed on a
+ * mismatch.
  * `undefined` and `null` values compare equal; missing nested keys remain distinct;
  * objects compare with sorted keys;
  * arrays compare in order.
  */
 
+import { isPrincipalDeactivated } from "./principal-status.js";
 import { protoSafeRecord } from "./proto-safe-record.js";
 
 /** The columns restore compares per table. */
 export const RESTORE_PRESERVED_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  Agent: Object.freeze([
+    "id", "name", "displayName", "kind", "type", "status", "publicKey", "defaultTrustTier",
+    "role", "runtime", "runtimeEndpoint", "subjects", "createdAt",
+  ]),
   Memory: Object.freeze([
     "id", "agentId", "content", "contentHash", "trigger", "visibility",
     "tags", "durability", "source", "type",
@@ -76,7 +90,7 @@ function sameValue(a: unknown, b: unknown): boolean {
  * Compare the archived row against the restored row over the listed fields
  * and return the NAMES of the fields that differ. Values are never returned,
  * so a caller can log the mismatch without leaking record content.
- * Non-`Memory`/`Soul` tables have no extra compared fields and return `[]`.
+ * Other tables have no compared fields and return `[]`.
  */
 export function comparePreservedFields(table: string, archived: unknown, restored: unknown): string[] {
   const fields = [...(RESTORE_PRESERVED_FIELDS[table] ?? [])];
@@ -92,8 +106,11 @@ export function comparePreservedFields(table: string, archived: unknown, restore
   }
   const mismatched: string[] = [];
   for (const field of fields) {
-    if (!Object.prototype.hasOwnProperty.call(from, field)) continue;
-    if (!sameValue(from[field], to[field])) mismatched.push(field);
+    if (!Object.prototype.hasOwnProperty.call(from, field) && (table !== "Agent" || field === "createdAt")) continue;
+    const same = table === "Agent" && field === "status"
+      ? isPrincipalDeactivated(from) === isPrincipalDeactivated(to)
+      : sameValue(from[field], to[field]);
+    if (!same) mismatched.push(field);
   }
   return mismatched;
 }

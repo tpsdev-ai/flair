@@ -69,6 +69,13 @@ async function restore(homeDir: string, bytes: Buffer, flags: string[] = [], sid
       const method = options.method ?? "GET";
       calls.push({ method, path, body: options.body });
       writeFileSync(${JSON.stringify(callsPath)}, JSON.stringify(calls));
+      if (path === "/AgentAdminMutation") {
+        // An Agent that the instance does not hold is created here (flair#2703).
+        const command = JSON.parse(options.body);
+        if (command.op === "prepare") return Response.json({ ...command, protocol: 1, mode: null, version: null });
+        rows.set("/Agent/" + command.id, { ...command.agent, createdAt: "2026-10-19T00:00:00.000Z" });
+        return Response.json({ op: command.op, effect: "inserted" });
+      }
       if (method === "PUT") rows.set(path, JSON.parse(options.body));
       if (method === "DELETE") rows.delete(path);
       if (method !== "GET") return new Response(null, { status: 204 });
@@ -91,6 +98,9 @@ async function restore(homeDir: string, bytes: Buffer, flags: string[] = [], sid
 }
 
 type Result = Awaited<ReturnType<typeof restore>>;
+
+/** The administrator commands that were sent. */
+const commands = (result: Result): string[] => result.calls.filter((call) => call.path === "/AgentAdminMutation").map((call) => JSON.parse(call.body!).op);
 
 function refusedBeforeAnyRequest(result: Result, ...fragments: string[]): void {
   expect(result.exitCode).not.toBe(0);
@@ -118,16 +128,18 @@ describe("restore admits an archive with no sidecar only by an approval on this 
     expect(result.stdout).toContain(`Archive SHA-256: ${SHA} (no digest sidecar; approved on this host by operator-x at 2026-10-19T00:00:00.000Z, legacy admission)`);
     expect(result.stdout).toContain("Restore complete");
     const puts = result.calls.filter((call) => call.method === "PUT");
-    expect(puts.map((call) => call.path)).toEqual(["/Agent/flint", "/Memory/m1"]);
-    expect(JSON.parse(puts[1]!.body!)).toEqual(archiveValue.memories[0]);
+    expect(puts.map((call) => call.path)).toEqual(["/Memory/m1"]);
+    expect(JSON.parse(puts[0]!.body!)).toEqual(archiveValue.memories[0]);
+    expect(commands(result)).toEqual(["prepare", "restoreAgent"]);
   });
 
-  test("--dry-run with an approval sends no request and reports the approval", async () => {
+  test("--dry-run with an approval writes nothing and reports the approval", async () => {
     const { home: h, root } = home();
     approve(root);
     const result = await restore(h, ARCHIVE, ["--dry-run"]);
     expect(result.exitCode).toBe(0);
-    expect(result.calls).toEqual([]);
+    expect(result.calls.map((call) => `${call.method} ${call.path}`)).toEqual(["GET /Agent/flint", "POST /AgentAdminMutation"]);
+    expect(commands(result)).toEqual(["prepare"]);
     expect(result.stdout).toContain("approved on this host by operator-x");
     expect(result.stdout).toContain("Dry run complete");
   });
@@ -186,7 +198,8 @@ describe("restore admits an archive with no sidecar only by an approval on this 
     const result = await restore(h, ARCHIVE);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("approved on this host by operator-x at 2026-10-19T00:00:00.000Z, sidecar admission)");
-    expect(result.calls.filter((call) => call.method === "PUT")).toHaveLength(2);
+    expect(result.calls.filter((call) => call.method === "PUT")).toHaveLength(1);
+    expect(commands(result)).toEqual(["prepare", "restoreAgent"]);
   });
 
   test("a symbolic link at the sidecar path whose target is missing refuses, even with an approval on this host", async () => {
@@ -204,6 +217,7 @@ describe("restore admits an archive with no sidecar only by an approval on this 
     const result = await restore(h, ARCHIVE, [], true);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain(`Archive SHA-256: ${SHA} (matches ${result.archivePath}.sha256)`);
-    expect(result.calls.filter((call) => call.method === "PUT")).toHaveLength(2);
+    expect(result.calls.filter((call) => call.method === "PUT")).toHaveLength(1);
+    expect(commands(result)).toEqual(["prepare", "restoreAgent"]);
   });
 });
