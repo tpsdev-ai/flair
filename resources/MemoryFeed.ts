@@ -160,6 +160,8 @@ export class FeedMemories extends Resource {
       }
     }
 
+    // What the caller sent: a skill write continues with a copy filled from the version it closes.
+    const sent = content;
     const preparedSkill = await prepareSkillBody(content, existingRecord, auth);
     if (preparedSkill instanceof Response) return preparedSkill;
     content = preparedSkill.content;
@@ -240,11 +242,7 @@ export class FeedMemories extends Resource {
     // stamps the guard would restore onto an omitted-field update cannot
     // ride a feed write (feed ingest is not a promotion-stamp path).
     {
-      const authorityDenial = await guardAuthorityFields(
-        () => content?.id ? (databases as any).flair.Memory.get(content.id) : undefined,
-        content,
-        "Memory",
-      );
+      const authorityDenial = await guardAuthorityFields(() => existingRecord, sent, "Memory");
       if (authorityDenial) return authorityDenial;
     }
 

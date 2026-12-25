@@ -193,6 +193,28 @@ test("a PUT create preserves the supplied physical id and org assignment", async
   expect(versions.get("skill:ORG_ROW:1")?.kind).toBe("create");
 });
 
+test("a PUT whose new version's id is taken before the commit is refused after one run", async () => {
+  harnessState.memoryStore.set("ORG_ROW", skill());
+  const store = (databasesMock.flair.Memory as any).primaryStore;
+  const { getEntry } = store;
+  const taken: string[] = [];
+  store.getEntry = (id: string, ...rest: any[]) => {
+    if (id === "ORG_ROW") return getEntry.call(store, id, ...rest);
+    taken.push(id);
+    return { value: skill(id, "other"), version: 1 };
+  };
+  try {
+    const result = await writer("ORG_ROW").put({ ...skill(), content: "changed" });
+    expect([result.status, await result.json()]).toMatchObject([409, { error: "stored_row_changed" }]);
+  } finally {
+    store.getEntry = getEntry;
+  }
+  // One new id: the row that changed is not the version that the request would close again.
+  expect(taken.length).toBe(1);
+  expect(harnessState.memoryStore.get("ORG_ROW")).toMatchObject({ content: "procedure", instanceToken: "original-token" });
+  expect(harnessState.memoryStore.size).toBe(1);
+});
+
 test("embedding migration preserves org and own assignment ids while appending versions", async () => {
   harnessState.memoryStore.set("ORG_ROW", skill());
   harnessState.memoryStore.set("OWN_ROW", skill("OWN_ROW", "reader"));

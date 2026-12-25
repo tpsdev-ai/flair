@@ -813,7 +813,6 @@ export async function runSkillVersionWrite(args: RunSkillVersionWriteArgs): Prom
       const confirm = result.confirm;
       return {
         ...result,
-        journal,
         // In the write's journal: a repeated close is undone with the successor it belongs to (flair#3569).
         confirm: () => journal.run(async () => {
           const denial = await confirm();

@@ -778,7 +778,7 @@
         "Resource @Resource.static"
       ],
       "prototype": [
-        "FeedMemories allowCreate allowRead connect post",
+        "FeedMemories allowCreate allowRead connect ingest post",
         "Resource @Resource.prototype",
         "(anonymous)"
       ],
@@ -2532,6 +2532,7 @@
       "dist/resources/bm25-status.js": [],
       "dist/resources/bm25.js": [],
       "dist/resources/build-info.js": [],
+      "dist/resources/changed-row-repeat.js": [],
       "dist/resources/client-version-gate.js": [],
       "dist/resources/collision-lib.js": [],
       "dist/resources/content-safety.js": [],

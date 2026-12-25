@@ -6,6 +6,7 @@
 import { databases } from "harper";
 import { CommittedRowChanged, storedRowChangedRefusal } from "./write-back.js";
 import type { MemoryLockOutcome } from "./memory-write-lock.js";
+import { isSkillWrite } from "./skill-write.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 
 /** Clone object bodies for lock retries (flair#2950). */
@@ -13,7 +14,7 @@ export function replayWriteBody(content: any): any {
   return content === null || typeof content !== "object" ? content : structuredClone(content);
 }
 
-/** Check object bodies before PUT, PATCH and named-id POST lock attempts. */
+/** Check object bodies before the runs of a PUT, a PATCH, a named-id POST and a POST to FeedMemories. */
 export function uncloneableWriteBodyResponse(content: any): Response | null {
   if (content === null || typeof content !== "object") return null;
   try {
@@ -49,10 +50,12 @@ export function refuseChangedRow(err: unknown, own: any, replaces: boolean): Res
   return changedRowRefusal(own, err.row, replaces);
 }
 
-/** Is `row` the same memory as `basis`: the same owner and incarnation token, both present? */
+/** Is `row` the same memory as `basis`: the same owner and incarnation token, both present, and still a skill if it
+ *  was one? A run that finds no skill would write an ordinary memory: over the row's text, not next to it. */
 export function sameMemory(row: any, basis: any): boolean {
   const token = storedInstanceToken(basis);
-  return token !== null && !!basis.agentId && row?.agentId === basis.agentId && row.instanceToken === token;
+  return token !== null && !!basis.agentId && row?.agentId === basis.agentId && row.instanceToken === token &&
+    (!isSkillWrite(basis) || isSkillWrite(row));
 }
 
 /** What a repeated run must find: the own row of the run before, its text when the request sends one, and the other memory it closes. */

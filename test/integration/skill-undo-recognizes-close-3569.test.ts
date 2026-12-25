@@ -318,6 +318,12 @@ for (const verb of ["update", "delete"] as const) {
   });
 }
 
+/** The version is opened again after the commit; before the repeated close commits it gets `fields`, and the successor another hash. */
+const bothBeforeRepeatedClose = (s: Awaited<ReturnType<typeof stage>>, fields: Row) => held([afterCommit.update, retries("update")[0]], s.write, async (index) => {
+  if (index === 0) await ops({ operation: "put", table: "Memory", records: [{ ...s.original, content: "theirs", updatedAt: now() }] });
+  else await ops({ operation: "update", table: "Memory", records: [{ id: s.id, ...fields }, { id: s.successorId, contentHash: "another-hash" }] });
+});
+
 describe("a refused skill update whose successor stays keeps the version closed: one live version (#3569)", () => {
   const both = (s: { id: string; successorId: string }) => ops({
     operation: "update", table: "Memory", records: [s.id, s.successorId].map((id) => ({ id, contentHash: "another-hash" })),
@@ -336,24 +342,10 @@ describe("a refused skill update whose successor stays keeps the version closed:
     await expectSuccessorOnly(s, await held([afterCommit.update], s.write, () => both(s)));
   }, 60_000);
 
-  /** The version is opened again after the commit; before the repeated close commits it gets `fields`, and the successor another hash. */
-  const bothBeforeRepeatedClose = (s: Awaited<ReturnType<typeof stage>>, fields: Row) => held([afterCommit.update, retries("update")[0]], s.write, async (index) => {
-    if (index === 0) await ops({ operation: "put", table: "Memory", records: [{ ...s.original, content: "theirs", updatedAt: now() }] });
-    else await ops({ operation: "update", table: "Memory", records: [{ id: s.id, ...fields }, { id: s.successorId, contentHash: "another-hash" }] });
-  });
-
   it("another write changes both rows before the repeated close commits", async () => {
     const s = await stage("update");
     await expectSuccessorOnly(s, await bothBeforeRepeatedClose(s, { summary: "theirs" }));
     expect(await row("Memory", s.id)).toMatchObject({ content: "theirs", summary: "theirs" });
-  }, 60_000);
-
-  it("another write opens the version again and then gives both rows another hash: both stay as it left them, and the answer names the failed undo", async () => {
-    const s = await stage("update");
-    const answer = await bothBeforeRepeatedClose(s, { contentHash: "another-hash" });
-    expect([answer.status, answer.error], answer.text.slice(0, 300)).toEqual([500, "skill_update_compensation_failed"]);
-    expect(await row("Memory", s.id)).toMatchObject({ content: "theirs", contentHash: "another-hash" });
-    expect((await rowsBy("Memory", "skillSubjectId", s.id)).filter(isLive).map((r) => r.id).sort()).toEqual([s.id, s.successorId]);
   }, 60_000);
 
   it("another write puts the successor back while the version is opened again", async () => {
@@ -368,6 +360,14 @@ describe("a refused skill update whose successor stays keeps the version closed:
     }));
   }, 60_000);
 });
+
+it("a refused skill update leaves both versions live when another write opened the closed one and then gave both another hash; the answer names the failed undo (#3524)", async () => {
+  const s = await stage("update");
+  const answer = await bothBeforeRepeatedClose(s, { contentHash: "another-hash" });
+  expect([answer.status, answer.error], answer.text.slice(0, 300)).toEqual([500, "skill_update_compensation_failed"]);
+  expect(await row("Memory", s.id)).toMatchObject({ content: "theirs", contentHash: "another-hash" });
+  expect((await rowsBy("Memory", "skillSubjectId", s.id)).filter(isLive).map((r) => r.id).sort()).toEqual([s.id, s.successorId]);
+}, 60_000);
 
 it("a skill delete whose version is removed during the undo says that the undo is not confirmed (#3569)", async () => {
   const s = await stage("delete");

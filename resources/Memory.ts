@@ -1329,6 +1329,9 @@ async function closeSupersededRecord(ctx: any, oldId: string, patch: Record<stri
   }
 }
 
+/** Does a write name sources that {@link markDerivedSourcesReflected} stamps, each in a commit of its own? */
+const namesSources = (content: any): boolean => Array.isArray(content.derivedFrom) && content.derivedFrom.length > 0;
+
 /**
  * Stamp `lastReflected` on each existing `derivedFrom` source of a new row
  * (best-effort bookkeeping; a failure is swallowed). Called only after the new
@@ -1346,7 +1349,7 @@ async function closeSupersededRecord(ctx: any, oldId: string, patch: Record<stri
  * and confirmed on the committed row after the commit.
  */
 async function markDerivedSourcesReflected(content: any): Promise<void> {
-  if (!Array.isArray(content.derivedFrom) || content.derivedFrom.length === 0) return;
+  if (!namesSources(content)) return;
   const now = content.updatedAt;
   const table = (databases as any).flair.Memory;
   for (const sourceId of content.derivedFrom) {
@@ -1415,8 +1418,8 @@ async function hasWriteGrant(granteeId: string, ownerId: string, ctx?: unknown):
  * unchanged from the stored row's own `supersedes` (a re-PUT of a successor
  * whose predecessor was since deleted), which is kept and closes nothing.
  * A further run of the same PUT passes, as `before`, the row that the run before
- * read for a close through a write grant (`granted`): any other row, or none,
- * refuses here (flair#3524).
+ * read to close it, through a write grant (`granted`) or as a skill's version:
+ * another memory under its id, or none, refuses here (flair#3524).
  * For a non-admin agent's ordinary Memory write, the close carries the owner the read saw;
  * a change visible at the close's committed re-read stops it from landing over
  * that change: closeSupersededRecord (the owner's own close) retries from the
@@ -1483,7 +1486,8 @@ async function validateAndAuthorizeSupersedes(
   } catch (err) {
     return refuse(supersedesTargetUnreadable(err));
   }
-  if (before && !sameMemory(target, before)) return refuse(storedRowChangedRefusal("Memory"));
+  // A skill's body carries the stored `supersedes`, not the version it closes: the skill writer compares that one.
+  if (before && String(before.id) === content.supersedes && !sameMemory(target, before)) return refuse(storedRowChangedRefusal("Memory"));
   if (!target) {
     if (stored?.supersedes === content.supersedes) return { denial: null, close: null };
     return refuse(supersedesTargetMissing());
@@ -1712,6 +1716,10 @@ function grantedCloseRefusal(err: unknown): Response | null {
  * body value is not trusted at any point.
  */
 
+/** What {@link writeSkillCreateOrUpdate} tells its verb about the row it staged. `inPlace`: that row replaces the live
+ *  version under the same id (a reserved seed, or a re-embed of an unchanged skill) and closes none. */
+interface SkillStaged { supplied: readonly StoredTextField[]; text: StoredMemoryText | null; inPlace: boolean; row?: Record<string, any>; joined?: boolean }
+
 /**
  * flair#2139 S2 — write a skill create/update atomically through the
  * transactional writer.
@@ -1744,7 +1752,7 @@ async function writeSkillCreateOrUpdate(
      *  and (flair#2575) the skill fields the request supplied; the successor
      *  row also holds the fields it carries over from its predecessor, and
      *  those are not reported. */
-    staged?: { supplied: readonly StoredTextField[]; text: StoredMemoryText | null; row?: Record<string, any>; joined?: boolean };
+    staged?: SkillStaged;
     /** The ids the calling verb holds under the per-id Memory write lock
      *  (flair#2950). The writer plans its write set from its committed read
      *  and asks the verb for an existing addressed or live-head id it must
@@ -1792,8 +1800,9 @@ async function writeSkillCreateOrUpdate(
     // An in-place reserved seed POST supersedes nothing and joins the caller's
     // transaction when one is open and joinable, so a caller abort still
     // undoes it.
-    // So does another run of a POST (flair#3524): the joined reads predate the change.
-    joinCallerTransaction: method === "post" && (!storedRow || inPlaceId != null) && !args.held?.basis,
+    // Another run of a POST (flair#3524) owns its commit too: the joined reads predate the change.
+    // So does a POST with `derivedFrom`: a refused one then stamps no source.
+    joinCallerTransaction: method === "post" && (!storedRow || inPlaceId != null) && !args.held?.basis && !namesSources(content),
     subjectId,
     agentId: String(content.agentId),
     deferConfirmation: true,
@@ -1832,6 +1841,8 @@ async function writeSkillCreateOrUpdate(
       if (storedRow && head?.id !== storedRow.id) return skillWriteConflict("skill_target_stale");
       const reembedInPlace = method === "put" && reembedding && head &&
         head.id === storedRow?.id && skillPayloadUnchanged(content, head);
+      const inPlace = Boolean(inPlaceId || reembedInPlace);
+      if (args.staged) args.staged.inPlace = inPlace;
       if (reembedInPlace) successorId = String(head.id);
       const liveHead = head;
       const successor = buildSkillSuccessorRow({
@@ -1860,7 +1871,7 @@ async function writeSkillCreateOrUpdate(
       captured.row = successor;
       const value = typeof successor.content === "string" ? successor.content : null;
       const visibility = skillVersionVisibility(successor);
-      if (inPlaceId || reembedInPlace) {
+      if (inPlace) {
         return liveHead
           ? { kind: "update", predecessor: null, successor, closePatch: {}, value, visibility, grantedClose: null }
           : { kind: "create", predecessor: null, successor, closePatch: {}, value, visibility, grantedClose: null };
@@ -3186,7 +3197,7 @@ export class Memory extends (databases as any).flair.Memory {
     // of a memory it closes is not taken for somebody else's change. A
     // grant-authorized close is staged in the row's transaction.
     const writesBeside = usedMemoryIds !== undefined ||
-      (Array.isArray(content.derivedFrom) && content.derivedFrom.length > 0) ||
+      namesSources(content) ||
       (!!supersede.close && supersede.close.granteeId === undefined);
     // Any other POST joins an open caller transaction and confirms before its
     // commit; post-commit verification belongs to that owner (#2656 slice B).
@@ -3194,14 +3205,14 @@ export class Memory extends (databases as any).flair.Memory {
     const postJoinsRequestTxn = !writesBeside && isJoinableTransaction(ctx);
     if (isSkillWrite(content)) {
       const reservedId = [content?.id, (this as any).getId?.()].find((candidate) => isReservedSeedId("Memory", candidate));
-      const skillStaged: { supplied: readonly StoredTextField[]; text: StoredMemoryText | null; row?: Record<string, any>; joined?: boolean } = { supplied: suppliedText, text: null };
+      const skillStaged: SkillStaged = { supplied: suppliedText, text: null, inPlace: false };
       const skillResult = await writeSkillCreateOrUpdate({
         ctx, auth, content, storedRow: postStored, explicitPredecessor: preparedSkill.predecessor, method: "post", pointer,
         inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held, requestedVisibility,
         pointerScopeRecord: pointerInputs.hostSourceScope === "record",
         // A write in the request's transaction is not run again: that transaction is aborted.
       }).catch((err) => skillStaged.joined && err instanceof CommittedRowChanged ? storedRowChangedRefusal("Memory")
-        : refuseChangedRow(err, postStored, reservedId != null));
+        : refuseChangedRow(err, postStored, skillStaged.inPlace));
       if (skillResult instanceof SkillLockExtension) return skillResult;
       if (skillResult instanceof Response) return skillWriteResponse(skillResult, redactedValues, skillStaged.text);
       const finish = async (): Promise<any> => {
@@ -4056,9 +4067,9 @@ export class Memory extends (databases as any).flair.Memory {
     // A composed put is not run again: its caller owns the transaction, and once
     // that is aborted, another run would store this row without the caller's
     // other writes.
-    let replaces = true;
+    let skillStaged: SkillStaged | undefined;
     const refuseChanged = (own: any, changed: any): Response =>
-      composed ? storedRowChangedRefusal("Memory") : changedRowRefusal(own, changed, replaces, grantedRead);
+      composed ? storedRowChangedRefusal("Memory") : changedRowRefusal(own, changed, !skillStaged || skillStaged.inPlace, grantedRead);
     let putResult: any;
     // flair#2467: the post-redaction text fields this write stages, for the response.
     let putStaged: StoredMemoryText = {};
@@ -4456,8 +4467,7 @@ export class Memory extends (databases as any).flair.Memory {
           // A skill write is a skill version write (part 3c), not a checked write.
           if (locked) throw uncheckedBodyRefusal("skill version");
           const reservedId = [content?.id, (this as any).getId?.()].find((candidate) => isReservedSeedId("Memory", candidate));
-          const skillStaged: { supplied: readonly StoredTextField[]; text: StoredMemoryText | null } = { supplied: suppliedText, text: null };
-          replaces = reservedId != null || reembedding;
+          const staged: SkillStaged = skillStaged = { supplied: suppliedText, text: null, inPlace: false };
           // A PUT whose redaction replaced a value commits its redacted effective
           // row, inherited fields included, so each field the reply's `stored`
           // reports (the fields the request supplied, flair#2561) is what the row
@@ -4465,7 +4475,7 @@ export class Memory extends (databases as any).flair.Memory {
           const skillResult = await writeSkillCreateOrUpdate({
             ctx, auth, content, storedRow: preExisting, explicitPredecessor: preparedSkill.predecessor, method: "put", pointer,
             reembedding, requestedPayload: redactedValues > 0 ? undefined : requestedPayload,
-            inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held, requestedVisibility,
+            inPlaceId: reservedId != null ? String(reservedId) : null, staged, held, requestedVisibility,
             pointerScopeRecord: pointerInputs.hostSourceScope === "record",
           });
           if (skillResult instanceof SkillLockExtension) return skillResult;
@@ -4476,11 +4486,11 @@ export class Memory extends (databases as any).flair.Memory {
               skillThen: async () => {
                 const denial = await skillResult.confirm();
                 if (denial) return denial;
-                return skillWriteResponse(skillResult, redactedValues, skillStaged.text);
+                return skillWriteResponse(skillResult, redactedValues, staged.text);
               },
             };
           }
-          return { skill: skillWriteResponse(skillResult, redactedValues, skillStaged.text) };
+          return { skill: skillWriteResponse(skillResult, redactedValues, staged.text) };
         }
         // flair#2441: this put is over the row read as `preExisting` (which
         // `stampInstanceToken` copied its incarnation token from). The write
@@ -4536,7 +4546,7 @@ export class Memory extends (databases as any).flair.Memory {
         return { content, result: r, dedupMatch, redactedValues, usedMemoryIds, close: supersede.close, auth, fallbackId: preExisting?.id, previous: preExisting ?? null };
       });
     } catch (err) {
-      if (err instanceof CommittedRowChanged) return refuseChanged(readRow, err.row ?? readRow);
+      if (err instanceof CommittedRowChanged) return refuseChanged(readRow, err.row === undefined ? readRow : err.row);
       const refusal = grantedCloseRefusal(err);
       if (refusal) return refusal;
       throw err;
