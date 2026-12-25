@@ -570,17 +570,17 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
     const refused = publish(outside).outcome as { reason: string };
     expect(refused.reason).toStartWith(`data directory ${home}/a\\u{1b}[31m\\u{202e}b is group-writable`);
     expect(refused.reason).toContain(`chmod g-w $'${home}/a\\x1b[31m\\xe2\\x80\\xaeb'; the server`);
-    symlinkSync(outside, join(home, "l\x1bk"));
-    const linked = publish(join(home, "l\x1bk")).outcome as { reason: string };
-    expect(linked.reason).toStartWith(`data directory ${home}/l\\u{1b}k is a symbolic link`);
-    expect(publish(instance(join(home, ".flair", "d\x1bd"), 0o775)).outcome.published).toBe(true);
-    expect(printed()[0]).toStartWith(`Data directory ${home}/.flair/d\\u{1b}d was group-writable`);
+    symlinkSync(outside, join(home, "l\x1b\u202ek"));
+    const linked = publish(join(home, "l\x1b\u202ek")).outcome as { reason: string };
+    expect(linked.reason).toStartWith(`data directory ${home}/l\\u{1b}\\u{202e}k is a symbolic link`);
+    expect(publish(instance(join(home, ".flair", "d\x1b\u202ed"), 0o775)).outcome.published).toBe(true);
+    expect(printed()[0]).toStartWith(`Data directory ${home}/.flair/d\\u{1b}\\u{202e}d was group-writable`);
     const gone = publish(join(home, "g\x1b\u202en")).outcome as { reason: string };
     expect(gone.reason).toBe(`data directory ${home}/g\\u{1b}\\u{202e}n could not be inspected (ENOENT)`);
     expect([refused.reason, linked.reason, gone.reason, printed()[0]].join("")).not.toMatch(/[\x1b\u202e]/);
     // The reader prints the same two sentences without the writer.
     expect(resolveExpectedHttpOwnerPid(outside, 1)).toEqual({ kind: "unverified", reason: refused.reason });
-    expect(resolveExpectedHttpOwnerPid(join(home, "l\x1bk"), 1)).toEqual({ kind: "unverified", reason: linked.reason });
+    expect(resolveExpectedHttpOwnerPid(join(home, "l\x1b\u202ek"), 1)).toEqual({ kind: "unverified", reason: linked.reason });
   });
 
   test("the owner row of `flair doctor` names the directory when no record names the process, and changes nothing", () => {
