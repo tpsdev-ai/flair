@@ -352,18 +352,16 @@ describe("flair#2055 — a stale identity sidecar never refuses and never surviv
       const { pid, port } = await spawnHarperDecoy();
       writeFileSync(join(dataDir, "hdb.pid"), `${pid}\n`);
 
-      let command: string | undefined;
       for (const verb of ["start", "restart", "stop"]) {
         const { stdout, stderr, exitCode } = await runFlair([verb, "--port", String(port)]);
         expect(exitCode, verb).toBe(1);
         expect(stdout + stderr, verb).toContain(`data directory ${real} is group-writable`);
-        command = /Run (chmod [^;]+);/.exec(stdout + stderr)?.[1];
-        expect(command, verb).toBe(`chmod g-w ${real}`);
+        expect(stdout + stderr, verb).toContain(`Run chmod g-w ${real};`);
       }
       expect(pidAlive(pid)).toBe(true);
       expect(statSync(real).mode & 0o777).toBe(0o775);
 
-      expect(Bun.spawnSync(["/bin/sh", "-c", command!], { timeout: 10_000 }).exitCode).toBe(0);
+      expect(Bun.spawnSync(["chmod", "g-w", real], { timeout: 10_000 }).exitCode).toBe(0);
       const stopped = await runFlair(["stop", "--port", String(port)]);
       expect(stopped.stdout + stopped.stderr).toMatch(/Flair stopped/i);
       expect(stopped.exitCode).toBe(0);

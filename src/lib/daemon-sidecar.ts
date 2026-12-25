@@ -184,7 +184,7 @@ function tightenOwnDataDir(io: DaemonSidecarIo, dir: string, checked: Stats): vo
 /** Print why a start left no record: `flair stop` and `flair restart` can refuse such a server. */
 export function reportUnrecordedStart(publication: DaemonSidecarPublication): void {
   if (publication.published === false) {
-    console.error(`⚠️  'flair stop' and 'flair restart' can refuse this server: ${publication.reason}`);
+    console.error(`⚠️  Flair has no process record of this server, so stop and restart can refuse it: ${publication.reason}`);
   }
 }
 

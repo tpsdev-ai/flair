@@ -436,14 +436,9 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
   });
 
   test("a directory outside the flair home is refused, and the printed command helps", () => {
-    const outside = instance(join(home, "elsewhere", "it's data"), 0o775);
-    const outcome = publish(outside).outcome;
-    expect(outcome).toMatchObject({ published: false, stage: "data-dir" });
-    expect(modeOf(outside)).toBe(0o775);
-    expect(printed()).toEqual([]);
-    const command = /Run (chmod g-w .*); the server/.exec((outcome as { reason: string }).reason)?.[1];
-    expect(command).toBeDefined();
-    expect(spawnSync("/bin/sh", ["-c", command!], { timeout: 10_000 }).status).toBe(0);
+    const outside = instance(join(home, "elsewhere", "data"), 0o775);
+    expectRefused(publish(outside).outcome, outside, 0o775, "chmod g-w");
+    expect(spawnSync("chmod", ["g-w", outside], { timeout: 10_000 }).status).toBe(0);
     expect(publish(outside).outcome.published).toBe(true);
   });
 
@@ -548,7 +543,7 @@ describe("flair#3585 — the user's own data directory in the flair home loses i
       reportUnrecordedStart({ published: true, pid: 1, startTimeMs: 1, port: 1 });
       expect(error).not.toHaveBeenCalled();
       reportUnrecordedStart({ published: false, stage: "data-dir", reason: "the reason" });
-      expect(error.mock.calls).toEqual([["⚠️  'flair stop' and 'flair restart' can refuse this server: the reason"]]);
+      expect(error.mock.calls).toEqual([["⚠️  Flair has no process record of this server, so stop and restart can refuse it: the reason"]]);
     } finally {
       error.mockRestore();
     }

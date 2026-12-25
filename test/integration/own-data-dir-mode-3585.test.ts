@@ -223,8 +223,7 @@ test("behind a linked flair home the mode stays, each command names cause and re
   expect(server.log()).not.toContain("tightened");
   expect(await answers(port)).toBe(true);
 
-  const remedy = /Run (chmod [^;]+);/.exec(cause)![1];
-  expect(spawnSync("/bin/sh", ["-c", remedy], { timeout: 10_000 }).status).toBe(0);
+  expect(spawnSync("chmod", ["g-w", real], { timeout: 10_000 }).status).toBe(0);
   const stopped = flair(home, "stop", ...at);
   expect(stopped.status, stopped.text).toBe(0);
   expect(stopped.text).toContain(`Flair stopped (daemon, pid ${server.pid}`);

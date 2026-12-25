@@ -519,14 +519,14 @@ for (const [label, corrects] of [["corrects", true], ["cannot correct", false]] 
           if (corrects) await started;
           else await expect(started).rejects.toThrow("Invalid FLAIR_SOCKET_GROUP");
         }
-        const refusals = errors.filter((line) => line.includes("can refuse this server"));
+        const refusals = errors.filter((line) => line.includes("no process record of this server"));
         if (corrects) {
           expect(refusals, start).toEqual([]);
           expect(cli.readSidecar(dataDir), start).toMatchObject({ kind: "present", pid: process.pid, port });
         } else {
           expect(refusals, start).toHaveLength(1);
           expect(refusals[0], start).toContain("is group-writable");
-          expect(refusals[0], start).toContain(`chmod g-w`);
+          expect(refusals[0], start).toContain("chmod g-w");
           expect(cli.readSidecar(dataDir), start).toMatchObject({ kind: "absent" });
         }
       }
