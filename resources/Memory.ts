@@ -474,7 +474,7 @@ function queueCitations(verb: string, afterRelease: Array<() => Promise<void>>, 
     try {
       await recordCitations(ctx, auth, usedMemoryIds, new Date().toISOString());
     } catch (err) {
-      console.error(`Memory.${verb}: citation recording failed (write already committed)`, err);
+      console.error("Memory.%s: citation recording failed (write already committed)", verb, err);
     }
   });
 }
