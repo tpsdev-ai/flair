@@ -493,8 +493,9 @@ fallback is described under the outcomes below.
     reports `outcome not confirmed` and exits 1. Use the printed
     `flair principal recheck` command for the selected instance. Its target
     flags are `--instance <origin> --admin-pass '<password>'` for a remote
-    target and `--ops-port <port>` for a local one. If `recheck` receives
-    `503 agent_busy`, retry it or inspect the principal.
+    target and `--ops-port <port> --admin-pass-file '<path>'` for a local one;
+    put the password, or the path of its file, in place of the quoted text. If
+    `recheck` receives `503 agent_busy`, retry it or inspect the principal.
   - **The excluded 503 pairs:** `agent_busy`, `agent_lookup_failed` and
     `agent_write_unavailable` are unconfirmed outcomes, not "no change was
     made", because each has a server site after a write was staged or

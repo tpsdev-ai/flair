@@ -551,11 +551,14 @@ function isRepeatedStampRefusal(status: number, text: string): boolean {
   return (status === 503 && name === "agent_busy") || (status === 409 && name === "stored_row_changed");
 }
 
-/** The two lines that tell an operator how to confirm an unconfirmed write. */
+/**
+ * The two lines that tell an operator how to confirm an unconfirmed write. The
+ * password file is a placeholder: `recheck` does not read ~/.flair/admin-pass, as this command does.
+ */
 function stampUnknownRemedy(opsUrl: string, id: string): string {
   return [
     "The outcome of an earlier write to this agent is not confirmed. Confirm it, then run this command again:",
-    `env -u FLAIR_URL flair principal recheck --ops-port ${new URL(opsUrl).port} -- ${id}`,
+    `env -u FLAIR_URL flair principal recheck --ops-port ${new URL(opsUrl).port} --admin-pass-file '<path>' -- ${id}`,
   ].join("\n");
 }
 

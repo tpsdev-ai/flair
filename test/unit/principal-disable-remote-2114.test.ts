@@ -2,7 +2,10 @@
  * Remote principal commands with injected fetch, plus a live redirect case.
  * The typed outcome table checks recovery for the selected instance.
  */
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Command } from "commander";
 import { bindCli, register } from "../../src/commands/principal.ts";
 import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
@@ -1087,7 +1090,7 @@ describe("the closed outcome table, all four verbs (B8)", () => {
         }
         const observed = pair.code === "teapot_error" || pair.code === "untyped"
           ? `HTTP ${pair.status}, unrecognized code` : `HTTP ${pair.status} ${pair.code}`;
-        const hint = local ? `--ops-port ${LOCAL_OPS_PORT}` : `--instance ${ORIGIN} --admin-pass '<password>'`;
+        const hint = local ? `--ops-port ${LOCAL_OPS_PORT} --admin-pass-file '<path>'` : `--instance ${ORIGIN} --admin-pass '<password>'`;
         if (known) {
           const subject = pair.status === 404 && pair.code === "agent_not_found" ? `no principal alice on ${origin}` : pair.code;
           const lines = [`Error: ${verb} refused for alice on ${origin}: ${subject}; no change was made`];
@@ -1216,8 +1219,8 @@ function shellWords(command: string): string[] {
  */
 describe("the recovery command replays against the selected instance (B3)", () => {
   // For a remote command `--instance` wins over an ambient FLAIR_URL; for a
-  // local command the explicit --ops-port does. FLAIR_ADMIN_PASS is the local
-  // credential a printed local command relies on.
+  // local command the explicit --ops-port does. The printed command names the
+  // password file; FLAIR_ADMIN_PASS is a decoy too.
   const REMOTE_DECOYS = { FLAIR_URL: "https://sink.example:9", FLAIR_OPS_PORT: "1", FLAIR_TARGET: "https://sink.example:9", FLAIR_ADMIN_PASS: "decoy-pass", FLAIR_OPS_TARGET: "https://sink.example:9" };
   const LOCAL_DECOYS = { FLAIR_URL: "https://sink.example:9", FLAIR_OPS_PORT: "1", FLAIR_TARGET: "https://sink.example:9", FLAIR_ADMIN_PASS: "decoy-pass", FLAIR_OPS_TARGET: "https://sink.example:9" };
   const config = (call: Call) => call.body.operation === "get_configuration"
@@ -1229,6 +1232,27 @@ describe("the recovery command replays against the selected instance (B3)", () =
     expect(at, stderr).toBeGreaterThan(-1);
     return stderr.slice(at + marker.length);
   };
+
+  // What an operator puts in place of `<path>`.
+  const dir = mkdtempSync(join(tmpdir(), "flair-recheck-pass-"));
+  const passFile = join(dir, "admin-pass");
+  writeFileSync(passFile, "local-pass\n", { mode: 0o600 });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const LOCAL_BASIC = `Basic ${Buffer.from("admin:local-pass").toString("base64")}`;
+
+  for (const [verb, action, args] of [
+    ["enable", "enable", ["alice"]],
+    ["disable", "disable", ["alice"]],
+    ["promote", "promotion", ["alice", "endorsed"]],
+    ["recheck", "recheck", ["alice"]],
+  ] as const) {
+    test(`a local ${verb} without a password names the three ways to give one`, async () => {
+      const result = await invoke([verb, ...args, "--ops-port", String(LOCAL_OPS_PORT)], () => Response.json({}));
+      expect(result.code).toBe(1);
+      expect(result.calls).toHaveLength(0);
+      expect(result.errors).toBe(`Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required for a local ${action} of a principal.`);
+    });
+  }
 
   test("recheck takes a remote instance and renders the recognized stored tier", async () => {
     const result = await invoke(["recheck", "alice", "--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114"],
@@ -1270,8 +1294,8 @@ describe("the recovery command replays against the selected instance (B3)", () =
     const first = await invoke(["disable", "alice", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"],
       (call) => config(call) ?? Response.json({ error: "write_outcome_unknown" }, { status: 503 }));
     const command = printed(first.errors);
-    expect(command).toBe(`flair principal recheck --ops-port ${LOCAL_OPS_PORT} -- alice`);
-    const words = shellWords(command);
+    expect(command).toBe(`flair principal recheck --ops-port ${LOCAL_OPS_PORT} --admin-pass-file '<path>' -- alice`);
+    const words = shellWords(command).map((word) => (word === "<path>" ? passFile : word));
     expect(words.slice(0, 2)).toEqual(["flair", "principal"]);
     const replay = await invoke(words.slice(2), (call) =>
       config(call) ?? Response.json({ op: "recheck", fence_cleared: false, stored: { id: "alice", status: "deactivated" } }), LOCAL_DECOYS);
@@ -1280,6 +1304,7 @@ describe("the recovery command replays against the selected instance (B3)", () =
     expect(commands).toHaveLength(1);
     expect(commands[0].url).toBe(`http://127.0.0.1:${LOCAL_HTTP_PORT}/AgentAdminMutation`);
     expect(commands[0].body).toEqual({ op: "recheck", id: "alice" });
+    expect(new Headers(commands[0].init.headers).get("authorization")).toBe(LOCAL_BASIC);
     expect(replay.calls.some((call) => call.url.includes("sink.example") || call.url.includes(":1/"))).toBe(false);
     expect(replay.logs).toContain("stored status: deactivated");
   });
@@ -1288,8 +1313,8 @@ describe("the recovery command replays against the selected instance (B3)", () =
     const first = await invoke(["promote", "alice", "endorsed", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"],
       (call) => config(call) ?? Response.json({ error: "write_outcome_unknown" }, { status: 503 }), LOCAL_DECOYS);
     const command = printed(first.errors);
-    expect(command).toBe(`flair principal recheck --ops-port ${LOCAL_OPS_PORT} -- alice`);
-    const words = shellWords(command);
+    expect(command).toBe(`flair principal recheck --ops-port ${LOCAL_OPS_PORT} --admin-pass-file '<path>' -- alice`);
+    const words = shellWords(command).map((word) => (word === "<path>" ? passFile : word));
     expect(words.slice(0, 2)).toEqual(["flair", "principal"]);
     const replay = await invoke(words.slice(2), (call) =>
       config(call) ?? Response.json({ op: "recheck", fence_cleared: true, stored: { id: "alice", status: "active", defaultTrustTier: "endorsed" } }), LOCAL_DECOYS);
@@ -1299,6 +1324,7 @@ describe("the recovery command replays against the selected instance (B3)", () =
       `http://127.0.0.1:${LOCAL_HTTP_PORT}/AgentAdminMutation`,
     ]);
     expect(replay.calls[1].body).toEqual({ op: "recheck", id: "alice" });
+    expect(new Headers(replay.calls[1].init.headers).get("authorization")).toBe(LOCAL_BASIC);
     expect(replay.logs).toContain("stored trust tier: endorsed");
   });
 
