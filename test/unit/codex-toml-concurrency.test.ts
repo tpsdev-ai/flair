@@ -158,11 +158,17 @@ async function raceOnce(states: Set<string>): Promise<RaceOutcome> {
   }
   writeFileSync(join(barrierDir, "go"), "1");
 
-  // Content reads for TEAR detection (coverage is the sampler's job).
+  // Content reads for TEAR detection (coverage is the sampler's job). A sample
+  // is 8 MB, so one that equals the sample before it is counted, not kept.
   const contentSamples: string[] = [];
+  let reads = 0;
   let i = 0;
   while (done < 2) {
-    try { contentSamples.push(readFileSync(cfgPath(), "utf-8")); } catch { /* transient */ }
+    try {
+      const sample = readFileSync(cfgPath(), "utf-8");
+      reads++;
+      if (sample !== contentSamples.at(-1)) contentSamples.push(sample);
+    } catch { /* transient */ }
     if ((++i % 200) === 0) await new Promise((r) => setImmediate(r));
   }
 
@@ -177,7 +183,7 @@ async function raceOnce(states: Set<string>): Promise<RaceOutcome> {
   const inWindow = countInWindows(coverTs, windows);
   const tornSamples = contentSamples.filter((s) => !states.has(s));
   const distinct = [...new Set(tornSamples.map((s) => s.length))].slice(0, 8);
-  const detail = `cover=${coverTs.length} content=${contentSamples.length} windows=${windows.length} inWindow=${inWindow} torn=${tornSamples.length} distinctTornLen=[${distinct}] states=${states.size}`;
+  const detail = `cover=${coverTs.length} content=${reads} kept=${contentSamples.length} windows=${windows.length} inWindow=${inWindow} torn=${tornSamples.length} distinctTornLen=[${distinct}] states=${states.size}`;
   rmSync(dir(), { recursive: true, force: true });
   return { covered: windows.length > 0 && inWindow > 0, tears: tornSamples.length, detail };
 }
