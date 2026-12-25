@@ -366,9 +366,13 @@ are in `flair-federation-sync.service` next to it). Then run
 is still running.
 
 If `flair federation sync disable` prints an `Unload:` line, the command that stops the
-driver failed. Go on only when the driver is not loaded any more:
-`launchctl print gui/$(id -u)/dev.flair.federation.sync` on macOS, or
-`systemctl --user is-active flair-federation-sync.timer` on Linux, shows it.
+driver failed. Check whether the driver is still loaded:
+`launchctl print gui/$(id -u)/dev.flair.federation.sync` on macOS answers
+`Could not find service` when it is not, and
+`systemctl --user is-active flair-federation-sync.timer` on Linux answers `inactive`.
+If it is still loaded, stop it with
+`launchctl bootout gui/$(id -u)/dev.flair.federation.sync` or
+`systemctl --user stop flair-federation-sync.timer`, and go on only when it is gone.
 
 To start the driver again, give `flair federation sync enable` the options you
 noted: `--interval`, `--target` and `--admin-pass-file`. Leave out an empty target,

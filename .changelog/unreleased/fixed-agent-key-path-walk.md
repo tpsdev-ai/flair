@@ -10,9 +10,6 @@
   a `..` leads the path away from it, and another spelling of the same path can
   be refused too.
 
-  > **Heads-up:** commands that create or replace an agent key can now refuse a key
-  > directory that they accepted before, when its path goes through a link. Every
-  > directory and link on the way to the link's target must also belong to you or
-  > root, and a directory there that its group or others can write to needs the sticky
+  > **Heads-up:** commands that create or replace an agent key also check the path of a key directory where it goes through a link. Every directory and link on the way to the link's target must belong to you or root, and a directory there that its group or others can write to needs the sticky
   > bit. A link to a missing directory is refused. The message names the directory or
   > link and what to change.
