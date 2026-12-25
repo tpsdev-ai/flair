@@ -31,7 +31,7 @@ const { Memory, _resetLocalInstanceIdCacheForTests } = await installMemoryHarper
 // sits beneath the per-id Memory write lock. Reaching it takes two same-id PUTs
 // at once, so this file swaps in a lock that does not serialize. The skill
 // branch under the real lock is reviewed in part 2 of flair#2478.
-(databasesMock.flair.Memory as any).primaryStore = nonSerializingLockDouble();
+(databasesMock.flair.Memory as any).primaryStore = { ...(databasesMock.flair.Memory as any).primaryStore, ...nonSerializingLockDouble() };
 const { FeedMemories } = await import("../../resources/MemoryFeed.ts");
 const { resolveSkillManifest, resolvableSkillRows, SKILL_ROW_SELECT } = await import("../../resources/skill-manifest.ts");
 const table = databasesMock.flair.Memory;

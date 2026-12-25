@@ -129,13 +129,13 @@ async function waitFor(path: string, timeoutMs: number, content?: string): Promi
   return false;
 }
 
-/** Commit a newer full record to the skill row, outside the version write lock. */
+/** Commit a newer full record without an end date to the skill row, outside the version write lock. */
 async function commitNewerSkillWrite(id: string, content: string): Promise<void> {
   const current = await memoryRow(id);
   expect(current, "the skill row is missing before the competing write").not.toBeNull();
   await ops({
     operation: "put", database: "flair", table: "Memory",
-    records: [{ ...current, content, updatedAt: now() }],
+    records: [{ ...current, validTo: null, content, updatedAt: now() }],
   });
   expect((await memoryRow(id))?.content, "the competing write is not visible while the update is paused").toBe(content);
 }
@@ -165,7 +165,8 @@ async function withPausedCloses(points: string[], trigger: () => Promise<any>, c
   }
 }
 
-const closePoints = ["skill-close-staged", "skill-update-retry-first", "skill-update-retry-second", "skill-update-retry-third"];
+/** After the POST's commit, then in each of its repeated closes: a write before the commit makes the POST run again (flair#3524). */
+const closePoints = ["skill-update-confirm", "skill-update-retry-first", "skill-update-retry-second", "skill-update-retry-third"];
 
 /** A private application: the in-process caller fixture plus a private copy of the built component with the probe. */
 async function composeApp(): Promise<string> {

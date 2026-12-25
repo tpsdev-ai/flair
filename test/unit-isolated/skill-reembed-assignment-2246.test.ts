@@ -30,7 +30,7 @@ const { Memory, _resetLocalInstanceIdCacheForTests } = await installMemoryHarper
 // sits beneath the per-id Memory write lock. Reaching it takes two same-id PUTs
 // at once, so this file swaps in a lock that does not serialize. The skill
 // branch under the real lock is reviewed in part 2 of flair#2478.
-(databasesMock.flair.Memory as any).primaryStore = nonSerializingLockDouble();
+(databasesMock.flair.Memory as any).primaryStore = { ...(databasesMock.flair.Memory as any).primaryStore, ...nonSerializingLockDouble() };
 const { FeedMemories } = await import("../../resources/MemoryFeed.ts");
 const { createEmbeddingStampMigration } = await import("../../resources/migrations/embedding-stamp.ts");
 const { resolveSkillManifest, resolvableSkillRows, SKILL_ROW_SELECT } = await import("../../resources/skill-manifest.ts");
@@ -135,7 +135,7 @@ test("concurrent identical seed upgrades append only one update", async () => {
   // first one wrote, and its text is no change (flair#3524).
   const memory = databasesMock.flair.Memory as any;
   const unserialized = memory.primaryStore;
-  memory.primaryStore = memoryLockDouble();
+  memory.primaryStore = { ...unserialized, ...memoryLockDouble() };
   try {
     const results = await Promise.all([
       writer(body.id, { ...operator, request: { ...operator.request } }).put({ ...body }),
@@ -191,6 +191,28 @@ test("a PUT create preserves the supplied physical id and org assignment", async
   expect(result.id).toBe("ORG_ROW");
   expect((await manifest()).skills).toEqual([{ name: "assigned", skillId: "ORG_ROW", scope: "org", priority: "standard", source: null }]);
   expect(versions.get("skill:ORG_ROW:1")?.kind).toBe("create");
+});
+
+test("a PUT whose new version's id is taken before the commit is refused after one run", async () => {
+  harnessState.memoryStore.set("ORG_ROW", skill());
+  const store = (databasesMock.flair.Memory as any).primaryStore;
+  const { getEntry } = store;
+  const taken: string[] = [];
+  store.getEntry = (id: string, ...rest: any[]) => {
+    if (id === "ORG_ROW") return getEntry.call(store, id, ...rest);
+    taken.push(id);
+    return { value: skill(id, "other"), version: 1 };
+  };
+  try {
+    const result = await writer("ORG_ROW").put({ ...skill(), content: "changed" });
+    expect([result.status, await result.json()]).toMatchObject([409, { error: "stored_row_changed" }]);
+  } finally {
+    store.getEntry = getEntry;
+  }
+  // One new id: the row that changed is not the version that the request would close again.
+  expect(taken.length).toBe(1);
+  expect(harnessState.memoryStore.get("ORG_ROW")).toMatchObject({ content: "procedure", instanceToken: "original-token" });
+  expect(harnessState.memoryStore.size).toBe(1);
 });
 
 test("embedding migration preserves org and own assignment ids while appending versions", async () => {

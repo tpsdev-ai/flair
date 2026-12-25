@@ -136,7 +136,8 @@ async function withPaused(point: string, trigger: () => Promise<Response>, compe
   return { response, released, paused };
 }
 
-const closePoints = ["skill-close-staged", "skill-update-retry-first", "skill-update-retry-second", "skill-update-retry-third"];
+/** After the update's commit, then in each of its repeated closes: a write before the commit makes the update run again (flair#3524). */
+const closePoints = ["skill-update-confirm", "skill-update-retry-first", "skill-update-retry-second", "skill-update-retry-third"];
 
 async function withPausedCloses(points: string[], trigger: () => Promise<Response>, compete: (index: number) => Promise<void>) {
   for (const point of points) {
@@ -163,13 +164,13 @@ async function withPausedCloses(points: string[], trigger: () => Promise<Respons
 }
 
 
-/** Commit a newer full record to the skill row, outside the version write lock. */
+/** Commit a newer full record, without an end date unless `extra` names one, to the skill row, outside the version write lock. */
 async function commitNewerSkillWrite(id: string, content: string, extra: Record<string, unknown> = {}): Promise<void> {
   const current = await memoryRow(id);
   expect(current, "the skill row is missing before the competing write").not.toBeNull();
   await ops({
     operation: "put", database: "flair", table: "Memory",
-    records: [{ ...current, content, updatedAt: now(), ...extra }],
+    records: [{ ...current, validTo: null, content, updatedAt: now(), ...extra }],
   });
   expect((await memoryRow(id))?.content, "the competing write is not visible while the update is paused").toBe(content);
 }
@@ -539,7 +540,7 @@ describe("flair#2645 — a skill UPDATE confirms the predecessor close before su
     const laterId = nextId("cleanup-later");
     const created = await call(A, "PUT", memPath(id), skillBody(id, "v1"));
     expect(created.status, await created.text()).toBe(200);
-    const response = await withPausedCloses(["skill-close-staged", "skill-update-successor-rollback-start"],
+    const response = await withPausedCloses(["skill-update-confirm", "skill-update-successor-rollback-start"],
       () => call(A, "PUT", memPath(successorId), skillBody(successorId, "v2", { supersedes: id })),
       async (index) => {
         if (index === 0) await commitNewerSkillWrite(id, "replacement", { instanceToken: randomUUID(), validTo: now() });
@@ -571,7 +572,7 @@ describe("flair#2645 — a skill UPDATE confirms the predecessor close before su
     const created = await call(A, "PUT", memPath(id), skillBody(id, "v1"));
     expect(created.status, await created.text()).toBe(200);
     let closed: any;
-    const response = await withPausedCloses(["skill-close-staged", "skill-journal-version-rollback-committed"],
+    const response = await withPausedCloses(["skill-update-confirm", "skill-journal-version-rollback-committed"],
       () => call(A, "PUT", memPath(successorId), skillBody(successorId, "v2", { supersedes: id })),
       async (index) => {
         if (index === 0) await commitNewerSkillWrite(id, "replacement", { instanceToken: randomUUID(), validTo: now() });

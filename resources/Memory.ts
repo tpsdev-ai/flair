@@ -35,7 +35,8 @@ import {
 import { putPointerRow, deletePointerRowViaTable, restorePointerRowIfAbsent, PointerAlreadyStoredError } from "./host-pointer-adapter.js";
 import { DECLARED_MEMORY_ATTRIBUTES, stripUndeclaredMemoryAttributes, stripServerStampedFields } from "./memory-declared-attributes.js";
 import { guardStagedWrite, stagedWrites } from "./staged-write-guard.js";
-import { WriteJournal as MemoryWriteJournal } from "./write-journal.js";
+import { changedRowRefusal, refuseChangedRow, repeatChangedWrite, repeatMayWrite, replayWriteBody, sameMemory, storedInstanceToken, uncloneableWriteBodyResponse, type RepeatBasis } from "./changed-row-repeat.js";
+import { WriteJournal } from "./write-journal.js";
 import { composesCallerWrite, CONCURRENT_WRITES, isJoinableTransaction, keepStartTime, withOwnedTransaction, withSharedWriteTransaction } from "./request-transaction.js";
 import { PredecessorVisibilityChanged, applyGrantedVisibility, committedVisibilityDiffers, predecessorVisibilityChangedRefusal } from "./grant-visibility.js";
 import { CommittedRowChanged, GrantedCloseRevoked, confirmCommittedRow, grantedCloseRevokedRefusal, sameFullStoredRow, sameStoredRow, storedRowChangedRefusal, verifyCommittedFields, withoutHarperManagedFields, writeGrantHeld } from "./write-back.js";
@@ -63,7 +64,6 @@ import { assertValidDurability, stampEphemeralExpiry } from "./memory-durability
 import { embedTextField, enforceSkillDurability, isSkillWrite, type MemoryEmbeddingInputField, rejectSkillWritePath, refuseSkillWriteSource, skillEmbedText, skillScanGate, skillMetadataHasDuplicateKey } from "./skill-write.js";
 import { embeddedTextHash, hashEmbeddedText } from "./memory-embed-hash.js";
 import { afterCloseStaged, buildSkillSuccessorRow, closedSkillPayloadReadable, defaultSkillHooks, grantedSkillClose, resolveSkillHead, rowIsSkill, runSkillVersionWrite, skillTargetSnapshotChanged, skillVersionVisibility, skillPayloadUnchanged, prepareSkillBody, validateSkillSnapshots, authorizeSkillOwners, skillWriteConflict } from "./skill-version-write.js";
-import type { WriteJournal } from "./write-journal.js";
 import { SKILL_SUBJECT_TYPE, removeAppendedVersion } from "./instruction-version-record.js";
 import { deriveSkillSubjectId } from "./skill-subject.js";
 import {
@@ -357,76 +357,6 @@ class SkillLockExtension {
   constructor(readonly ids: readonly string[]) {}
 }
 
-/** Clone object bodies for lock retries (flair#2950). */
-function replayWriteBody(content: any): any {
-  return content === null || typeof content !== "object" ? content : structuredClone(content);
-}
-
-/** Check object bodies before PUT, PATCH and named-id POST lock attempts. */
-function uncloneableWriteBodyResponse(content: any): Response | null {
-  if (content === null || typeof content !== "object") return null;
-  try {
-    structuredClone(content);
-    return null;
-  } catch {
-    return Response.json({
-      error: "memory_body_uncloneable",
-      message: "the write body must be clonable for a lock retry; it carries a value that is not",
-    }, { status: 400 });
-  }
-}
-
-/** Runs of one ordinary PUT or PATCH while a row it writes keeps changing (flair#3524). */
-const MEMORY_WRITE_RUNS = 3;
-
-/** On the 409 of a run that stored nothing: its own row as it read it (null for none), the row that changed, and the other agent's memory it closes, if it read that. */
-const CHANGED_ROW: unique symbol = Symbol("flair.memoryChangedRow");
-function changedRowRefusal(own: any, changed: any, closes?: any): Response {
-  return Object.assign(storedRowChangedRefusal("Memory"), { [CHANGED_ROW]: { own: own ?? null, changed, closes } });
-}
-
-/** Is `row` the same memory as `basis`: the same owner and incarnation token, both present? */
-function sameMemory(row: any, basis: any): boolean {
-  const token = storedInstanceToken(basis);
-  return token !== null && !!basis.agentId && row?.agentId === basis.agentId && row.instanceToken === token;
-}
-
-/** What a repeated run must find: the own row of the run before, its text when the request sends one, and the other agent's memory it closes. */
-interface RepeatBasis { own: any; sendsText: boolean; closes?: any }
-function repeatMayWrite(basis: RepeatBasis | undefined, row: any): boolean {
-  if (!basis) return true;
-  if (basis.own === null) return row == null;
-  return sameMemory(row, basis.own) && (!basis.sendsText || row.content === basis.own.content);
-}
-
-/**
- * Run a PUT or PATCH (`run` takes the lock), and run it again when a row it
- * writes changed between its read and its commit (flair#3524). The id lock keeps
- * this process's other PUTs and PATCHes of `id` out, not an operation on the
- * table, a write from another node or a write of the memory it closes. Each run
- * reads, checks and builds the whole write again from a fresh copy of the body.
- * Only a change of the same memory is repeated; every other one, and the last
- * run's, keeps its 409.
- */
-async function repeatChangedWrite<T>(
-  verb: string, id: string, content: any, pristine: any,
-  run: (body: any, basis?: RepeatBasis) => Promise<MemoryLockOutcome<T>>,
-): Promise<MemoryLockOutcome<T>> {
-  const sendsText = typeof pristine?.content === "string";
-  let outcome = await run(content);
-  for (let attempt = 2; attempt <= MEMORY_WRITE_RUNS; attempt++) {
-    const refused = outcome.kind === "done" ? (outcome.value as any)?.[CHANGED_ROW] : undefined;
-    if (!refused?.changed) return outcome;
-    const now = await (databases as any).flair.Memory.get(String(refused.changed.id), {}).catch(() => null);
-    if (!sameMemory(now, refused.changed)) return outcome;
-    const ownChanged = refused.own && String(refused.changed.id) === String(refused.own.id);
-    // The request's own text would replace a changed one: no other run.
-    if (sendsText && ownChanged && now.content !== refused.own.content) return outcome;
-    console.warn("[Memory] %s %s: a stored row changed before the commit; run %d", verb, id, attempt);
-    outcome = await run(replayWriteBody(pristine), { own: refused.own, sendsText, closes: refused.closes });
-  }
-  return outcome;
-}
 function skillLockExtension(value: unknown): readonly string[] | null {
   return value instanceof SkillLockExtension ? value.ids : null;
 }
@@ -440,6 +370,8 @@ function skillThen(value: unknown): (() => Promise<any>) | null {
 interface SkillDeleteHeadLock {
   ids: readonly string[];
   outside: boolean;
+  /** What another run of the DELETE must find (flair#3524). */
+  basis?: RepeatBasis;
 }
 
 /** Discovery only, with no lock held: when the addressed row is a skill row,
@@ -1358,7 +1290,7 @@ const SUPERSEDE_CLOSE_ATTEMPTS = 3;
 async function closeSupersededRecord(ctx: any, oldId: string, patch: Record<string, unknown>, expectedOwner?: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     let closedRow: any;
-    const journal = new MemoryWriteJournal();
+    const journal = new WriteJournal();
     try {
       closedRow = await journal.run(() => withOwnedTransaction(ctx, async (c) => {
         const existing = await (databases as any).flair.Memory.get(oldId, c);
@@ -1397,6 +1329,9 @@ async function closeSupersededRecord(ctx: any, oldId: string, patch: Record<stri
   }
 }
 
+/** Does a write name sources that {@link markDerivedSourcesReflected} stamps, each in a commit of its own? */
+const namesSources = (content: any): boolean => Array.isArray(content.derivedFrom) && content.derivedFrom.length > 0;
+
 /**
  * Stamp `lastReflected` on each existing `derivedFrom` source of a new row
  * (best-effort bookkeeping; a failure is swallowed). Called only after the new
@@ -1414,7 +1349,7 @@ async function closeSupersededRecord(ctx: any, oldId: string, patch: Record<stri
  * and confirmed on the committed row after the commit.
  */
 async function markDerivedSourcesReflected(content: any): Promise<void> {
-  if (!Array.isArray(content.derivedFrom) || content.derivedFrom.length === 0) return;
+  if (!namesSources(content)) return;
   const now = content.updatedAt;
   const table = (databases as any).flair.Memory;
   for (const sourceId of content.derivedFrom) {
@@ -1482,9 +1417,9 @@ async function hasWriteGrant(granteeId: string, ownerId: string, ctx?: unknown):
  * missing target refuses (supersedesTargetMissing) — except a reference that is
  * unchanged from the stored row's own `supersedes` (a re-PUT of a successor
  * whose predecessor was since deleted), which is kept and closes nothing.
- * A further run of the same PUT passes the target its run before read (`before`):
- * any other row refuses here (flair#3524). `granted` is the row read for a close
- * through a write grant.
+ * A further run of the same PUT passes, as `before`, the row that the run before
+ * read to close it, through a write grant (`granted`) or as a skill's version:
+ * another memory under its id, or none, refuses here (flair#3524).
  * For a non-admin agent's ordinary Memory write, the close carries the owner the read saw;
  * a change visible at the close's committed re-read stops it from landing over
  * that change: closeSupersededRecord (the owner's own close) retries from the
@@ -1551,7 +1486,8 @@ async function validateAndAuthorizeSupersedes(
   } catch (err) {
     return refuse(supersedesTargetUnreadable(err));
   }
-  if (before && !sameMemory(target, before)) return refuse(storedRowChangedRefusal("Memory"));
+  // A skill's body carries the stored `supersedes`, not the version it closes: the skill writer compares that one.
+  if (before && String(before.id) === content.supersedes && !sameMemory(target, before)) return refuse(storedRowChangedRefusal("Memory"));
   if (!target) {
     if (stored?.supersedes === content.supersedes) return { denial: null, close: null };
     return refuse(supersedesTargetMissing());
@@ -1780,6 +1716,10 @@ function grantedCloseRefusal(err: unknown): Response | null {
  * body value is not trusted at any point.
  */
 
+/** What {@link writeSkillCreateOrUpdate} tells its verb about the row it staged. `inPlace`: that row replaces the live
+ *  version under the same id (a reserved seed, or a re-embed of an unchanged skill) and closes none. */
+interface SkillStaged { supplied: readonly StoredTextField[]; text: StoredMemoryText | null; inPlace: boolean; row?: Record<string, any>; joined?: boolean }
+
 /**
  * flair#2139 S2 — write a skill create/update atomically through the
  * transactional writer.
@@ -1812,12 +1752,12 @@ async function writeSkillCreateOrUpdate(
      *  and (flair#2575) the skill fields the request supplied; the successor
      *  row also holds the fields it carries over from its predecessor, and
      *  those are not reported. */
-    staged?: { supplied: readonly StoredTextField[]; text: StoredMemoryText | null; row?: Record<string, any>; joined?: boolean };
+    staged?: SkillStaged;
     /** The ids the calling verb holds under the per-id Memory write lock
      *  (flair#2950). The writer plans its write set from its committed read
      *  and asks the verb for an existing addressed or live-head id it must
      *  lock. */
-    held?: { ids: readonly string[] };
+    held?: { ids: readonly string[]; basis?: RepeatBasis };
   },
 ): Promise<any> {
   const { ctx, auth, content, storedRow, explicitPredecessor, method, pointer, inPlaceId, reembedding, requestedPayload, requestedVisibility, pointerScopeRecord } = args;
@@ -1860,12 +1800,17 @@ async function writeSkillCreateOrUpdate(
     // An in-place reserved seed POST supersedes nothing and joins the caller's
     // transaction when one is open and joinable, so a caller abort still
     // undoes it.
-    joinCallerTransaction: method === "post" && (!storedRow || inPlaceId != null),
+    // Another run of a POST (flair#3524) owns its commit too: the joined reads predate the change.
+    // So does a POST with `derivedFrom`: a refused one then stamps no source.
+    joinCallerTransaction: method === "post" && (!storedRow || inPlaceId != null) && !args.held?.basis && !namesSources(content),
     subjectId,
     agentId: String(content.agentId),
     deferConfirmation: true,
     heldMemoryIds: [...heldIds],
     head: (shared) => resolveSkillHead(subjectId, addressedId, shared),
+    closes: args.held?.basis?.closes,
+    // As in postLocked: the lexical index hook below was called for this row.
+    refusedAtCommit: () => void noteStoredMemories([successorId]),
     plan: async (head, shared, attempt) => {
       if (head && !heldIds.has(String(head.id))) {
         headMoved.id = String(head.id);
@@ -1896,6 +1841,8 @@ async function writeSkillCreateOrUpdate(
       if (storedRow && head?.id !== storedRow.id) return skillWriteConflict("skill_target_stale");
       const reembedInPlace = method === "put" && reembedding && head &&
         head.id === storedRow?.id && skillPayloadUnchanged(content, head);
+      const inPlace = Boolean(inPlaceId || reembedInPlace);
+      if (args.staged) args.staged.inPlace = inPlace;
       if (reembedInPlace) successorId = String(head.id);
       const liveHead = head;
       const successor = buildSkillSuccessorRow({
@@ -1924,7 +1871,7 @@ async function writeSkillCreateOrUpdate(
       captured.row = successor;
       const value = typeof successor.content === "string" ? successor.content : null;
       const visibility = skillVersionVisibility(successor);
-      if (inPlaceId || reembedInPlace) {
+      if (inPlace) {
         return liveHead
           ? { kind: "update", predecessor: null, successor, closePatch: {}, value, visibility, grantedClose: null }
           : { kind: "create", predecessor: null, successor, closePatch: {}, value, visibility, grantedClose: null };
@@ -2164,9 +2111,11 @@ async function confirmSkillDelete(args: {
         if (pause) await pause;
         const revoked = await afterCloseStaged(grantedSkillClose(stored, ctx, auth));
         if (revoked) throw revoked;
+        await guardStagedWrite(stagedWrites(c), table.primaryStore, closedId, stored, Infinity);
         return "staged";
       }));
     } catch (err) {
+      if (err instanceof CommittedRowChanged) continue;
       if (err instanceof Response) applied = err;
       else return skillDeleteUnconfirmedFailure();
     }
@@ -2191,6 +2140,7 @@ async function writeSkillDelete(args: { ctx: any; auth: AgentAuthVerdict; record
     agentId: String(record.agentId),
     heldMemoryIds: headLock?.ids,
     head: (shared) => resolveSkillHead(subjectId, String(record.id), shared),
+    closes: headLock?.basis?.closes,
     plan: async (head, shared) => {
       // flair#2478: the head this delete closes must be an id the DELETE holds.
       // A head outside the held ids is not locked: write nothing; delete()
@@ -2281,11 +2231,6 @@ type ReembedOutcome =
 
 /** A re-embed's answer, with a token only for a written row. */
 type ReembedResult = { response: Response; token?: string };
-
-/** A row's incarnation token, or null when it carries none (a legacy row). */
-function storedInstanceToken(row: any): string | null {
-  return row && typeof row.instanceToken === "string" && row.instanceToken.length > 0 ? row.instanceToken : null;
-}
 
 /**
  * flair#2390: write the re-embed of Memory row `id`.
@@ -2813,31 +2758,30 @@ export class Memory extends (databases as any).flair.Memory {
     const uncloneable = uncloneableWriteBodyResponse(content);
     if (uncloneable) return uncloneable;
     const pristine = replayWriteBody(content);
-    let lockIds = ids;
-    for (let attempt = 0; attempt < SKILL_WRITE_HEAD_LOCK_ATTEMPTS; attempt++) {
-      const body = attempt === 0 ? content : replayWriteBody(pristine);
-      const outcome = await withMemoryWriteLock(
-        memoryWriteLockStore(), lockIds,
-        (held) => this.postLocked(body, context, true, afterRelease, { ids: memoryWriteLockTokenIds(held) }),
-        { phase: attempt === 0 ? "post" : "memory-skill-write" });
-      if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
-      const extend = skillLockExtension(outcome.value);
-      if (extend) {
-        lockIds = this.skillLockIds(lockIds, outcome.value);
-        continue;
+    const outcome = await repeatChangedWrite<any>("POST", ids[0], content, pristine, async (first, basis) => {
+      let lockIds = ids;
+      for (let attempt = 0; attempt < SKILL_WRITE_HEAD_LOCK_ATTEMPTS; attempt++) {
+        const body = attempt === 0 ? first : replayWriteBody(pristine);
+        const run = await withMemoryWriteLock(
+          memoryWriteLockStore(), lockIds,
+          (held) => this.postLocked(body, context, true, afterRelease, { ids: memoryWriteLockTokenIds(held), basis }),
+          { phase: attempt === 0 ? "post" : "memory-skill-write" });
+        if (run.kind !== "done" || !skillLockExtension(run.value)) return run;
+        lockIds = this.skillLockIds(lockIds, run.value);
       }
-      for (const step of afterRelease) await step();
-      const then = skillThen(outcome.value);
-      return then ? await then() : outcome.value;
-    }
-    return skillWriteConflict("skill_head_moved");
+      return { kind: "done", value: skillWriteConflict("skill_head_moved") };
+    });
+    if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
+    for (const step of afterRelease) await step();
+    const then = skillThen(outcome.value);
+    return then ? await then() : outcome.value;
   }
 
   /** `locked`: the POST holds the per-id lock, so its provider calls take the
    *  bounded path putLocked's take (MEMORY_LOCKED_PROVIDER_TIMEOUT_MS): a call
    *  still pending at the bound, or answering after it, is refused once the
    *  event loop runs again; a provider that never yields it can prevent that. */
-  private async postLocked(content: any, context: any, locked: boolean, afterRelease: Array<() => Promise<void>>, held?: { ids: readonly string[] }) {
+  private async postLocked(content: any, context: any, locked: boolean, afterRelease: Array<() => Promise<void>>, held?: { ids: readonly string[]; basis?: RepeatBasis }) {
     // flair#2612: a POST body that is not a single JSON object — an array, null,
     // a string or a number — is refused here with a named 400 before any write
     // path runs. Without it, an array reaches Harper's collection create, which
@@ -2857,9 +2801,9 @@ export class Memory extends (databases as any).flair.Memory {
     // flair#3524: a POST of a reserved seed id writes over its stored row, so
     // its authority guard decides on that committed row, read here under the
     // lock. Every other POST keeps its guard on the record Harper loaded for its
-    // address.
-    const inPlaceTarget = writeTargetIds(this, content).find((id) => isReservedSeedId("Memory", id));
-    const inPlace = inPlaceTarget === undefined ? null
+    // address, which another run reads as committed: that record predates the change.
+    const inPlaceTarget = writeTargetIds(this, content).find((id) => isReservedSeedId("Memory", id)) ?? (held?.basis ? (this as any).getId?.() : null);
+    const inPlace = inPlaceTarget == null ? null
       : await resolveStoredRow(null, "Memory", { id: String(inPlaceTarget) }, () => super.get(), {});
     if (inPlace?.denial) return inPlace.denial;
     const ctx = (this as any).getContext?.();
@@ -2916,7 +2860,9 @@ export class Memory extends (databases as any).flair.Memory {
       const persistedIdDenial = refuseContentSuffixId(persistedId, context) ?? refuseMemoryAttributeAddress(persistedId, context);
       if (persistedIdDenial) return persistedIdDenial;
     }
-    const postSnapshot = content.id ? await (databases as any).flair.Memory.get(content.id) : null;
+    // Another run reads the committed row (flair#3524): the request's own snapshot still shows the one before the change.
+    const postSnapshot = !content.id ? null : held?.basis ? await (databases as any).flair.Memory.get(content.id, {})
+      : await (databases as any).flair.Memory.get(content.id);
     // The in-place predicate the skill plan uses, a reserved seed id named by
     // the body or the URL: an in-place POST supersedes nothing, so it keeps the
     // request-snapshot target read and the caller's transaction (flair#3170).
@@ -2942,6 +2888,7 @@ export class Memory extends (databases as any).flair.Memory {
       return skillWriteConflict("skill_target_changed");
     }
     const postStored = postStoredRead && postSnapshot ? (postCommitted ?? postSnapshot) : postSnapshot;
+    if (!repeatMayWrite(held?.basis, postStored)) return storedRowChangedRefusal("Memory");
     // flair#2561: the fields this request supplies that `stored` can report —
     // its string-valued text fields and, for a skill, the skill fields it
     // supplies (flair#2575) — read before a skill predecessor is merged into the
@@ -2964,7 +2911,7 @@ export class Memory extends (databases as any).flair.Memory {
     // flair#2465: a body that omits `embedding` can have the stored row's vector
     // carried in by prepareSkillBody, with the hash it retained for that vector.
     const postOmitsEmbedding = content?.embedding === undefined;
-    const preparedSkill = await prepareSkillBody(content, postStored, auth);
+    const preparedSkill = await prepareSkillBody(content, postStored, auth, held?.basis?.closes);
     if (preparedSkill instanceof Response) return preparedSkill;
     content = preparedSkill.content;
     let redactedValues = redactMemoryWrite(content).count;
@@ -3249,7 +3196,7 @@ export class Memory extends (databases as any).flair.Memory {
     // of a memory it closes is not taken for somebody else's change. A
     // grant-authorized close is staged in the row's transaction.
     const writesBeside = usedMemoryIds !== undefined ||
-      (Array.isArray(content.derivedFrom) && content.derivedFrom.length > 0) ||
+      namesSources(content) ||
       (!!supersede.close && supersede.close.granteeId === undefined);
     // Any other POST joins an open caller transaction and confirms before its
     // commit; post-commit verification belongs to that owner (#2656 slice B).
@@ -3257,12 +3204,14 @@ export class Memory extends (databases as any).flair.Memory {
     const postJoinsRequestTxn = !writesBeside && isJoinableTransaction(ctx);
     if (isSkillWrite(content)) {
       const reservedId = [content?.id, (this as any).getId?.()].find((candidate) => isReservedSeedId("Memory", candidate));
-      const skillStaged: { supplied: readonly StoredTextField[]; text: StoredMemoryText | null; row?: Record<string, any>; joined?: boolean } = { supplied: suppliedText, text: null };
+      const skillStaged: SkillStaged = { supplied: suppliedText, text: null, inPlace: false };
       const skillResult = await writeSkillCreateOrUpdate({
         ctx, auth, content, storedRow: postStored, explicitPredecessor: preparedSkill.predecessor, method: "post", pointer,
         inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held, requestedVisibility,
         pointerScopeRecord: pointerInputs.hostSourceScope === "record",
-      });
+        // A write in the request's transaction is not run again: that transaction is aborted.
+      }).catch((err) => skillStaged.joined && err instanceof CommittedRowChanged ? storedRowChangedRefusal("Memory")
+        : refuseChangedRow(err, postStored, skillStaged.inPlace));
       if (skillResult instanceof SkillLockExtension) return skillResult;
       if (skillResult instanceof Response) return skillWriteResponse(skillResult, redactedValues, skillStaged.text);
       const finish = async (): Promise<any> => {
@@ -3495,7 +3444,7 @@ export class Memory extends (databases as any).flair.Memory {
     // it share this commit. (A re-embed PATCH writes in its own inner owned
     // transaction instead, which also commits before the lock releases.)
     const ctx = (this as any).getContext?.();
-    const journal = new MemoryWriteJournal();
+    const journal = new WriteJournal();
     const patchScope = locked
       ? <R>(cx: any, fn: (c: any) => Promise<R>) => locked.admission.join(cx, fn)
       : <R>(cx: any, fn: (c: any) => Promise<R>) => journal.run(() => withOwnedTransaction(cx, fn));
@@ -3853,15 +3802,17 @@ export class Memory extends (databases as any).flair.Memory {
       const uncloneable = uncloneableWriteBodyResponse(content);
       if (uncloneable) return uncloneable;
       const pristine = replayWriteBody(content);
-      const outcome = await repeatChangedWrite("PUT", ids[0], content, pristine, (body, basis) => withMemoryWriteLock(memoryWriteLockStore(), ids, async (held) => {
-        content = body; // the copy this run writes
-        const result = await this.putLocked(content, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held), basis });
-        await this.afterPutBody();
-        return result;
-      }, { phase: "put" }));
+      const outcome = await repeatChangedWrite<any>("PUT", ids[0], content, pristine, async (body, basis) => {
+        const run = await withMemoryWriteLock(memoryWriteLockStore(), ids, async (held) => {
+          content = body; // the copy this run writes
+          const result = await this.putLocked(content, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held), basis });
+          await this.afterPutBody();
+          return result;
+        }, { phase: "put" });
+        if (run.kind !== "done" || !skillLockExtension(run.value)) return run;
+        return this.putSkillLocked(pristine, query, afterRelease, this.skillLockIds(ids, run.value), basis);
+      });
       if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
-      const extend = skillLockExtension(outcome.value);
-      if (extend) return this.putSkillLocked(pristine, query, afterRelease, this.skillLockIds(ids, outcome.value));
       await this.drainAfterRelease(afterRelease);
       const then = skillThen(outcome.value);
       return then ? await then() : outcome.value;
@@ -3879,27 +3830,19 @@ export class Memory extends (databases as any).flair.Memory {
 
   /** A skill PUT that needs an id it did not hold retries under one acquisition
    *  of the extended set, re-reading and re-resolving the head (flair#2950). */
-  private async putSkillLocked(content: any, query: any, afterRelease: Array<() => Promise<void>>, initialIds: readonly string[]): Promise<any> {
-    const pristine = replayWriteBody(content);
+  private async putSkillLocked(content: any, query: any, afterRelease: Array<() => Promise<void>>, initialIds: readonly string[], basis?: RepeatBasis): Promise<MemoryLockOutcome<any>> {
     let lockIds = initialIds;
     for (let attempt = 0; attempt < SKILL_WRITE_HEAD_LOCK_ATTEMPTS; attempt++) {
-      const body = replayWriteBody(pristine);
+      const body = replayWriteBody(content);
       const outcome = await withMemoryWriteLock(memoryWriteLockStore(), lockIds, async (held) => {
-        const result = await this.putLocked(body, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held) });
+        const result = await this.putLocked(body, query, afterRelease, undefined, { ids: memoryWriteLockTokenIds(held), basis });
         await this.afterPutBody();
         return result;
       }, { phase: "memory-skill-write" });
-      if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
-      const extend = skillLockExtension(outcome.value);
-      if (extend) {
-        lockIds = this.skillLockIds(lockIds, outcome.value);
-        continue;
-      }
-      await this.drainAfterRelease(afterRelease);
-      const then = skillThen(outcome.value);
-      return then ? await then() : outcome.value;
+      if (outcome.kind !== "done" || !skillLockExtension(outcome.value)) return outcome;
+      lockIds = this.skillLockIds(lockIds, outcome.value);
     }
-    return skillWriteConflict("skill_head_moved");
+    return { kind: "done", value: skillWriteConflict("skill_head_moved") };
   }
 
   /** The next acquisition's id set: the ids this attempt held plus any the
@@ -4024,7 +3967,7 @@ export class Memory extends (databases as any).flair.Memory {
       const beforeReindex = txnPausePoint("memory-reindex-pre");
       if (beforeReindex) await beforeReindex;
       let reindexed: any;
-      const journal = new MemoryWriteJournal();
+      const journal = new WriteJournal();
       try {
         reindexed = await journal.run(() => withOwnedTransaction(ctx, async (c) => {
           const confirmPause = txnPausePoint("memory-reindex");
@@ -4123,15 +4066,16 @@ export class Memory extends (databases as any).flair.Memory {
     // A composed put is not run again: its caller owns the transaction, and once
     // that is aborted, another run would store this row without the caller's
     // other writes.
+    let skillStaged: SkillStaged | undefined;
     const refuseChanged = (own: any, changed: any): Response =>
-      composed ? storedRowChangedRefusal("Memory") : changedRowRefusal(own, changed, grantedRead);
+      composed ? storedRowChangedRefusal("Memory") : changedRowRefusal(own, changed, !skillStaged || skillStaged.inPlace, grantedRead);
     let putResult: any;
     // flair#2467: the post-redaction text fields this write stages, for the response.
     let putStaged: StoredMemoryText = {};
     let putGrantedClosed: Record<string, any> | null = null;
     let grantedRead: any;
     let readRow: any = null;
-    const journal = new MemoryWriteJournal();
+    const journal = new WriteJournal();
     try {
       const writeScope = locked
         ? <R>(cx: any, fn: (c: any) => Promise<R>) => locked.admission.join(cx, fn)
@@ -4216,7 +4160,7 @@ export class Memory extends (databases as any).flair.Memory {
         // `embeddingModel` stamp, that differs from the stored row's? Captured
         // before prepareSkillBody can merge a stored row's vector into the body.
         const { vector: putSuppliedVector, stamp: putSuppliedStamp } = suppliedVectorFlags(content, preExisting);
-        const preparedSkill = await prepareSkillBody(content, preExisting, auth);
+        const preparedSkill = await prepareSkillBody(content, preExisting, auth, held?.basis?.closes);
         if (preparedSkill instanceof Response) return preparedSkill;
         content = preparedSkill.content;
         const operatorSeed = isOperatorSeedPut(ctx, auth, writeTargetIds(this, content));
@@ -4522,7 +4466,7 @@ export class Memory extends (databases as any).flair.Memory {
           // A skill write is a skill version write (part 3c), not a checked write.
           if (locked) throw uncheckedBodyRefusal("skill version");
           const reservedId = [content?.id, (this as any).getId?.()].find((candidate) => isReservedSeedId("Memory", candidate));
-          const skillStaged: { supplied: readonly StoredTextField[]; text: StoredMemoryText | null } = { supplied: suppliedText, text: null };
+          const staged: SkillStaged = skillStaged = { supplied: suppliedText, text: null, inPlace: false };
           // A PUT whose redaction replaced a value commits its redacted effective
           // row, inherited fields included, so each field the reply's `stored`
           // reports (the fields the request supplied, flair#2561) is what the row
@@ -4530,7 +4474,7 @@ export class Memory extends (databases as any).flair.Memory {
           const skillResult = await writeSkillCreateOrUpdate({
             ctx, auth, content, storedRow: preExisting, explicitPredecessor: preparedSkill.predecessor, method: "put", pointer,
             reembedding, requestedPayload: redactedValues > 0 ? undefined : requestedPayload,
-            inPlaceId: reservedId != null ? String(reservedId) : null, staged: skillStaged, held, requestedVisibility,
+            inPlaceId: reservedId != null ? String(reservedId) : null, staged, held, requestedVisibility,
             pointerScopeRecord: pointerInputs.hostSourceScope === "record",
           });
           if (skillResult instanceof SkillLockExtension) return skillResult;
@@ -4541,11 +4485,11 @@ export class Memory extends (databases as any).flair.Memory {
               skillThen: async () => {
                 const denial = await skillResult.confirm();
                 if (denial) return denial;
-                return skillWriteResponse(skillResult, redactedValues, skillStaged.text);
+                return skillWriteResponse(skillResult, redactedValues, staged.text);
               },
             };
           }
-          return { skill: skillWriteResponse(skillResult, redactedValues, skillStaged.text) };
+          return { skill: skillWriteResponse(skillResult, redactedValues, staged.text) };
         }
         // flair#2441: this put is over the row read as `preExisting` (which
         // `stampInstanceToken` copied its incarnation token from). The write
@@ -4601,7 +4545,7 @@ export class Memory extends (databases as any).flair.Memory {
         return { content, result: r, dedupMatch, redactedValues, usedMemoryIds, close: supersede.close, auth, fallbackId: preExisting?.id, previous: preExisting ?? null };
       });
     } catch (err) {
-      if (err instanceof CommittedRowChanged) return refuseChanged(readRow, err.row ?? readRow);
+      if (err instanceof CommittedRowChanged) return refuseChanged(readRow, err.row === undefined ? readRow : err.row);
       const refusal = grantedCloseRefusal(err);
       if (refusal) return refusal;
       throw err;
@@ -4691,25 +4635,27 @@ export class Memory extends (databases as any).flair.Memory {
     const ctx = (this as any).getContext?.();
     const early = this.deleteRefusalBeforeRead(id, ctx, await resolveAgentAuth(ctx));
     if (early) return early;
-    for (let attempt = 1; attempt <= SKILL_DELETE_HEAD_ATTEMPTS; attempt++) {
-      const head = await skillDeleteHeadId(() => super.get(id));
-      if (head !== null) {
-        // Test-only: held after this attempt found the head, before it takes
-        // the locks.
-        const discovered = attempt === 1 ? txnPausePoint("memory-delete-head-first")
-          : attempt === 2 ? txnPausePoint("memory-delete-head-second")
-            : txnPausePoint("memory-delete-head-third");
-        if (discovered) await discovered;
+    const outcome = await repeatChangedWrite<any>("DELETE", ids[0], undefined, undefined, async (_body, basis) => {
+      for (let attempt = 1; attempt <= SKILL_DELETE_HEAD_ATTEMPTS; attempt++) {
+        const head = await skillDeleteHeadId(() => super.get(id));
+        if (head !== null) {
+          // Test-only: held after this attempt found the head, before it takes
+          // the locks.
+          const discovered = attempt === 1 ? txnPausePoint("memory-delete-head-first")
+            : attempt === 2 ? txnPausePoint("memory-delete-head-second")
+              : txnPausePoint("memory-delete-head-third");
+          if (discovered) await discovered;
+        }
+        const headLock: SkillDeleteHeadLock = { ids: [], outside: false, basis };
+        const run = await withMemoryWriteLock(memoryWriteLockStore(), head === null ? ids : [...ids, head], (locked) => {
+          headLock.ids = memoryWriteLockTokenIds(locked);
+          return this.deleteLocked(id, headLock);
+        }, { phase: "delete" });
+        if (run.kind !== "done" || !headLock.outside) return run;
       }
-      const headLock: SkillDeleteHeadLock = { ids: [], outside: false };
-      const outcome = await withMemoryWriteLock(memoryWriteLockStore(), head === null ? ids : [...ids, head], (locked) => {
-        headLock.ids = memoryWriteLockTokenIds(locked);
-        return this.deleteLocked(id, headLock);
-      }, { phase: "delete" });
-      if (outcome.kind !== "done") return memoryLockRefusal(outcome, memoryLockCallerId(this))!;
-      if (!headLock.outside) return outcome.value;
-    }
-    return memoryBusyResponse(memoryLockCallerId(this));
+      return { kind: "done", value: memoryBusyResponse(memoryLockCallerId(this)) };
+    });
+    return outcome.kind === "done" ? outcome.value : memoryLockRefusal(outcome, memoryLockCallerId(this))!;
   }
 
   /** The DELETE refusals that read no Memory row: an anonymous caller, an
@@ -4762,12 +4708,15 @@ export class Memory extends (databases as any).flair.Memory {
     const reservedSeed = [id, (this as any).getId?.(), ...writeTargetIds(this, id && typeof id === "object" ? id : undefined)]
       .some((candidate) => isReservedSeedId("Memory", candidate));
     if (!reservedSeed && rowIsSkill(record)) {
+      // Every run closes the skill as it is committed now, not the record this request loaded (flair#3524).
+      const stored = await (databases as any).flair.Memory.get(String(record.id), {});
+      if (!stored || !repeatMayWrite(headLock?.basis, stored)) return storedRowChangedRefusal("Memory");
       // flair#2355: hold the row still before the version writer's transaction
       // opens, so a competing owner change can commit first and be seen by the
       // confirmation read inside.
       const beforeSkillDelete = txnPausePoint("memory-skill-delete-pre");
       if (beforeSkillDelete) await beforeSkillDelete;
-      return await writeSkillDelete({ ctx, auth, record, headLock });
+      return await writeSkillDelete({ ctx, auth, record: stored, headLock }).catch((err) => refuseChangedRow(err, stored, false));
     }
     // Durability controls retention, not the owner's authority to delete.
     // A1' item 2 (adjudication 0a/0c): the Memory delete, its pointer delete

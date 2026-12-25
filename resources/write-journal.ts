@@ -169,6 +169,8 @@ export class WriteJournal {
    * stored row (flair#3569): one that no longer has this close's `validTo` was set
    * by another write since, and nothing is left to undo for it. A closed row comes
    * after all others, and stays closed while the version that replaced it is live.
+   * When another write changes a closed row under the undo, it decides again on the
+   * row stored then: twice at most, for all closes of this journal together.
    */
   async undo(ctx: any, transact: <T>(ctx: any, fn: (shared: any) => Promise<T>) => Promise<T>, closesOnly = false): Promise<boolean> {
     return active.run(null, async () => {

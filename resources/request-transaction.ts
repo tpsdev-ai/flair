@@ -123,8 +123,7 @@ export class StartTimeRefused extends Error {
  * version and commits after our last check can still be overwritten, including
  * by the OrgEvent sweep, as on Harper 5.3.6. A call site that must not do that
  * also calls guardStagedWrite (resources/staged-write-guard.ts), as the Memory
- * PUT and PATCH do; the skill version writer does not, and Harper 5.3.6 has the
- * same window there.
+ * PUT and PATCH and the skill version writer do.
  * Request-owned transactions are not changed here.
  *
  * Throws {@link StartTimeRefused} when the context has no transaction with

@@ -18,7 +18,9 @@ import { FORBIDDEN } from "./record-type-kit.js";
 import { PRIVATE_VISIBILITY, SHARED_VISIBILITY, defaultVisibilityForDurability, stampCreateVisibility } from "./memory-visibility.js";
 import { maybeThrowSkillWriteFault } from "./skill-write-fault.js";
 import { supersedesTargetUnreadable } from "./memory-id-guard.js";
-import { grantedCloseRevokedRefusal, sameStoredRow, storedRowChangedRefusal, writeGrantHeld } from "./write-back.js";
+import { CommittedRowChanged, grantedCloseRevokedRefusal, sameStoredRow, storedRowChangedRefusal, writeGrantHeld } from "./write-back.js";
+import { guardStagedWrite, stagedWrites } from "./staged-write-guard.js";
+import { sameMemory } from "./changed-row-repeat.js";
 import { CONCURRENT_WRITES, isJoinableTransaction, keepStartTime, withOwnedTransaction } from "./request-transaction.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 import { committedVisibilityDiffers, grantedSuccessorVisibilityDenial, predecessorVisibilityChangedRefusal } from "./grant-visibility.js";
@@ -159,18 +161,20 @@ export function skillWriteConflict(error: string): Response {
   return Response.json({ error }, { status: 409 });
 }
 
-export async function prepareSkillBody(content: any, stored: Record<string, any> | null, auth: AgentAuthVerdict) {
+export async function prepareSkillBody(content: any, stored: Record<string, any> | null, auth: AgentAuthVerdict, closes?: any) {
   let predecessor: any = null;
   if (typeof content.supersedes === "string" && content.supersedes.length > 0) {
     // flair#2307: a failed read of the `supersedes` target refuses the write
     // with a named error; it is never read as "no predecessor".
     try {
-      predecessor = await (databases as any).flair.Memory.get(content.supersedes);
+      predecessor = await (databases as any).flair.Memory.get(content.supersedes, {});
     } catch (err) {
       return supersedesTargetUnreadable(err);
     }
   }
   if (!rowIsSkill(content) && !rowIsSkill(stored) && !rowIsSkill(predecessor)) {
+    // The run before closed a skill's version (`closes`): this one would store an ordinary memory instead (flair#3524).
+    if (rowIsSkill(closes)) return storedRowChangedRefusal("Memory");
     return { content, predecessor };
   }
   if (content.supersedes && content.supersedes === content.id) return skillWriteConflict("skill_self_supersede");
@@ -413,6 +417,10 @@ export interface RunSkillVersionWriteArgs {
   plan: (head: Record<string, any> | null, shared: any, attempt: { joined: boolean }) => SkillWritePlan | Response | null | Promise<SkillWritePlan | Response | null>;
   /** Resolve the live head under the lock. */
   head: (shared: any) => Promise<Record<string, any> | null>;
+  /** The version to close as an earlier run of the request read it (flair#3524). */
+  closes?: any;
+  /** See guardStagedWrite. A joined write that closes a version never commits, so this is about the successor's id. */
+  refusedAtCommit?: () => void;
   hooks: SkillWriteHooks;
   /** Return the pre-confirmation work instead of running it, so a verb can drop
    *  its Memory locks first (flair#2645): the write has committed, and a later
@@ -462,6 +470,8 @@ const SKILL_UPDATE_CLOSE_ATTEMPTS = 3;
 /** No caller-held Memory ids. */
 const NO_HELD_IDS: ReadonlySet<string> = new Set();
 
+const skillMemoryStore = (): any => (databases as any)?.flair?.Memory?.primaryStore;
+
 /**
  * Acquire missing Memory ids in sorted order. Inline compensation skips
  * caller-held ids; deferred confirmation and compensation reacquire after
@@ -475,7 +485,7 @@ async function withSkillMemoryLocks<T>(
 ): Promise<{ locked: true; value: T } | { locked: false }> {
   const missing = [...new Set(ids.map((id) => String(id)))].filter((id) => !held.has(id)).sort();
   if (missing.length === 0) return { locked: true, value: await fn() };
-  const outcome = await withMemoryWriteLock((databases as any)?.flair?.Memory?.primaryStore, missing, fn, {
+  const outcome = await withMemoryWriteLock(skillMemoryStore(), missing, fn, {
     phase: "skill-version-write",
   });
   return outcome.kind === "done" ? { locked: true, value: outcome.value } : { locked: false };
@@ -680,11 +690,13 @@ async function confirmSkillCloseInner(args: ConfirmSkillCloseArgs, journal: Writ
           if (result instanceof Response) throw result;
           const revoked = await afterStaged?.(stored, attempt);
           if (revoked) throw revoked;
+          await guardStagedWrite(stagedWrites(c), skillMemoryStore(), id, stored, Infinity);
           return "staged";
         }));
       if (!locked.locked) return unconfirmed();
       applied = locked.value;
     } catch (err) {
+      if (err instanceof CommittedRowChanged) continue;
       if (err instanceof Response) applied = err;
       else return unconfirmed();
     }
@@ -853,6 +865,7 @@ async function runSkillVersionWriteInner(args: RunSkillVersionWriteArgs): Promis
 
 async function runSkillVersionAttempt(args: RunSkillVersionWriteArgs, joined: boolean): Promise<RecordVersionOutcome | typeof OWNED_COMMIT_REQUIRED> {
   let plan: SkillWritePlan | null = null;
+  let headRow: Record<string, any> | null = null;
   let owner = "";
   let ownedCommitRequired = false;
   const outcome = await recordVersion(
@@ -874,7 +887,9 @@ async function runSkillVersionAttempt(args: RunSkillVersionWriteArgs, joined: bo
         // staged (afterCloseStaged).
         const visibilityDenial = grantedSuccessorVisibilityDenial(built);
         if (visibilityDenial) return visibilityDenial;
+        if (args.closes && !sameMemory(head, args.closes)) return storedRowChangedRefusal("Memory");
         plan = built;
+        headRow = head;
         // The close carries the fields read above, so it must not land above a
         // write that started later (flair#3524); the confirmation after the
         // commit applies a close that lost again. A joined transaction is the
@@ -928,6 +943,14 @@ async function runSkillVersionAttempt(args: RunSkillVersionWriteArgs, joined: bo
       maybeThrowSkillWriteFault("pointer", owner);
       const pointerDenial = await args.hooks.pointer?.(shared);
       if (pointerDenial) return pointerDenial;
+      // Each row is written only over the one read above: the closed version, and under
+      // the new version's id none, or the head that a version written in place replaces.
+      const closes = writePlan.predecessor;
+      if (closes) await guardStagedWrite(stagedWrites(shared), skillMemoryStore(), String(closes.id), closes, Infinity);
+      if (writePlan.kind !== "delete") {
+        const id = String(writePlan.successor.id);
+        await guardStagedWrite(stagedWrites(shared), skillMemoryStore(), id, headRow && String(headRow.id) === id ? headRow : null, Infinity, args.refusedAtCommit);
+      }
       return okResponse();
     },
     joined,
