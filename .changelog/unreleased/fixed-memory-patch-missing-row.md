@@ -1,2 +1,2 @@
-- **A `PATCH` of a memory that is not stored answers 404 and stores nothing.**
-  Only an administrator or a trusted internal call can create the row this way, if the body names its `agentId`. When their own `PATCH` gets this 404, the built-in `memory_update` tool answers `memory not found` with status 404, and openclaw-flair reports `supersedeClosed: "not-found"` for the memory that it closes.
+- **A memory `PATCH` that names no `agentId` answers 404 and stores nothing when the memory is not stored.** ([#3611](https://github.com/tpsdev-ai/flair/pull/3611))
+  With an `agentId` in the body, an administrator or a trusted internal call creates the row; an agent that is not an administrator gets the 404 too. When their own `PATCH` gets this 404, the built-in `memory_update` tool answers `memory not found` with status 404, and openclaw-flair reports `supersedeClosed: "not-found"` for the memory that it closes.
