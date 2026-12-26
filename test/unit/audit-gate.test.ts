@@ -773,6 +773,7 @@ describe("vendor-pinned npm-install nodes", () => {
           sources: ["npm-install"],
           approvedBy: "fixture",
           introducedBy: "harper -> fastify",
+          version: "5.11.3",
           reason: "Fixture pin in harper's shrinkwrap.",
           added: "2026-09-03",
           expires: "2027-03-02",
@@ -994,6 +995,19 @@ esac
     expect(res.stdout).not.toContain("PASS —");
     expect(wrote).toBe(false);
   }, 12_000);
+
+  it("blocks a copy that moved to another version inside the same advisory range (#3419)", () => {
+    // Reviewed at 5.11.2; harper now ships 5.11.3. Both are inside the reported range "<5.12.1".
+    const moved = { version: "5.11.2" };
+    const bundled = runFixtureGate([harperNode], "5.11.3", false, {}, { entryOverrides: moved });
+    expect(bundled.res.status).toBe(1);
+    expect(bundled.res.stdout).toContain("has installed version 5.11.3, but the allowlist entry was reviewed at 5.11.2");
+    expect(bundled.res.stdout).not.toContain("PASS —");
+    const hoisted = runFixtureGate([hoistedNode], "5.11.3", false, {}, { hoisted: true, entryOverrides: moved });
+    expect(hoisted.res.status).toBe(1);
+    expect(hoisted.res.stdout).toContain("resolves version 5.11.3, but the allowlist entry was reviewed at 5.11.2");
+    expect(hoisted.res.stdout).not.toContain("PASS —");
+  }, 24_000);
 });
 
 // ─── Several entries for one advisory: per source, per location ──────────────
@@ -1221,10 +1235,10 @@ describe("several allowlist entries for one advisory, per source and per locatio
 
   const ACROSS = [
     entry(GLOB, "glob", "remediation-available", ["bun"], "harper -> @fastify/static -> glob"),
-    entry(GLOB, "glob", "vendor-pinned", ["npm-install"], "harper -> @fastify/static -> glob", { removeWhen: "harper's shrinkwrap resolves a patched glob" }),
+    entry(GLOB, "glob", "vendor-pinned", ["npm-install"], "harper -> @fastify/static -> glob", { version: "13.0.6", removeWhen: "harper's shrinkwrap resolves a patched glob" }),
     entry(GLOB, "glob", "vendor-pinned", ["npm-install-adk"], ADK_GLOB, { version: "10.5.0" }),
     entry(MINIMATCH, "minimatch", "remediation-available", ["bun"], "harper -> @fastify/static -> glob -> minimatch"),
-    entry(MINIMATCH, "minimatch", "vendor-pinned", ["npm-install"], "harper -> @fastify/static -> glob -> minimatch", { removeWhen: "harper's shrinkwrap resolves a patched minimatch" }),
+    entry(MINIMATCH, "minimatch", "vendor-pinned", ["npm-install"], "harper -> @fastify/static -> glob -> minimatch", { version: "10.2.4", removeWhen: "harper's shrinkwrap resolves a patched minimatch" }),
     entry(MINIMATCH, "minimatch", "vendor-pinned", ["npm-install-adk"], `${ADK_GLOB} -> minimatch`, { version: "9.0.9" }),
   ];
   const ACROSS_REPORTS = {
@@ -3317,6 +3331,26 @@ describe("vendor-pinned nodes shipped in harper's bundle", () => {
       },
     );
   });
+
+  it("binds the reported copies to exactly the versions the entry lists (#3419)", () => {
+    const v3 = "node_modules/harper/node_modules/fast-uri";
+    const v4 = `${fastify}/node_modules/fast-uri`;
+    withBundlePrefix(
+      {
+        harper: { name: "harper", version: "5.4.6", bundleDependencies: ["fastify", "fast-uri"] },
+        lock: { [v3]: { version: "3.1.0", inBundle: true }, [v4]: { version: "4.2.1", inBundle: true } },
+        packages: { [fastify]: "5.12.5", [v3]: "3.1.0", [v4]: "4.2.1" },
+      },
+      (prefix) => {
+        const problems = (nodes: string[], version: unknown) =>
+          vendorPinnedNodeProblems({ ghsa: "GHSA-w2qp-rph6-63g4", package: "fast-uri", nodes }, prefix, { version }).join("\n");
+        expect(problems([v3, v4], ["3.1.0", "4.2.1"])).toBe("");
+        expect(problems([v3, v4], "3.1.0")).toContain("has installed version 4.2.1, but the allowlist entry was reviewed at 3.1.0");
+        expect(problems([v3, v4], ["3.1.0", "4.2.2"])).toContain("was reviewed at 3.1.0 or 4.2.2");
+        expect(problems([v3], ["3.1.0", "4.2.1"])).toContain("lists version 4.2.1, but the copies npm audit reports are at 3.1.0");
+      },
+    );
+  });
 });
 
 // ─── hoistedNode entries are scoped to the vendor-pinned class and package ───
@@ -3331,6 +3365,7 @@ describe("hoistedNode allowlist schema", () => {
     sources: ["npm-install"],
     approvedBy: "reviewer-a",
     introducedBy: "harper -> pkg-a",
+    version: "1.0.0",
     reason: "Fixture entry for the hoisted-node schema tests.",
     added: "2026-09-03",
     expires: "2026-12-02",

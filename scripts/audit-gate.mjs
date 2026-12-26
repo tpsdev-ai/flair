@@ -1214,6 +1214,11 @@ export function validateAllowlist(allowlist, today, enforcedCaps) {
         problems.push(`${where}: an npm-install exception must declare exactly one dependency chain in "introducedBy"`);
       }
     }
+    if (isRootVendorPinned(entry)) {
+      for (const p of vendorPinnedVersionProblems(entry.version)) {
+        problems.push(`${where}: ${p}`);
+      }
+    }
     if (entry.hoistedNode !== undefined) {
       if (entry.class !== "vendor-pinned") {
         problems.push(`${where}: "hoistedNode" is only valid on a vendor-pinned entry`);
@@ -1653,6 +1658,7 @@ function harperHoistedVersion(npmPrefix, pkg, node) {
  * shrinkwrap pin or bundle evidence. A hoisted top-level node requires the
  * entry's `hoistedNode` and the exact-pin evidence in `harperHoistedVersion`.
  * Other node paths and empty node lists block the gate.
+ * When the entry has a `version`, the reported copies must be at exactly the versions it lists.
  */
 export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
   const nodes = adv.nodes;
@@ -1668,6 +1674,7 @@ export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
     );
   }
 
+  const reviewed = entry?.version !== undefined ? reviewedVersionsOf(entry.version) : null;
   const problems = [];
   for (const node of nodes) {
     if (isHoistedNode(node)) {
@@ -1683,6 +1690,12 @@ export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
         if (reported !== undefined && (typeof reported !== "string" || reported !== shipped.version)) {
           problems.push(
             `${adv.ghsa} (${adv.package}): node ${JSON.stringify(node)} has audit version ${JSON.stringify(reported)}, but ${shipped.label} ${shipped.version}. Fix the dependency, or name the node the install reports.`,
+          );
+        } else if (reviewed !== null && (!reviewed.includes(shipped.version) || (reported !== undefined && !reviewed.includes(reported)))) {
+          problems.push(
+            `${adv.ghsa} (${adv.package}): node ${JSON.stringify(node)} resolves version ${shipped.version}` +
+              `${reported === undefined ? "" : `, audit version ${reported}`}, but the allowlist entry was reviewed at ${formatReviewedVersions(reviewed)}. ` +
+              `Fix the dependency, or re-review and update the entry's "version".`,
           );
         }
       } catch (e) {
@@ -1719,6 +1732,12 @@ export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
           `${adv.ghsa} (${adv.package}): node ${JSON.stringify(node)} has installed version ${installed}` +
             `${reported === undefined ? "" : `, audit version ${reported}`}, but ${shipped.label} ${shipped.version}. Fix the dependency, or extend the allowlist schema and add a separate, justified entry scoped to that node.`,
         );
+      } else if (reviewed !== null && (!reviewed.includes(installed) || !reviewed.includes(shipped.version) || (reported !== undefined && !reviewed.includes(reported)))) {
+        problems.push(
+          `${adv.ghsa} (${adv.package}): node ${JSON.stringify(node)} has installed version ${installed}` +
+            `${reported === undefined ? "" : `, audit version ${reported}`}, but the allowlist entry was reviewed at ${formatReviewedVersions(reviewed)}. ` +
+            `Fix the dependency, or re-review and update the entry's "version".`,
+        );
       }
     } catch (e) {
       const remedy = harperShrinkwrapDecides(npmPrefix, harperRoot)
@@ -1726,6 +1745,17 @@ export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
         : "Without npm-shrinkwrap.json in harper, restore a readable installed package.json, a consumer package-lock that marks the node inBundle, and a harper package.json whose bundleDependencies (true for all of its dependencies) names the node's top-level package or a package whose dependency closure contains it, then rerun the gate.";
       problems.push(
         `${adv.ghsa} (${adv.package}): cannot verify node ${JSON.stringify(node)} against harper's npm-shrinkwrap.json or its bundleDependencies listing: ${e.message}. ${remedy}`,
+      );
+    }
+  }
+  // The list must match in both directions: a version no reported copy has was not reviewed here.
+  if (reviewed !== null && problems.length === 0) {
+    const installed = new Set(nodes.map((node) => JSON.parse(readFileSync(join(npmPrefix, node, "package.json"), "utf8")).version));
+    const absent = reviewed.filter((version) => !installed.has(version));
+    if (absent.length > 0) {
+      problems.push(
+        `${adv.ghsa} (${adv.package}): the allowlist entry lists version ${absent.join(", ")}, but the copies npm audit reports are at ${[...installed].join(", ")}. ` +
+          `List in "version" exactly the versions of the reported copies the entry was reviewed at.`,
       );
     }
   }
@@ -1756,6 +1786,59 @@ function isChainPackageName(value) {
  */
 export function npmInstallBindingRequired(entry) {
   return Array.isArray(entry?.sources) && entry.sources.includes("npm-install") && entry?.class !== "vendor-pinned";
+}
+
+/** True when an entry is a root npm-install vendor-pinned exception. */
+function isRootVendorPinned(entry) {
+  return Array.isArray(entry?.sources) && entry.sources.includes("npm-install") && entry?.class === "vendor-pinned";
+}
+
+/** The reviewed version list from a root vendor-pinned entry's `version` field. */
+function reviewedVersionsOf(version) {
+  if (typeof version === "string") return [version];
+  if (Array.isArray(version)) return version;
+  return [];
+}
+
+/** Format one or more reviewed versions for diagnostic messages. */
+function formatReviewedVersions(versions) {
+  return versions.length === 1 ? versions[0] : versions.join(" or ");
+}
+
+/** Validation problems for a root vendor-pinned entry's `version` field. */
+function vendorPinnedVersionProblems(version) {
+  if (typeof version === "string") {
+    if (!version.trim()) {
+      return ['a vendor-pinned npm-install exception must declare the exact "version" it was reviewed at'];
+    }
+    if (!isExactVersion(version)) {
+      return [
+        `a vendor-pinned npm-install exception must declare the exact "version" it was reviewed at, ` +
+          `not the value ${JSON.stringify(version)}`,
+      ];
+    }
+    return [];
+  }
+  if (Array.isArray(version)) {
+    if (version.length < 2) {
+      return ['a vendor-pinned npm-install exception with an array "version" must list at least two distinct exact versions'];
+    }
+    const seen = new Set();
+    for (const v of version) {
+      if (typeof v !== "string" || !isExactVersion(v)) {
+        return [
+          `a vendor-pinned npm-install exception must declare exact versions in "version", ` +
+            `not the value ${JSON.stringify(v)}`,
+        ];
+      }
+      if (seen.has(v)) {
+        return [`a vendor-pinned npm-install exception must not duplicate version ${JSON.stringify(v)} in "version"`];
+      }
+      seen.add(v);
+    }
+    return [];
+  }
+  return ['a vendor-pinned npm-install exception must declare the exact "version" it was reviewed at'];
 }
 
 /** A string naming exactly one dependency chain, with no `;`-separated alternatives. */
