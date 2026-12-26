@@ -22,7 +22,16 @@ export async function localPortState(port: number, bindHost: string, connect = c
   return "free";
 }
 
-function tcpPortState(port: number, host: string, connect: typeof createConnection): Promise<"listening" | "free" | "unknown"> {
+/** An attempt without an answer in 1 s is repeated: three attempts at most (flair#3636). */
+async function tcpPortState(port: number, host: string, connect: typeof createConnection): Promise<"listening" | "free" | "unknown"> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const state = await tcpAttempt(port, host, connect);
+    if (state !== "no-answer") return state;
+  }
+  return "unknown";
+}
+
+function tcpAttempt(port: number, host: string, connect: typeof createConnection): Promise<"listening" | "free" | "unknown" | "no-answer"> {
   return new Promise((resolveState) => {
     let socket: ReturnType<typeof createConnection>;
     try {
@@ -31,13 +40,13 @@ function tcpPortState(port: number, host: string, connect: typeof createConnecti
       resolveState("unknown");
       return;
     }
-    const finish = (state: "listening" | "free" | "unknown"): void => {
+    const finish = (state: "listening" | "free" | "unknown" | "no-answer"): void => {
       socket.destroy();
       resolveState(state);
     };
     socket.setTimeout(1000);
     socket.once("connect", () => finish("listening"));
     socket.once("error", (error: NodeJS.ErrnoException) => finish(error.code === "ECONNREFUSED" ? "free" : "unknown"));
-    socket.once("timeout", () => finish("unknown"));
+    socket.once("timeout", () => finish("no-answer"));
   });
 }
