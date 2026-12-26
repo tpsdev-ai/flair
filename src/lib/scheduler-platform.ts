@@ -20,7 +20,7 @@
  * in `verifyFirstRun()`: success may not be claimed until the thing the
  * operator asked for has been observed to happen once.
  */
-import { existsSync, mkdirSync, writeFileSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve, dirname, isAbsolute, basename } from "node:path";
 import { platform, userInfo } from "node:os";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
@@ -44,13 +44,15 @@ export const SPAWN_TIMEOUT_MS = 30_000;
 export const STATUS_CHECK_TIMEOUT_MS = 5_000;
 
 export interface SpawnReport {
-  /** `null` when the command did not start, or did not end by itself in time. */
+  /** `null` when the command did not start, was ended by a signal, or did not end by itself in time. */
   code: number | null;
   stdout: string;
   stderr: string;
   commandMissing?: boolean;
   /** `spawnSync` reported `ETIMEDOUT`. */
   timedOut?: boolean;
+  /** The signal that ended the command, if `spawnSync` reported no error. */
+  signal?: string;
 }
 
 export function detectPlatform(label: string, override?: SchedulerPlatform): SchedulerPlatform {
@@ -59,6 +61,18 @@ export function detectPlatform(label: string, override?: SchedulerPlatform): Sch
   if (p === "darwin") return "darwin";
   if (p === "linux") return "linux";
   throw new Error(`unsupported platform for ${label}: ${p} (only darwin and linux)`);
+}
+
+/**
+ * One lookup per scheduler file, so that a report cannot contradict itself: whether all
+ * are there, whether any is, and the one that does not exist while another one is there.
+ */
+export function lookUpSchedulerFiles(files: string[]): { installed: boolean; any: boolean; missingUnit?: string } {
+  const codes = files.map((path) => {
+    try { statSync(path); return ""; } catch (err) { return (err as NodeJS.ErrnoException).code ?? "unknown"; }
+  });
+  const any = codes.includes("");
+  return { installed: codes.every((code) => code === ""), any, missingUnit: any ? files[codes.indexOf("ENOENT")] : undefined };
 }
 
 /** The launchd domain of this user's desktop session. The drivers are loaded there. */
@@ -77,6 +91,7 @@ export function spawnReport(cmd: string[], timeoutMs: number = SPAWN_TIMEOUT_MS)
     stderr: r.stderr?.toString("utf-8") ?? "",
     ...((r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" ? { commandMissing: true } : {}),
     ...((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ? { timedOut: true } : {}),
+    ...(r.signal && !r.error ? { signal: r.signal } : {}),
   };
 }
 
@@ -214,7 +229,7 @@ export function formatDisableReport(
   const failedUnload = r.unloadResult && r.unloadResult.code !== 0 ? r.unloadResult : undefined;
   const unload = (note: string): string[] => failedUnload
     ? [
-      `   Unload:      ${r.unloadCommand.map((arg) => isAbsolute(arg) ? shellQuotePath(arg) : arg).join(" ")} → code ${failedUnload.code}${note}`,
+      `   Unload:      ${r.unloadCommand.map((arg) => isAbsolute(arg) ? shellQuotePath(arg) : arg).join(" ")} → ${failedUnload.code === null ? "no usable exit code" : `code ${failedUnload.code}`}${note}`,
       ...(failedUnload.stderr.trim() ? [`     stderr: ${failedUnload.stderr.trim()}`] : []),
     ]
     : [];
@@ -230,7 +245,7 @@ export function formatDisableReport(
         `   No scheduler file of this driver is under this home.`,
         `   If another Flair installation owns the driver, leave it running. If not, stop it.`,
       ]),
-      ...(s.kept.length > 0 ? [`   Kept:`, ...s.kept.map((p) => `     ${p}`)] : []),
+      ...(s.kept.length > 0 ? [`   Kept:`, ...s.kept.map((p) => `     ${shellQuotePath(p)}`)] : []),
       `   Stop it:     ${s.stopCommand.join(" ")}`,
       "",
     ];
@@ -596,6 +611,8 @@ export type FirstRunOutcome =
   | "start-failed"
   /** The run did not complete inside the budget — it may still be running. */
   | "timeout"
+  /** A signal ended `systemctl --user start`: the run is not confirmed. */
+  | "interrupted"
   /** launchctl/systemctl could not be consulted at all — CANNOT VERIFY. */
   | "manager-unavailable";
 
@@ -757,7 +774,7 @@ export function queryLastExitStatus(opts: QueryLastExitOpts): LastExitStatus {
   if (spawnedNothing(r)) {
     return { state: "unavailable", exitCode: null, detail: `systemctl could not be run (${showCmd.join(" ")})` };
   }
-  if (/failed to connect to bus/i.test(r.stderr)) {
+  if (NO_USER_BUS.test(r.stderr)) {
     return { state: "unavailable", exitCode: null, detail: `${showCmd.join(" ")} → ${r.stderr.trim()}` };
   }
   if (r.code !== 0) {
@@ -822,6 +839,11 @@ export interface ScheduledDriverFinding {
   detail: string[];
 }
 
+/** `flair doctor` asks the service manager only about a driver whose files are there. */
+export function loadedWithoutFiles(statusCommand: string): string {
+  return `A driver can stay loaded without its files. Check: ${statusCommand}`;
+}
+
 /**
  * Pure decision logic for `flair doctor`'s "Scheduled drivers" section
  * (flair#1278) — extracted so it is unit-testable without spawning
@@ -845,8 +867,8 @@ export function describeScheduledDriverFinding(f: ScheduledDriverFacts): Schedul
       state: "not-enabled",
       icon: "info",
       isIssue: false,
-      message: `${f.label}: not enabled`,
-      detail: [`Opt-in — enable: ${f.enableCommand}`],
+      message: `${f.label}: not installed`,
+      detail: [`Opt-in — enable: ${f.enableCommand}`, loadedWithoutFiles(f.statusCommand)],
     };
   }
   if (f.active === false) {
@@ -1017,6 +1039,7 @@ export function verifyFirstRun(opts: VerifyFirstRunOpts): FirstRunVerification {
   if (!unit) throw new Error("verifyFirstRun: linuxServiceUnit is required on linux");
   const startCmd = ["systemctl", "--user", "start", unit];
   const start = run(startCmd, budgetMs);
+  if (start.signal) return finish("interrupted", null, `systemctl was ended by ${start.signal}`);
   // Silence at the time limit is not a missing command (flair#3630).
   if (!start.timedOut && spawnedNothing(start)) {
     return finish("manager-unavailable", null, `systemctl could not be run (${startCmd.join(" ")})`);

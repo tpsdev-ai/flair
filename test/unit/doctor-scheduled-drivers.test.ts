@@ -141,9 +141,13 @@ describe("queryLastExitStatus — linux", () => {
     expect(result.exitCode).toBeNull();
   });
 
-  it("reports 'unavailable' when there is no session bus", () => {
-    const { result } = linuxQuery({ code: 1, stdout: "", stderr: "Failed to connect to bus: No medium found" });
+  it.each([
+    "Failed to connect to bus: No medium found",
+    "Failed to connect to user scope bus via local transport: No medium found", // systemd 257 and newer
+  ])("reports 'unavailable' when there is no session bus, and says so: %p", (stderr) => {
+    const { result } = linuxQuery({ code: 1, stdout: "", stderr });
     expect(result.state).toBe("unavailable");
+    expect(result.detail).toEndWith(` → ${stderr}`);
   });
 
   it("reports 'unavailable' when systemctl itself could not run", () => {
@@ -242,12 +246,13 @@ describe("describeScheduledDriverFinding — enabled, last run failed (degraded)
   });
 });
 
-describe("describeScheduledDriverFinding — not enabled", () => {
-  it("renders 'not enabled' and is never counted as an issue", () => {
+describe("describeScheduledDriverFinding — not installed", () => {
+  it("renders 'not installed', says how to see a driver without its files, and is never counted as an issue", () => {
     const f = describeScheduledDriverFinding(facts({ installed: false, active: false, lastExit: null }));
     expect(f.state).toBe("not-enabled");
     expect(f.isIssue).toBe(false);
-    expect(f.message).toContain("not enabled");
+    expect(f.message).toContain("not installed");
+    expect(f.detail).toContain("A driver can stay loaded without its files. Check: flair federation sync status");
     // The enable command is offered as an opt-in hint, not a "Fix:".
     expect(f.detail.join("\n")).toContain("flair federation sync enable");
   });

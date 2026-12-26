@@ -199,8 +199,15 @@ describe("acceptance: peers configured + driver genuinely missing still ✗", ()
     });
     expect(f.isIssue).toBe(true);
     expect(f.icon).toBe("error");
-    expect(f.message).toMatch(/not installed/i);
+    expect(f.message).toBe("Federation sync driver: not installed");
+    expect(f.detail).toContain("A driver can stay loaded without its files. Check: flair federation sync status");
     expect(f.detail.join("\n")).toContain("flair federation sync enable");
+  });
+
+  it.each([true, false])("no hub peer, driver installed: %p → the hint about a driver without its files only when it is not installed (flair#3629)", (installed) => {
+    const f = describeFederationDriverFinding({ peersConfigured: false, driver: driverFacts({ installed, active: false, lastExit: null }) });
+    expect(f.isIssue).toBe(false);
+    expect(f.detail.includes("A driver can stay loaded without its files. Check: flair federation sync status")).toBe(!installed);
   });
 
   it("installed but not loaded → ✗ (the original real failure, not silenced)", () => {

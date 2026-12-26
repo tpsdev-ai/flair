@@ -8,12 +8,13 @@
  * and the CLI cases name port 1 or a local stub server, never a Flair.
  */
 import { afterEach, describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import * as federation from "../../src/federation/scheduler.ts";
 import * as rem from "../../src/rem/scheduler.ts";
+import { shellQuotePath } from "../../src/lib/key-dir.ts";
 import { interpretActiveResult, spawnReport } from "../../src/lib/scheduler-platform.ts";
 import { purgeFlairInstall } from "../../src/lib/uninstall-purge.ts";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.ts";
@@ -34,7 +35,7 @@ const CLOSED = "http://127.0.0.1:1";
 
 type Platform = "darwin" | "linux";
 /** How the stand-in answers "is the driver active?": by its state, or in one of these ways ("no-domain": an error that the CLI does not know on Linux). */
-type Answer = "state" | "no-bus" | "no-bus-257" | "no-domain" | "other-word" | "hangs";
+type Answer = "state" | "no-bus" | "no-bus-257" | "no-domain" | "other-word" | "hangs" | `removes ${string}`;
 /** What `loginctl` says about lingering. "unknown": it gives no answer, as in a container. */
 type Linger = "yes" | "no" | "unknown";
 
@@ -81,6 +82,7 @@ function standIn(root: string): Manager {
     `      no-domain) printf 'Bad request.\\nCould not find domain for user gui: 0\\n' >&2; exit 112;;`,
     `      other-word) printf 'deactivating\\n'; exit 3;;`,
     `      hangs) exec /bin/sleep 30;;`,
+    `      'removes '*) /bin/rm -f "\${answer#removes }";;`,
     "    esac",
     `    if [ -e ${q(state)} ]; then ${yes}; fi`,
     `    ${no};;`,
@@ -316,7 +318,7 @@ for (const driver of DRIVERS) {
             if (first.ok) {
               expect(first.text, state).toBe(`(${driver.title} was not installed on ${platform})`);
             } else {
-              expect(first.text.split("\n").filter((line) => line.startsWith("     /")).map((line) => line.trim()), state).toEqual(files);
+              expect(first.text.split("\n").filter((line) => /^     ['/]/.test(line)).map((line) => line.trim()), state).toEqual(files.map(shellQuotePath));
               expect(s.status().active, state).toBe(answer === "state" ? true : null);
             }
             // launchctl answered, or systemctl printed a state, or systemctl exists and loginctl knows this user: the report takes that for a service manager.
@@ -418,6 +420,52 @@ it("a home with a space: the Unload line quotes the path of the plist", () => {
   for (const { module } of DRIVERS) {
     expect(module.formatDisableReport(r).lines.join("\n")).toContain("Unload:      launchctl bootout gui/501 '/Users/a b/Library/LaunchAgents/x.plist' → code 5");
   }
+});
+
+it("a stop command without a usable exit code is reported as that (flair#3629)", () => {
+  const r = { platform: "linux" as const, removed: ["x"], unloadCommand: ["systemctl", "--user", "disable", "--now", "x.timer"], unloadResult: { code: null, stdout: "", stderr: "" } };
+  for (const { module } of DRIVERS) {
+    expect(module.formatDisableReport(r).lines.join("\n")).toContain("disable --now x.timer → no usable exit code");
+  }
+});
+
+it("the list of kept files quotes a path for the shell where it needs it (flair#3629)", () => {
+  const stillRunning = { active: true as const, checkCommand: ["print"], stopCommand: ["bootout"], kept: ["/Users/a b/x.plist", "/Users/a/shim"], removeShim: false };
+  const r = { platform: "darwin" as const, removed: [], unloadCommand: ["bootout"], stillRunning };
+  for (const { module } of DRIVERS) {
+    expect(module.formatDisableReport(r).lines.join("\n")).toContain("   Kept:\n     '/Users/a b/x.plist'\n     /Users/a/shim\n");
+    expect(module.formatDisableReport({ ...r, stillRunning: { ...stillRunning, kept: [] } }).lines.join("\n")).not.toContain("Kept:");
+  }
+});
+
+it("status names the Linux unit file that is missing when the other one is there (flair#3629)", () => {
+  for (const driver of DRIVERS) {
+    const s = scene(driver, "linux");
+    const installed = () => {
+      const status = s.status();
+      const lines = driver.module === rem
+        ? rem.formatStatusReport(status).lines
+        : federation.formatStatusReport(status, federation.assessDriver({ ...status, lastSyncAt: null, now: 0 })).lines;
+      return lines.find((line) => line.startsWith("  Installed:"));
+    };
+    const [timer, service] = s.units as [string, string];
+    expect(installed()).toBe("  Installed:   no");
+    put(timer);
+    expect(installed()).toBe(`  Installed:   no (missing: ${service})`);
+    put(service);
+    expect(installed()).toBe("  Installed:   yes");
+    rmSync(timer);
+    expect(installed()).toBe(`  Installed:   no (missing: ${timer})`);
+    symlinkSync(timer, timer); // ELOOP: the lookup does not say that there is no file
+    expect(installed()).toBe("  Installed:   no");
+    // A file that goes while the service manager is asked: the report stays with what was there before.
+    rmSync(timer);
+    put(timer);
+    s.manager.answers(`removes ${service}`);
+    expect(installed()).toBe("  Installed:   yes");
+    expect(existsSync(service)).toBe(false);
+  }
+  for (const driver of DRIVERS) expect(scene(driver, "darwin").status().missingUnit).toBeUndefined();
 });
 
 it.each([0, 3])("a command that is stopped at its deadline has no exit code, although it exits %p", (code) => {
@@ -522,10 +570,10 @@ describe("through the CLI", () => {
     const home = tempDir("flair-driver-cli-3618-");
     const manager = standIn(home);
     const guard = installServiceManagerTripwire();
-    const cli = async (args: string[], more: Record<string, string> = {}) => {
+    const cli = async (args: string[], more: Record<string, string> = {}, preload: string[] = []) => {
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
       const started = Date.now();
-      const child = Bun.spawn([process.execPath, CLI_SOURCE, ...args], {
+      const child = Bun.spawn([process.execPath, ...preload, CLI_SOURCE, ...args], {
         cwd: home, stdin: "ignore", stdout: "pipe", stderr: "pipe",
         env: { ...env, HOME: home, USERPROFILE: home, PATH: `${manager.dir}:${guard.dir}:${realPath}`, FLAIR_URL: CLOSED, NO_COLOR: "1", ...more },
         // Literal so the spawn-budget gate sees a deadline (flair#1807).
@@ -628,6 +676,24 @@ describe("through the CLI", () => {
     }
   }, 180_000);
 
+  it("flair federation sync status --json names the Linux unit file that is missing as driver.missingUnit (flair#3629)", async () => {
+    const { home, cli } = machine();
+    const linux = join(home, "linux.cjs");
+    writeFileSync(linux, 'require("node:os").platform = () => "linux";\nrequire("node:module").syncBuiltinESMExports();\n');
+    const missing = async () => {
+      const { driver } = JSON.parse((await cli(["federation", "sync", "status", "--json"], {}, ["--preload", linux])).stdout);
+      expect(driver.platform).toBe("linux");
+      return driver.missingUnit;
+    };
+    const { timer, service } = paths(home, DRIVERS[0]);
+    put(service);
+    expect(await missing()).toBe(timer);
+    put(timer);
+    expect(await missing()).toBeUndefined();
+    rmSync(service);
+    expect(await missing()).toBe(service);
+  }, 120_000);
+
   it("flair doctor asks about installed drivers only, and counts no issue for one whose state it cannot read", async () => {
     const { home, manager, cli } = machine();
     const asked = () => manager.calls().filter((call) => DRIVERS.some((d) => call.includes(d.label) || call.includes(d.timer)));
@@ -637,7 +703,7 @@ describe("through the CLI", () => {
       return Number(/(\d+) issues? found/.exec(text)?.[1]);
     };
     manager.load(true);
-    await doctor(["REM nightly driver: not enabled"]);
+    await doctor(["REM nightly driver: not installed", "A driver can stay loaded without its files. Check: flair rem nightly status"]);
     expect(asked()).toEqual([]);
     for (const d of DRIVERS) for (const file of HOST === "darwin" ? [paths(home, d).plist] : [paths(home, d).timer, paths(home, d).service]) put(file);
     manager.answers("no-bus");

@@ -12,7 +12,7 @@ import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
 
 const CLI = resolve(import.meta.dirname, "..", "..", "src", "cli.ts");
-const NOT_INSTALLED = "Federation sync driver: not installed — nothing will run federation sync";
+const NOT_INSTALLED = "Federation sync driver: not installed";
 const NOTHING_TO_RUN = "Federation sync: not configured";
 
 const fronts = harperShapedFronts();

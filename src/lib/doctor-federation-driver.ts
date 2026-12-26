@@ -25,6 +25,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { load as parseYaml } from "js-yaml";
 import {
   describeScheduledDriverFinding,
+  loadedWithoutFiles,
   type ScheduledDriverFacts,
   type ScheduledDriverFinding,
 } from "./scheduler-platform.js";
@@ -195,7 +196,7 @@ export function describeFederationDriverFinding(
       message: `Federation sync: ${idle}`,
       detail: input.driver.installed
         ? ["No hub peer configured — the sync driver has nothing to run. This is the healthy default."]
-        : ["No hub peer configured. Pair a hub (`flair federation pair`) before enabling the sync driver."],
+        : ["No hub peer configured. Pair a hub (`flair federation pair`) before enabling the sync driver.", loadedWithoutFiles(input.driver.statusCommand)],
     };
   }
   if (!input.driver.installed) {
@@ -203,9 +204,10 @@ export function describeFederationDriverFinding(
       state: "degraded",
       icon: "error",
       isIssue: true,
-      message: `${input.driver.label}: not installed — nothing will run federation sync`,
+      message: `${input.driver.label}: not installed`,
       detail: [
-        "Peers are configured, but the sync driver is not installed, so nothing will push to them.",
+        "Peers are configured, but the sync driver is not installed.",
+        loadedWithoutFiles(input.driver.statusCommand),
         `Fix: ${input.driver.enableCommand}   # then check: ${input.driver.statusCommand}`,
       ],
     };

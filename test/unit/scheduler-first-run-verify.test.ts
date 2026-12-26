@@ -311,6 +311,17 @@ describe("verifyFirstRun (linux)", () => {
   });
 
   it.each([
+    ["SIGTERM", ""],
+    ["SIGTERM", "Failed to connect to bus: No medium found\n"],
+    ["SIGHUP", "Failed to connect to user scope bus via local transport: No medium found\n"],
+  ])("systemctl ended by %p → the run is not confirmed, and the signal is named (flair#3629); its output: %p", (signal, stderr) => {
+    writeFileSync(logPath, "");
+    const { run } = cannedRun([{ match: isStart, reply: { code: null, stdout: "", stderr, signal } }]);
+    const r = verifyFirstRun({ plat: "linux", linuxServiceUnit: unit, stderrLogPath: logPath, hooks: { run } });
+    expect(r).toMatchObject({ verified: false, outcome: "interrupted", exitCode: null, detail: `systemctl was ended by ${signal}`, logEmpty: true });
+  });
+
+  it.each([
     ["prints nothing and does not end in time", "#!/bin/sh\nexec /bin/sleep 5\n", 0o755, "timeout", "did not return within 1s"],
     ["is missing", null, 0, "manager-unavailable", "could not be run"],
     ["cannot be executed", "#!/bin/sh\nexit 0\n", 0o644, "manager-unavailable", "could not be run"],
@@ -324,11 +335,12 @@ describe("verifyFirstRun (linux)", () => {
   });
 });
 
-describe("spawnReport: timedOut", () => {
+describe("spawnReport: timedOut and signal", () => {
   it.each([
-    ["prints before its time limit", "echo partial >&2\nexec /bin/sleep 5\n", 2_000, "partial\n", true],
-    ["ends itself by a signal", "kill -TERM $$\n", 10_000, "", undefined],
-  ] as const)("a real command that %s", (_state, script, limitMs, stderr, timedOut) => {
+    ["prints before its time limit", "echo partial >&2\nexec /bin/sleep 5\n", 2_000, "partial\n", true, undefined],
+    ["ends itself by a signal", "kill -TERM $$\n", 10_000, "", undefined, "SIGTERM"],
+    ["ends itself by another signal", "kill -KILL $$\n", 10_000, "", undefined, "SIGKILL"],
+  ] as const)("a real command that %s", (_state, script, limitMs, stderr, timedOut, signal) => {
     const command = join(testRoot, "command");
     writeFileSync(command, script);
     // Through /bin/sh: macOS can take longer than 0.6 s to start a script file directly.
@@ -336,5 +348,6 @@ describe("spawnReport: timedOut", () => {
     expect(r.code).toBeNull();
     expect(r.stderr).toBe(stderr);
     expect(r.timedOut).toBe(timedOut);
+    expect(r.signal).toBe(signal);
   });
 });
