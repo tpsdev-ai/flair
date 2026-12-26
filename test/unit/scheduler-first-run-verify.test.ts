@@ -23,6 +23,7 @@ import {
   describeExitCode,
   FIRST_RUN_POLL_INTERVAL_MS,
   FIRST_RUN_BUDGET_MS,
+  spawnReport,
   type SpawnReport,
 } from "../../src/lib/scheduler-platform.ts";
 
@@ -293,12 +294,46 @@ describe("verifyFirstRun (linux)", () => {
     expect(r.outcome).toBe("manager-unavailable");
   });
 
-  it("start killed by its timeout (null code) → timeout — the run may still be going", () => {
-    const { run } = cannedRun([
-      { match: isStart, reply: { code: null, stdout: "", stderr: "partial\n" } },
-    ]);
+  it.each(["", "partial\n"])("start killed by its timeout (null code) → timeout — the run may still be going; its output: %p", (stderr) => {
+    writeFileSync(logPath, "");
+    const limits: number[] = [];
+    const run = (cmd: string[], timeoutMs: number): SpawnReport => {
+      expect(isStart(cmd)).toBe(true);
+      limits.push(timeoutMs);
+      return { code: null, stdout: "", stderr, timedOut: true };
+    };
     const r = verifyFirstRun({ plat: "linux", linuxServiceUnit: unit, stderrLogPath: logPath, hooks: { run } });
     expect(r.verified).toBe(false);
     expect(r.outcome).toBe("timeout");
+    expect(r.logEmpty).toBe(true);
+    expect(limits).toEqual([12_000]);
+    expect(r.budgetMs).toBe(12_000);
+  });
+
+  it.each([
+    ["prints nothing and does not end in time", "#!/bin/sh\nexec /bin/sleep 5\n", 0o755, "timeout", "did not return within 1s"],
+    ["is missing", null, 0, "manager-unavailable", "could not be run"],
+    ["cannot be executed", "#!/bin/sh\nexit 0\n", 0o644, "manager-unavailable", "could not be run"],
+  ] as const)("a real command that %s", (_state, script, mode, outcome, detail) => {
+    const command = join(testRoot, "systemctl");
+    if (script !== null) writeFileSync(command, script, { mode });
+    const run = (cmd: string[], timeoutMs: number) => spawnReport([command, ...cmd.slice(1)], timeoutMs);
+    const r = verifyFirstRun({ plat: "linux", linuxServiceUnit: unit, stderrLogPath: logPath, budgetMs: 600, hooks: { run } });
+    expect(r.outcome).toBe(outcome);
+    expect(r.detail).toContain(detail);
+  });
+});
+
+describe("spawnReport: timedOut", () => {
+  it.each([
+    ["prints before its time limit", "echo partial >&2\nexec /bin/sleep 5\n", 600, "partial\n", true],
+    ["ends itself by a signal", "kill -TERM $$\n", 10_000, "", undefined],
+  ] as const)("a real command that %s", (_state, script, limitMs, stderr, timedOut) => {
+    const command = join(testRoot, "command");
+    writeFileSync(command, `#!/bin/sh\n${script}`, { mode: 0o755 });
+    const r = spawnReport([command], limitMs);
+    expect(r.code).toBeNull();
+    expect(r.stderr).toBe(stderr);
+    expect(r.timedOut).toBe(timedOut);
   });
 });

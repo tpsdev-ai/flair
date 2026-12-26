@@ -630,15 +630,17 @@ describe("formatEnableReport (flair#850 — no success headline before activatio
     };
   }
 
+  /** As `enable` returns it: after a failed load command there is no first run. */
   function result(over: Partial<EnableResult> = {}): EnableResult {
+    const loadFailed = !!over.loadResult && over.loadResult.code !== 0;
     return {
       platform: "linux",
       shimPath: "/home/test/.flair/bin/flair-federation-sync",
       schedulerPath: "/home/test/.config/systemd/user/flair-federation-sync.timer",
       intervalSeconds: 300,
       loadCommand: ["systemctl", "--user", "enable", "--now", "flair-federation-sync.timer"],
-      firstRunVerified: true,
-      firstRun: verifiedRun(),
+      firstRunVerified: !loadFailed,
+      firstRun: loadFailed ? undefined : verifiedRun(),
       ...over,
     };
   }
@@ -695,9 +697,40 @@ describe("formatEnableReport (flair#850 — no success headline before activatio
     expect(text).toContain("XDG_RUNTIME_DIR");
   });
 
-  it("treats a null exit code (timeout/killed) as failure", () => {
-    expect(formatEnableReport(result({ loadResult: { code: null, stdout: "", stderr: "" } }), {}).ok).toBe(false);
-  });
+  const PLIST = "/home/test/Library/LaunchAgents/dev.flair.federation.sync.plist";
+  const onDarwin = { platform: "darwin" as const, schedulerPath: PLIST, loadCommand: ["launchctl", "bootstrap", "gui/501", PLIST] };
+
+  for (const [name, over] of [["linux", {}], ["darwin", onDarwin]] as const) {
+    for (const stderr of ["", "it did not work\n"]) {
+      it.each([null, 1])(`a failed load command (code %p) is reported as NOT scheduled (${name}, stderr ${JSON.stringify(stderr)})`, (code) => {
+        const { lines, ok } = formatEnableReport(result({ ...over, loadResult: { code, stdout: "", stderr } }), { lingerEnabled: null });
+        expect(ok).toBe(false);
+        expect(lines[0]).toBe(`⚠️  Federation sync driver files written but NOT activated (${name})`);
+        const text = lines.join("\n");
+        for (const part of ["every 300s — NOT scheduled (see below)", `→ code ${code}`,
+          "Re-run the activation command above manually", "Nothing is scheduled until activation succeeds."]) expect(text).toContain(part);
+        expect(text.includes("stderr: it did not work")).toBe(stderr !== "");
+        expect(text).not.toMatch(/not confirmed|→ ok|first run/i);
+      });
+    }
+
+    it.each(["", "Failed to connect to bus\n"])(`a load command over its time limit: not confirmed as scheduled, and no remedy for a missing user bus (${name}, stderr %p)`, (stderr) => {
+      const r = result({ ...over, loadResult: { code: null, stdout: "", stderr, timedOut: true }, flairBin: "/home/me/flair/dist/cli.js", flairBinCanonical: false });
+      const { lines, ok } = formatEnableReport(r, { probeLinger: () => { throw new Error("asked about lingering"); } });
+      expect(ok).toBe(false);
+      expect(lines[0]).toBe(`⚠️  Federation sync driver files written, but activation is not confirmed (${name})`);
+      expect(lines).toContain("   The first run was not checked.");
+      const text = lines.join("\n");
+      for (const part of [
+        "every 300s — not confirmed as scheduled (see below)",
+        `Activation:  ${r.loadCommand.join(" ")} did not return within 30s`,
+        "The service manager can still finish the request. Check with: flair federation sync status",
+        "FLAIR_BIN is /home/me/flair/dist/cli.js",
+      ]) expect(text).toContain(part);
+      expect(text.includes("stderr: Failed to connect to bus")).toBe(stderr !== "");
+      expect(text).not.toMatch(/NOT activated|NOT scheduled|Nothing is scheduled|code null|Re-run the activation|user session bus|→ ok|never verified/);
+    });
+  }
 
   it("names the credential file as a path and never claims a password was stored", () => {
     const { lines } = formatEnableReport(result({ loadResult: { code: 0, stdout: "", stderr: "" } }), {
@@ -777,7 +810,7 @@ describe("formatEnableReport (flair#1231 — no success headline before the FIRS
 
   it("timeout: withholds the headline but says the run may still be going", () => {
     const { lines, ok } = formatEnableReport(
-      result({ firstRun: firstRun({ outcome: "timeout", exitCode: null, detail: "no completed run visible within 12s" }) }),
+      result({ firstRun: firstRun({ outcome: "timeout", exitCode: null, detail: "no completed run visible within 12s", logEmpty: true }) }),
       {},
     );
     const text = lines.join("\n");
@@ -785,6 +818,8 @@ describe("formatEnableReport (flair#1231 — no success headline before the FIRS
     expect(text).not.toMatch(/^✅/m);
     expect(text).toContain("did not complete within 12s");
     expect(text).toMatch(/still be going/);
+    expect(text).toContain(`Log file ${LOG_PATH} is still empty.`);
+    expect(text).not.toContain("the run died");
   });
 
   it("service manager unreachable is its OWN state — remedy points at the manager, not the sync job", () => {
