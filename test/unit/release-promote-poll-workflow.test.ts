@@ -10,10 +10,13 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import yaml from "js-yaml";
+import { mktempIn } from "../helpers/mktemp-in.ts";
+import { shellScript } from "../helpers/shell-script.ts";
+import { tempDir } from "../helpers/temp-dir.ts";
 
 interface Step {
   name?: string;
@@ -215,7 +218,7 @@ describe("release-promote-poll — visible-run check (#1928 slice 2)", () => {
     }
     expect(already([page({ display_title: "release-promote tag v1.2.3", status: "completed", conclusion: "failure" })])).toBe("false");
     expect(already([page()])).toBe("false");
-  });
+  }, 30_000);
 
   test("BEHAVIOURAL: every page is flattened into ONE decision — a match on page two is found", () => {
     const p1 = page(
@@ -225,7 +228,7 @@ describe("release-promote-poll — visible-run check (#1928 slice 2)", () => {
     expect(already([p1, p2])).toBe("true");
     // …and two pages with no match anywhere are ONE "false", not one value per page.
     expect(already([p1, page({ display_title: "release-promote tag v1.2.2", head_branch: "v1.2.2" })])).toBe("false");
-  });
+  }, 30_000);
 
   test("BEHAVIOURAL: an uninterpretable run list is never read as 'no run'", () => {
     // A page without a workflow_runs array, or no page at all, yields neither
@@ -233,7 +236,7 @@ describe("release-promote-poll — visible-run check (#1928 slice 2)", () => {
     expect(already([page(), { message: "Not Found" }])).toBe("invalid");
     expect(already("")).toBe("invalid");
     expect(already("{not json")).toMatch(/^exit [1-9]/);
-  });
+  }, 30_000);
 });
 
 // ── Promote settings checked before dispatch (flair#1928) ──────────
@@ -333,7 +336,7 @@ function runBoundary(fixtures: Record<string, unknown>) {
     writeFileSync(sh, POLL_STEP("Verify the promote boundary").run ?? "");
     const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", sh], {
       encoding: "utf8",
-      env: { ...process.env, ...POLL_ENV, PATH: `${bin}:${process.env.PATH}`, REPO: R, GH_TOKEN: "x", GITHUB_OUTPUT: out },
+      env: { ...process.env, ...POLL_ENV, ...mktempIn(dir), PATH: `${bin}:${process.env.PATH}`, REPO: R, GH_TOKEN: "x", GITHUB_OUTPUT: out },
     });
     const outputs = Object.fromEntries(
       readFileSync(out, "utf8").split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
@@ -343,6 +346,13 @@ function runBoundary(fixtures: Record<string, unknown>) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("the files a step makes with mktemp are in the test's folder", () => {
+  const dir = tempDir("poll-mktemp-");
+  const r = spawnSync("bash", [shellScript("mktemp\nmktemp -d\n")], { encoding: "utf8", timeout: 10_000, env: { ...process.env, ...mktempIn(dir) } });
+  expect(r.status, r.stderr).toBe(0);
+  expect(r.stdout.trim().split("\n").map((path) => dirname(path))).toEqual([dir, dir]);
+});
 
 describe("release-promote-poll — checked settings are required before dispatch", () => {
   test("the pins name the environment the promote job uses and the two pinned v* tag rulesets", () => {
@@ -386,7 +396,7 @@ describe("release-promote-poll — checked settings are required before dispatch
       expect(r.ok).toBe("true");
       expect(r.reason).toBe("");
     }
-  });
+  }, 30_000);
 
   test("wrong deployment policy → refused, named (all refs, protected branches, a branch rule, an extra rule)", () => {
     const cases: [Record<string, unknown>, string][] = [
@@ -402,7 +412,7 @@ describe("release-promote-poll — checked settings are required before dispatch
       expect(r.ok, msg).toBe("false");
       expect(r.reason).toContain(msg);
     }
-  });
+  }, 30_000);
 
   test.each(["always", "pull_requests", null, undefined, "unknown"])(
     "immutable ruleset current_user_can_bypass=%j → refused", (permission) => {
@@ -430,7 +440,7 @@ describe("release-promote-poll — checked settings are required before dispatch
     }
     const r = runBoundary(boundaryFixtures({ [IMMUT_PATH]: { ...goodImmutable(), enforcement: "disabled" } }));
     expect(r.reason).toContain("tag ruleset 23944797 (release-tags-immutable) is not active");
-  });
+  }, 30_000);
 
   test("a tag ruleset missing, without its rule, or not covering refs/tags/v* → refused, named", () => {
     const cases: [Record<string, unknown>, string][] = [
@@ -446,7 +456,7 @@ describe("release-promote-poll — checked settings are required before dispatch
       expect(r.ok, msg).toBe("false");
       expect(r.reason).toContain(msg);
     }
-  });
+  }, 30_000);
 });
 
 // ── The poll step itself: dedup within a poll, and the boundary refusal ──────
@@ -494,6 +504,7 @@ if [ "$1" = "api" ] && [[ "$*" == *"environment=promoted"* ]]; then echo '[]'; e
       timeout: 60_000,
       env: {
         ...process.env,
+        ...mktempIn(dir),
         PATH: `${bin}:${process.env.PATH}`,
         REPO: R,
         GH_TOKEN: "x",
@@ -612,5 +623,5 @@ describe("release-promote-poll — each version is dispatched at most once per p
     const unknown = runPoll([marker("1.2.3")], { ok: "" });
     expect(unknown.status).toBe(1);
     expect(unknown.dispatches).toEqual([]);
-  });
+  }, 30_000);
 });

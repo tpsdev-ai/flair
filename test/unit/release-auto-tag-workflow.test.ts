@@ -15,7 +15,9 @@
  * the invariants: `decide` holds no App credential at all, and every checkout
  * sets `persist-credentials: false`.
  */
+import { mktempIn } from "../helpers/mktemp-in.ts";
 import { shellScript } from "../helpers/shell-script.ts";
+import { tempDir } from "../helpers/temp-dir.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,7 +92,7 @@ function reporterBodyBlock(): string {
 function renderReporter(env: Record<string, string>): string {
   const script = `set -euo pipefail\nbody_file=$(mktemp)\n${reporterBodyBlock()}\ncat "$body_file"\n`;
   const res = spawnSync("bash", [shellScript(script)], {
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...env, ...mktempIn(tempDir("flair-reporter-")) },
     encoding: "utf8",
   });
   expect(res.status, String(res.stderr)).toBe(0);
@@ -622,6 +624,7 @@ describe("release-auto-tag workflow — credential isolation and the reporter's 
       const runReport = (fakeTitle: string, record: string) =>
         spawnSync("bash", [shellScript(script as string)], {
           env: {
+            ...mktempIn(dir),
             PATH: `${bin}:${process.env.PATH}`,
             GH_TOKEN: "test-token",
             REPO: "tpsdev-ai/flair",
