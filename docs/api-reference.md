@@ -68,10 +68,10 @@ Flair is a Harper application. Two things become HTTP paths:
      `body_must_be_object`, by `POST` and `PUT /Agent` too. A `POST /Presence` may
      come without a body, or with `null` as JSON. Some endpoints, such as
      `POST /Memory`, refuse a list as well. `/Agent` takes one only in a collection
-     `PUT`, such as `PUT /Agent/`; if an element is `null` or not an object, Harper
-     refuses the whole list with a 400 of its own, and nothing is stored. Harper reads
-     a body of a type that it does not know, such as `text/csv`, as an object with
-     `contentType` and `data`; that is not refused here.
+     `PUT`, such as `PUT /Agent/`; if an element is `null` or a primitive value, such
+     as a string or a number, Harper refuses the whole list with a 400 of its own, and
+     nothing is stored. Harper reads a body of a type that it does not know, such as
+     `text/csv`, as an object with `contentType` and `data`; that is not refused here.
    - **What comes first:** an agent that addresses another agent's row, or sends a
      `PUT` to a collection, gets the refusal for that, also with a wrong type. If
      there are other reasons to refuse the write, the answer may name any of them.
