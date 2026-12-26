@@ -14,8 +14,8 @@
 // dashboard printed "admin: yes" for a principal allowAdmin() rejects. These
 // tests pin the three properties that make that unrepresentable:
 //
-//   1. a POST, a PUT or an ordinary PATCH that names one of the fields reconciles the two
-//      (in an administrator's PATCH `role` decides, flair#3607),
+//   1. POST /AgentSeed on creation, and an ordinary PATCH of an Agent that names one of
+//      the fields, reconcile the two (in an administrator's PATCH `role` decides, flair#3607),
 //   2. a non-admin can no longer grant itself admin by writing either field,
 //   3. a privilege change is effective on the agent's next request.
 //

@@ -164,8 +164,8 @@ export function reconcileAdminFields<T extends Record<string, any>>(content: T):
 }
 
 /**
- * The two fields that a PATCH of `stored` by an administrator or a trusted internal call stores when it names one of
- * them: `role` in the body decides, `admin: true` alone means the admin role, otherwise the stored role stands, and
+ * The two fields that an ordinary PATCH of `stored` by an administrator or a trusted internal call stores when it
+ * names one of them: `role` in the body decides, `admin: true` alone means the admin role, otherwise the stored role stands, and
  * `admin` follows. Null when `admin` in the body does not fit that role.
  */
 export function patchedAdminFields(stored: Record<string, any> | null, body: Record<string, any>): Record<string, any> | null {
