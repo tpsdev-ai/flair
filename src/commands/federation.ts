@@ -15,6 +15,7 @@ import { encodeRecordId } from "../lib/record-id-path.js";
 import { forgetCommandInstanceGuards, InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { normalizeHubUrl } from "../lib/hub-url.js";
+import { FETCH_WAIT_LIMIT_MS, sendFetch } from "../lib/long-request.js";
 import { PEER_STATUS, isPeerMemberStatus } from "../lib/peer-status.js";
 import { protoSafeRecord } from "../lib/proto-safe-record.js";
 import { Command } from "commander";
@@ -2074,8 +2075,10 @@ export function register(program: Command): void {
         try {
           const ctrl = new AbortController();
           const t = setTimeout(() => ctrl.abort(), timeoutMs);
-          const res = await fetch(probeUrl, { signal: ctrl.signal });
+          const res = await sendFetch(probeUrl, { signal: ctrl.signal, long: timeoutMs > FETCH_WAIT_LIMIT_MS });
           clearTimeout(t);
+          // The status is the answer: an unread body can keep the process open.
+          await res.body?.cancel().catch(() => {});
           results.push({ host: p.id, port: null, status: "ok", detail: `${p.role ?? "—"} HTTP ${res.status}` });
         } catch (e: any) {
           const msg = e.name === "AbortError" ? `timeout after ${opts.peerTimeout}s` : e.message;

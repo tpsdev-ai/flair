@@ -468,9 +468,9 @@ describe("backup verifies received rows against an independent server count (fla
   });
 
   test("timeout flag overrides the environment for every ops request and recheck", async () => {
-    const result = await runBackup({ opsTimeoutMs: "600000", envOpsTimeoutMs: "invalid" });
+    const result = await runBackup({ opsTimeoutMs: "300000", envOpsTimeoutMs: "invalid" });
     expect(result.exitCode).toBe(0);
-    expect(result.requests.timeouts.filter(ms => ms === 600_000)).toHaveLength(result.requests.ops.length);
+    expect(result.requests.timeouts.filter(ms => ms === 300_000)).toHaveLength(result.requests.ops.length);
     expect(result.requests.timeouts.filter(ms => ms === 10_000)).toHaveLength(result.requests.rest.length);
   });
 

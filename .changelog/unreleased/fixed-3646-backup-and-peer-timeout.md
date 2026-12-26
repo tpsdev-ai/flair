@@ -1,0 +1,2 @@
+- **`flair backup --ops-timeout-ms` and `flair federation reachability --peer-timeout` no longer stop waiting for an answer after 300 seconds when their limit is higher.** ([#3646](https://github.com/tpsdev-ai/flair/issues/3646))
+  Node's `fetch` ended the request after 300 seconds. The connection must still be up within 10 seconds. With a `--peer-timeout` above 300 seconds a redirect is the peer's answer; it is not followed. `reachability` no longer stays open when the body of a 200 does not end.
