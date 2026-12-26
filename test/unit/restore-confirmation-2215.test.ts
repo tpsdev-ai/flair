@@ -146,9 +146,9 @@ describe("restore confirms archived IDs (#2215)", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stderr.replace(/^Notice: this command sends the admin credential given with --admin-pass to https:\/\/restore\.invalid[^\n]*\n/gm, "")).toBe("");
     expect(result.stdout).toContain("Restore complete");
-    expect(result.calls.map(call => call.method)).toEqual(["GET", "GET", "GET", "PUT", "GET", "PUT", ...Array(4).fill("PUT"), ...Array(6).fill("GET")]);
+    expect(result.calls.map(call => call.method)).toEqual(["GET", "GET", "GET", "GET", "PUT", "GET", "PUT", ...Array(4).fill("PUT"), ...Array(6).fill("GET")]);
     const written = ["/Agent/flint", "/Agent/kern", "/Soul/flint%3Asoul", "/Soul/kern%3Asoul", memoryPath, "/Memory/m2"];
-    expect(result.calls.map(call => call.path)).toEqual(["/Agent/flint", "/Agent/kern", "/Agent/flint", "/Agent/flint", "/Agent/kern", "/Agent/kern", ...written.slice(2), ...written]);
+    expect(result.calls.map(call => call.path)).toEqual(["/Agent/flint", "/Agent/kern", "/Memory", "/Agent/flint", "/Agent/flint", "/Agent/kern", "/Agent/kern", ...written.slice(2), ...written]);
     expect(result.calls.every(call => call.auth === `Basic ${Buffer.from("admin:fixture").toString("base64")}`)).toBe(true);
     expect(JSON.parse(result.calls.find(call => call.method === "PUT" && call.path === memoryPath)!.body)).toEqual(archive.memories[0]);
   });
@@ -279,10 +279,10 @@ describe("restore confirms archived IDs (#2215)", () => {
     });
   }
 
-  test("a merge dry run only reads the archived Agents", async () => {
+  test("a merge dry run only reads the archived Agents and the skills here", async () => {
     const result = await run([], archive, ["--dry-run"]);
     expect(result.exitCode).toBe(0);
-    expect(result.calls.map(({ method, path }) => `${method} ${path}`)).toEqual(["GET /Agent/flint", "GET /Agent/kern"]);
+    expect(result.calls.map(({ method, path }) => `${method} ${path}`)).toEqual(["GET /Agent/flint", "GET /Agent/kern", "GET /Memory"]);
     expect(result.stdout).not.toContain("Restore complete");
   });
 

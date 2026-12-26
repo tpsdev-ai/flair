@@ -79,6 +79,7 @@ async function restore(homeDir: string, bytes: Buffer, flags: string[] = [], sid
       if (method === "PUT") rows.set(path, JSON.parse(options.body));
       if (method === "DELETE") rows.delete(path);
       if (method !== "GET") return new Response(null, { status: 204 });
+      if (path === "/Memory") return Response.json([]); // the skills here
       return rows.has(path) ? Response.json(rows.get(path)) : new Response(null, { status: 404 });
     };
     bindCli({
@@ -138,7 +139,7 @@ describe("restore admits an archive with no sidecar only by an approval on this 
     approve(root);
     const result = await restore(h, ARCHIVE, ["--dry-run"]);
     expect(result.exitCode).toBe(0);
-    expect(result.calls.map((call) => `${call.method} ${call.path}`)).toEqual(["GET /Agent/flint", "POST /AgentAdminMutation"]);
+    expect(result.calls.map((call) => `${call.method} ${call.path}`)).toEqual(["GET /Agent/flint", "POST /AgentAdminMutation", "GET /Memory"]);
     expect(commands(result)).toEqual(["prepare"]);
     expect(result.stdout).toContain("approved on this host by operator-x");
     expect(result.stdout).toContain("Dry run complete");

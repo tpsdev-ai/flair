@@ -14,6 +14,9 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { embeddedTextHash } from "../../resources/memory-embed-hash";
+import { currentSeed, runSkillSeed, SEED_SKILL_ID, skillSeedRestIo, type SeedCurrent } from "../../src/lib/skill-seed";
+import { usingFlairSkillHash } from "../../src/lib/using-flair-skill";
 import { RaceHarness, newAgent, type TestAgent } from "../helpers/embedding-writer-race";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper } from "../helpers/harper-lifecycle";
 import { armMemoryReadFailure, componentWithFailingMemoryRead, memoryReadConsumerStack, type FailingComponent } from "../helpers/host-pointer-failing-component";
@@ -133,6 +136,7 @@ describe("a row that is not a version of this skill", () => {
     ["an ordinary memory under the second archived id", (_, second) => ({ ...second, tags: ["note"], skillSubjectId: null })],
     ["another skill of the agent under an archived id", (first) => ({ ...first, skillSubjectId: "rs-other" })],
     ["another agent's memory under the id that the first version superseded", (first) => ({ ...first, id: `${first.id}-note`, agentId: bob.id, tags: ["note"], skillSubjectId: null }), true],
+    ["another agent's skill under the id that the first version superseded", (first) => ({ ...first, id: `${first.id}-old`, agentId: bob.id, skillSubjectId: null }), true],
   ];
   for (const [name, foreign, superseded] of cases) {
     test(`${name}: nothing is written or closed`, async () => {
@@ -247,8 +251,8 @@ describe("a skill comes back as archived", () => {
       const { embedding, embeddingModel, embeddedContentHash, contentHash, ...bare } = rows[0];
       expect(outcome(await restore([{ ...bare, trigger, content }]))).toEqual([200, "stored", [id], []]);
       const [stored] = await versionsOf(id);
-      const computed = trigger || content ? [embedding.length, embeddingModel, "string"] : [0, null, "undefined"];
-      expect([stored.embedding?.length ?? 0, stored.embeddingModel ?? null, typeof (stored.embeddedContentHash ?? undefined)]).toEqual(computed);
+      const computed = trigger || content ? [embedding.length, embeddingModel, embeddedTextHash(stored)] : [0, null, null];
+      expect([stored.embedding?.length ?? 0, stored.embeddingModel ?? null, stored.embeddedContentHash ?? null]).toEqual(computed);
     }
   }, 180_000);
 
@@ -268,18 +272,194 @@ describe("a skill comes back as archived", () => {
 });
 
 describe("a skill of the operator, who has no Agent row", () => {
-  for (const name of ["skill:using-flair", "rs-operator-skill"]) {
-    test(`${name} comes back`, async () => {
-      const operator = h.harper.admin.username;
-      expect(await h.ops({ operation: "search_by_id", database: "flair", table: "Agent", ids: [operator], get_attributes: ["id"] })).toEqual([]);
-      await written(() => h.admin("PUT", `/Memory/${name}`, skillBody(name, "1", { agentId: operator })));
-      const rows = await versionsOf(name);
-      await purge(name);
-      expect(outcome(await restore(rows))).toEqual([200, "stored", [name], []]);
-      expect(asArchived(await versionsOf(name))).toEqual(asArchived(rows));
-      for (const flags of [{}, REPLACE]) expect(outcome(await restore(rows, flags))).toEqual([200, "unchanged", [], []]);
-    }, 120_000);
-  }
+  test("comes back", async () => {
+    const [name, operator] = ["rs-operator-skill", h.harper.admin.username];
+    expect(await h.ops({ operation: "search_by_id", database: "flair", table: "Agent", ids: [operator], get_attributes: ["id"] })).toEqual([]);
+    await written(() => h.admin("PUT", `/Memory/${name}`, skillBody(name, "1", { agentId: operator })));
+    const rows = await versionsOf(name);
+    await purge(name);
+    expect(outcome(await restore(rows, { operatorOwned: true }))).toEqual([200, "stored", [name], []]);
+    expect(asArchived(await versionsOf(name))).toEqual(asArchived(rows));
+    for (const flags of [{}, REPLACE]) expect(outcome(await restore(rows, { ...flags, operatorOwned: true }))).toEqual([200, "unchanged", [], []]);
+  }, 120_000);
+
+  test("without `operatorOwned` its owner has to be an agent, also under the name of the sender", async () => {
+    const [name, operator] = ["rs-operator-agent", h.harper.admin.username];
+    await written(() => h.admin("PUT", `/Memory/${name}`, skillBody(name, "1", { agentId: operator })));
+    const rows = await versionsOf(name);
+    await purge(name);
+    for (const flags of [{}, REPLACE, { operatorOwned: false }]) {
+      expect(await restore(rows, flags)).toEqual([404, { error: "agent_not_found", id: operator }]);
+      expect(await restore(rows, { ...flags, check: true })).toMatchObject([404, { error: "agent_not_found", id: operator, plan: { outcome: "stored" } }]);
+    }
+    expect(await versionsOf(name)).toEqual([]);
+  }, 120_000);
+});
+
+describe("the shipped skill, as `flair init` writes it", () => {
+  type Operator = { user: string; pass: string };
+  const seed = currentSeed();
+  /** A later release: its text is another one, and this one is among the shipped ones. */
+  const later: SeedCurrent = { ...seed, content: `${seed.content}\nOne more line.`, hashes: [...seed.hashes, usingFlairSkillHash(seed.content)] };
+  /** What `flair init` does, run by this operator. */
+  const init = async ({ user, pass }: Operator, release = seed): Promise<string> => {
+    const done = await runSkillSeed(skillSeedRestIo({ baseUrl: h.harper.httpURL, user, pass }, release), release);
+    return done.kind === "ok" ? done.action : done.error;
+  };
+  /** The archive has no agent for the owner, unless the flags say something else. */
+  const answerAs = async ({ user, pass }: Operator, versions: Row[], flags: Row = {}) => {
+    const authorization = `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
+    return answerOf(await fetch(`${h.harper.httpURL}/RestoreSkill`, { method: "POST", headers: { "Content-Type": "application/json", authorization }, body: JSON.stringify({ versions, operatorOwned: true, ...flags }) }));
+  };
+  const restoreAs = async (...call: Parameters<typeof answerAs>) => outcome(await answerAs(...call));
+  const state = async () => (await versionsOf(SEED_SKILL_ID)).map((row) => [row.id, row.agentId, row.content === seed.content]);
+  /** No version of it is left, and no record of one. A purge takes all versions of a skill. */
+  const clean = async (): Promise<void> => {
+    const [row] = await versionsOf(SEED_SKILL_ID);
+    if (row) await purge(row.id);
+    await forgetRecords(SEED_SKILL_ID);
+    expect(await state()).toEqual([]);
+  };
+  let first: Operator;
+  const second: Operator = { user: "rs-second-operator", pass: randomUUID() };
+  /** The archived row, of the first operator. */
+  let rows: Row[];
+  beforeAll(async () => {
+    first = { user: h.harper.admin.username, pass: h.harper.admin.password };
+    await h.ops({ operation: "add_user", username: second.user, password: second.pass, role: "super_user", active: true });
+    await clean();
+    expect(await init(first)).toBe("create");
+    rows = await versionsOf(SEED_SKILL_ID);
+    expect(rows.map((row) => row.agentId)).toEqual([first.user]);
+  }, 120_000);
+
+  test("on its own instance nothing is written, whichever operator restores", async () => {
+    const before = await versionsOf(SEED_SKILL_ID);
+    for (const who of [first, second]) {
+      for (const flags of [{ check: true }, {}, REPLACE]) expect(await restoreAs(who, rows, flags)).toEqual([200, "unchanged", [], []]);
+    }
+    expect(await versionsOf(SEED_SKILL_ID)).toEqual(before);
+    expect(await init(first)).toBe("unchanged");
+  }, 120_000);
+
+  test("elsewhere it gets the operator who restores it, or keeps the one that it has there", async () => {
+    for (const who of [first, second]) {
+      for (const flags of [{}, REPLACE]) {
+        await clean();
+        for (const check of [true, false]) expect(await restoreAs(who, rows, { ...flags, check })).toEqual([200, "stored", [SEED_SKILL_ID], []]);
+        expect(await state()).toEqual([[SEED_SKILL_ID, who.user, true]]);
+        expect(await init(who)).toBe("unchanged");
+        expect(await restoreAs(who, rows, flags)).toEqual([200, "unchanged", [], []]);
+
+        // Written there by its own `flair init`, with its own creation time.
+        await clean();
+        expect(await init(who)).toBe("create");
+        expect(await restoreAs(who, rows, flags)).toEqual("replace" in flags ? [200, "updated", [SEED_SKILL_ID], []] : [200, "differs_here", [], [], SEED_SKILL_ID]);
+        expect(await state()).toEqual([[SEED_SKILL_ID, who.user, true]]);
+        expect(await init(who)).toBe("unchanged");
+      }
+    }
+  }, 240_000);
+
+  test("an older shipped text: merge leaves a newer one, and `flair init` replaces the restored one", async () => {
+    await clean();
+    expect(await init(second, later)).toBe("create");
+    expect(await restoreAs(second, rows)).toEqual([200, "differs_here", [], [], SEED_SKILL_ID]);
+    expect(await init(second, later)).toBe("unchanged");
+    expect(await restoreAs(second, rows, REPLACE)).toEqual([200, "updated", [SEED_SKILL_ID], []]);
+    expect(await state()).toEqual([[SEED_SKILL_ID, second.user, true]]);
+    expect(await init(second, later)).toBe("replace");
+  }, 120_000);
+
+  test("the text of its own row is stored without redaction; its description, and a version of the operator's own, are redacted", async () => {
+    const token = `ghp_${"c".repeat(24)}`;
+    const shipped = { ...rows[0], validTo: new Date().toISOString(), metadata: JSON.stringify({ name: "using-flair", description: `Use ${token}.` }) };
+    const own = { ...rows[0], id: "rs-own-version", supersedes: SEED_SKILL_ID, skillSubjectId: SEED_SKILL_ID };
+    for (const who of [first, second]) {
+      await clean();
+      const [status, answer] = await answerAs(who, [shipped, own]);
+      expect([status, answer.outcome, answer.redacted]).toEqual([200, "stored", [SEED_SKILL_ID, "rs-own-version"]]);
+      expect(await state()).toEqual([[SEED_SKILL_ID, who.user, true], ["rs-own-version", who.user, false]]);
+      expect(JSON.stringify(await versionsOf(SEED_SKILL_ID))).not.toContain(token);
+    }
+  }, 120_000);
+
+  test("one that an agent has in the archive is refused, also under the name of the operator who has it here", async () => {
+    const own = { ...rows[0], id: "rs-own-version", supersedes: SEED_SKILL_ID, skillSubjectId: SEED_SKILL_ID };
+    for (const here of [false, true]) {
+      await clean();
+      if (here) expect(await init(first)).toBe("create");
+      const before = [await versionsOf(SEED_SKILL_ID), await recordsOf(SEED_SKILL_ID)];
+      for (const agentId of [ada.id, first.user, "rs-nobody"]) {
+        for (const versions of [rows, [own]]) {
+          for (const flags of [{ check: true }, {}, REPLACE, { ...REPLACE, check: true, operatorOwned: undefined }]) {
+            const answer = await answerAs(first, versions.map((row) => ({ ...row, agentId })), { operatorOwned: false, ...flags });
+            expect(answer).toEqual([409, { error: "skill_id_reserved", id: SEED_SKILL_ID }]);
+          }
+        }
+      }
+      expect([await versionsOf(SEED_SKILL_ID), await recordsOf(SEED_SKILL_ID)]).toEqual(before);
+    }
+  }, 120_000);
+
+  test("an agent here with the name of its archived owner changes nothing: another operator gets it", async () => {
+    for (const flags of [{}, REPLACE]) {
+      await clean();
+      expect(await restoreAs(first, rows.map((row) => ({ ...row, agentId: ada.id })), flags)).toEqual([200, "stored", [SEED_SKILL_ID], []]);
+      expect(await state()).toEqual([[SEED_SKILL_ID, first.user, true]]);
+      expect(await init(first)).toBe("unchanged");
+    }
+  }, 120_000);
+
+  test("one that an agent has here is left alone, also when the agent has the name of an administrator", async () => {
+    await h.ops({ operation: "insert", database: "flair", table: "Agent", records: [{ id: second.user, name: second.user, role: "agent", publicKey: "pending", createdAt: rows[0].createdAt }] });
+    try {
+      await clean();
+      expect(await restoreAs(second, rows)).toEqual([409, "skill_id_taken", SEED_SKILL_ID]);
+      expect(await state()).toEqual([]);
+      for (const agentId of [ada.id, second.user]) {
+        await clean();
+        await insert({ ...rows[0], agentId });
+        const here = await versionsOf(SEED_SKILL_ID);
+        for (const who of [first, second]) {
+          for (const flags of [{ check: true }, {}, REPLACE]) expect(await restoreAs(who, rows, flags)).toEqual([409, "skill_id_taken", SEED_SKILL_ID]);
+        }
+        expect(await versionsOf(SEED_SKILL_ID)).toEqual(here);
+      }
+    } finally {
+      await h.ops({ operation: "delete", database: "flair", table: "Agent", ids: [second.user] });
+    }
+  }, 120_000);
+
+  test("another owner between the plan and the write: nothing is written, and the next call counts it", async () => {
+    const records = [{ id: second.user, name: second.user, role: "agent", publicKey: "pending", createdAt: rows[0].createdAt }];
+    for (const [who, change, next] of [
+      // An agent gets the name of the operator who has the skill here.
+      [second, () => h.ops({ operation: "insert", database: "flair", table: "Agent", records }), [409, "skill_id_taken", SEED_SKILL_ID]],
+      // Another operator writes it, where nothing was.
+      [first, () => init(second), [200, "updated", [SEED_SKILL_ID], []]],
+    ] as [Operator, () => Promise<unknown>, unknown[]][]) {
+      await clean();
+      if (who === second) expect(await init(second)).toBe("create");
+      const stored = async () => [await versionsOf(SEED_SKILL_ID), await recordsOf(SEED_SKILL_ID)];
+      h.arm("skill-restore-planned");
+      const pending = restoreAs(who, rows, REPLACE);
+      let changed: Row[][] = [];
+      try {
+        await h.assertPaused("skill-restore-planned");
+        await change();
+        changed = await stored();
+      } finally { h.letGo("skill-restore-planned"); }
+      try {
+        expect(await pending).toEqual([409, "skill_head_moved"]);
+        expect(await stored()).toEqual(changed);
+        expect(await restoreAs(who, rows, REPLACE)).toEqual(next);
+        expect((await state()).map(([, owner]) => owner)).toEqual([second.user]);
+      } finally {
+        await h.ops({ operation: "delete", database: "flair", table: "Agent", ids: [second.user] });
+      }
+    }
+  }, 120_000);
 });
 
 describe("over what is here", () => {
@@ -506,14 +686,22 @@ describe("search", () => {
 });
 
 describe("what is refused", () => {
-  test("an agent, an agent that is an administrator, and a request without a credential", async () => {
+  test("an agent, an agent that is an administrator, a Harper user that is none, and a request without a credential", async () => {
     const { id, rows } = await skill("who", "1");
     await purge(id);
+    const all = { read: true, insert: true, update: true, delete: true, attribute_permissions: [] };
+    await h.ops({ operation: "add_role", role: "rs_user", permission: { super_user: false, flair: { tables: { Memory: all, InstructionVersion: all } } } });
+    const password = randomUUID();
+    await h.ops({ operation: "add_user", username: "rs-user", password, role: "rs_user", active: true });
+    const headers = { "Content-Type": "application/json" };
+    const basic = { ...headers, Authorization: `Basic ${Buffer.from(`rs-user:${password}`).toString("base64")}` };
     for (const flags of [{}, { check: true }]) {
       const body = { versions: rows, ...flags };
       for (const who of [ada, root]) expect((await h.signed(who, "POST", "/RestoreSkill", body)).status).toBe(403);
-      const anonymous = await fetch(`${h.harper.httpURL}/RestoreSkill`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      expect([401, 403]).toContain(anonymous.status);
+      for (const sent of [headers, basic]) {
+        const response = await fetch(`${h.harper.httpURL}/RestoreSkill`, { method: "POST", headers: sent, body: JSON.stringify(body) });
+        expect([401, 403]).toContain(response.status);
+      }
     }
     expect(await versionsOf(id)).toEqual([]);
     expect(outcome(await restore(rows, { check: true }))).toEqual([200, "stored", [id], []]);
@@ -529,14 +717,40 @@ describe("what is refused", () => {
       [[{ ...first, validTo: "2999-01-01T00:00:00.000Z" }, second], {}, [400, "invalid_archived_skill", first.id, "validTo"]],
       [[{ ...second, skillSubjectId: "a", supersedes: "b" }], {}, [400, "invalid_archived_skill", second.id, "supersedes"]],
       [rows.map((row) => ({ ...row, agentId: "rs-nobody" })), {}, [404, "agent_not_found", "rs-nobody"]],
+      [rows.map((row) => ({ ...row, agentId: "rs-nobody" })), { operatorOwned: true }, [404, "agent_not_found", "rs-nobody"]],
+      [rows.map((row) => ({ ...row, agentId: "  " })), {}, [404, "agent_not_found", "  "]],
       [[{ ...second, id: "a.content", skillSubjectId: "a.content", supersedes: null }], {}, [400, "memory_id_content_suffix"]],
       [[{ ...second, id: "a.trigger", skillSubjectId: "a.trigger", supersedes: null }], {}, [400, "memory_id_attribute_suffix"]],
       [[{ ...second, id: "a", skillSubjectId: "b.trigger", supersedes: "b.trigger" }], {}, [400, "memory_id_attribute_suffix"]],
       [rows, { check: "yes" }, [400, "invalid_archived_skill", "check"]],
       [rows, { replace: 1 }, [400, "invalid_archived_skill", "replace"]],
+      [rows, { operatorOwned: "true" }, [400, "invalid_archived_skill", "operatorOwned"]],
     ];
     for (const [versions, flags, expected] of cases) expect(outcome(await restore(versions, flags))).toEqual(expected);
     expect(await versionsOf(id)).toEqual([]);
+  }, 120_000);
+
+  test("a check for an agent that is not here answers 404 with the plan, unless the skill itself is refused", async () => {
+    const { id, rows } = await skill("no-agent", "1", "2");
+    await purge(id);
+    const theirs = rows.map((row) => ({ ...row, agentId: "rs-nobody" }));
+    for (const flags of [{}, REPLACE]) {
+      const [status, { error, id: agent, plan }] = await restore(theirs, { check: true, ...flags });
+      expect([status, error, agent]).toEqual([404, "agent_not_found", "rs-nobody"]);
+      expect(plan).toEqual((await restore(rows, { check: true, ...flags }))[1]);
+      expect(plan).toMatchObject({ outcome: "stored", written: [rows[0].id, rows[1].id] });
+      expect((await restore(theirs, flags))[1]).toEqual({ error: "agent_not_found", id: "rs-nobody" });
+    }
+    expect(outcome(await restore([theirs[0], { ...theirs[1], content: REFUSED_TEXT }], { check: true }))).toEqual([400, "skill_scan_rejected", rows[1].id]);
+    expect(await versionsOf(id)).toEqual([]);
+    // Another agent has the skill here: the check says that, and a write is refused for its agent first.
+    await insert(rows[0]);
+    const here = await versionsOf(id);
+    for (const flags of [{}, REPLACE]) {
+      expect(outcome(await restore(theirs, { check: true, ...flags }))).toEqual([409, "skill_id_taken", rows[0].id]);
+      expect(outcome(await restore(theirs, flags))).toEqual([404, "agent_not_found", "rs-nobody"]);
+    }
+    expect(await versionsOf(id)).toEqual(here);
   }, 120_000);
 
   test("a current version that fails the content checks: nothing is stored", async () => {

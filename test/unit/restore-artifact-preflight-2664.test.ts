@@ -132,7 +132,7 @@ describe("restore verifies the archive's digest sidecar before any request (#266
       expect(result.stdout).toContain(`Archive SHA-256: ${sha256(COMPACT)} (matches ${result.archivePath}.sha256)`);
       if (label === "--dry-run") {
         // Reads and the prepare command only: nothing is written.
-        expect(result.calls.map((call) => `${call.method} ${call.path}`)).toEqual(["GET /Agent/flint", "POST /AgentAdminMutation"]);
+        expect(result.calls.map((call) => `${call.method} ${call.path}`)).toEqual(["GET /Agent/flint", "POST /AgentAdminMutation", "GET /Memory"]);
         expect(JSON.parse(result.calls[1]!.body!).op).toBe("prepare");
         expect(result.stdout).toContain("Dry run complete");
         return;
