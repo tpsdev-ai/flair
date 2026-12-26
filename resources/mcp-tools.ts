@@ -654,7 +654,7 @@ async function memoryUpdate(agent: ResolvedAgent, args: any) {
     try {
       answer = await unwrap(await Cls.patch((existing as any).id, sent, delegationContext(agent)));
     } catch (err: any) {
-      // The memory was deleted after the read above: a PATCH does not create it.
+      // The PATCH answered 404: no memory was updated.
       if (err?.statusCode !== 404) throw err;
       return { error: "memory not found", status: 404 };
     }

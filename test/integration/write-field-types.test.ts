@@ -2,8 +2,8 @@
  * write-field-types.test.ts — real Harper: a POST, PUT or PATCH of a verified
  * caller answers 400 `ValidationError` for a declared field with a value of
  * another type. The answer names the field, not the value, and nothing is
- * stored. A body that is neither a plain object nor a list of them answers 400
- * `body_must_be_object`. The shapes that Flair's own clients send are stored.
+ * stored. The shape of the decoded body is covered too (400
+ * `body_must_be_object`). The shapes that Flair's own clients send are stored.
  *
  * Rows are read back through the operations API.
  *
@@ -67,7 +67,7 @@ async function send(who: Caller, method: string, path: string, body?: unknown, t
   try { parsed = JSON.parse(text); } catch { /* the text is compared */ }
   return { status: res.status, body: text === "" ? null : parsed };
 }
-/** A request without a body or a type, which `fetch` cannot send: without a `Content-Length` either, or with the given one. */
+/** A request without a body or a type, written to a socket, so that it has no `Content-Length` or the given one. */
 function sendNothing(who: Caller, method: string, path: string, length?: "0"): Promise<{ status: number; body: any }> {
   const { host, hostname, port } = new URL(harper.httpURL);
   return new Promise((resolve, reject) => {
@@ -358,7 +358,7 @@ describe("a body that is neither a plain object nor a list of them", () => {
     }
   }, 60_000);
 
-  test("/Agent takes a list only as a collection PUT to /Agent/: it answers 400 for something else in the list, and writes the other records", async () => {
+  test("PUT /Agent/ takes a list: it answers 400 for a Map or a list in it, and the other record is stored; POST and PUT /Agent, and PUT and PATCH of one record, refuse a list", async () => {
     const row = (await stored("Agent", other.id))!;
     for (const [method, path] of [["POST", "/Agent"], ["PUT", "/Agent"], ["PUT", `/Agent/${other.id}`], ["PATCH", `/Agent/${other.id}`]]) {
       expect(await send("admin", method, path, [{ ...row, displayName: TEXT }]), `${method} ${path}`).toMatchObject(refused("body_must_be_object"));
@@ -451,7 +451,7 @@ describe("a body that is neither a plain object nor a list of them", () => {
     }
   }, 30_000);
 
-  test("a heartbeat without a body, or with an empty one of any type, is stored", async () => {
+  test("a heartbeat without a body, or with one of the empty bodies above, is stored", async () => {
     const heartbeats = Object.entries(empties).map(([name, [sent, type]]) => [name, () => send(owner, "POST", "/Presence", sent, type)] as const);
     for (const [name, beat] of [["no body", () => sendNothing(owner, "POST", "/Presence")] as const, ...heartbeats]) {
       await seed("Presence", body("Presence", owner.id));

@@ -671,6 +671,15 @@ export class AgentFleet extends Resource {
           const h = await collectionResource(flair("AgentSeed"), ctx);
           return h.post(body.seed);
         });
+      case "patchMemoryNamingOwner":
+        // A trusted internal PATCH of a memory whose `agentId` is an own, an
+        // inherited or a non-enumerable property of the body.
+        return run(async () => {
+          const record = body.as === "inherited" ? Object.create({ agentId: body.agentId }) : {};
+          if (body.as !== "inherited") Object.defineProperty(record, "agentId", { value: body.agentId, enumerable: body.as === "own", writable: true, configurable: true });
+          const h = await flair("Memory").getResource({ id: body.id }, internalContext(), {});
+          return h.patch(Object.assign(record, { content: body.content }));
+        });
       case "postMemory":
         return run(async () => {
           const h = await collectionResource(flair("Memory"), agentContext(body.agentId));

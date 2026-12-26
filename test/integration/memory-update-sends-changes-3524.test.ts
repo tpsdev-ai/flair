@@ -63,6 +63,15 @@ const rows = (table: string, attribute: string, value: string): Promise<any[]> =
   op({ operation: "search_by_value", database: "flair", table, search_attribute: attribute, search_value: value, get_attributes: ["*"] });
 const stored = async (id: string): Promise<any> => (await rows("Memory", "id", id))[0];
 
+/** One operation of the fixture's AgentFleet, in process. */
+async function inProcess(operation: Record<string, unknown>): Promise<any> {
+  const res = await fetch(`${harper.httpURL}/AgentFleet/`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: adminAuth() },
+    body: JSON.stringify(operation), signal: AbortSignal.timeout(40_000),
+  });
+  return res.json();
+}
+
 /** One tools/call through the shipped mcpHandler as the owner, or the agent of `sub`, with a token of `clientId` when one is given. */
 async function mcpTool(name: string, args: Record<string, unknown>, clientId?: string, sub = SUB): Promise<{ isError: boolean; answer: any }> {
   const res = await fetch(`${harper.httpURL}/AgentFleet/`, {
@@ -353,5 +362,14 @@ describe("a memory that is deleted between the read and the write", () => {
     }
     await bossClient.request("PATCH", `/Memory/${id}`, { content: "a text", agentId: owner.id });
     expect(await stored(id)).toMatchObject({ id, agentId: owner.id, content: "a text" });
+  }, 60_000);
+
+  test("a trusted internal PATCH of a memory that is not stored creates it only when the stored copy of the body names its agentId", async () => {
+    for (const as of ["inherited", "non-enumerable", "own"]) {
+      const id = `mem-${sfx}-${++seq}`;
+      const answer = await inProcess({ op: "patchMemoryNamingOwner", id, as, agentId: owner.id, content: "a text" });
+      if (as === "own") expect(await stored(id), JSON.stringify(answer)).toMatchObject({ id, agentId: owner.id, content: "a text" });
+      else expect([answer.statusCode, await stored(id)], as).toEqual([404, undefined]);
+    }
   }, 60_000);
 });

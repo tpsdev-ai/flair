@@ -6,7 +6,7 @@
  * refused with `body_must_be_object` (400). `refuseNonPlainBody` decides on the
  * body as Harper parsed it, for the owner-scoped tables, and on the record given
  * to `post()`, `put()` or `patch()` of `Agent`, over HTTP or in process: there
- * each record must be a plain object.
+ * each record must be a plain object (`isPlainObject`).
  */
 
 export const BODY_MUST_BE_OBJECT_ERROR = "body_must_be_object";
@@ -35,9 +35,9 @@ export function bodyMustBeObject(allowArrayObjects = false): Response {
 }
 
 /**
- * True for an object with no prototype or with a root one (`Object.prototype` of any realm), and for an object that
- * inherits from a plain one. False for a list, a `Map`, a `Date`, bytes, an instance of any other class, which the own
- * `constructor` of its prototype shows, and for an object that inherits from one of those.
+ * Decided on the prototype chain: true for an object when each of its prototypes before the root one, which has no
+ * prototype itself (`Object.prototype` of any realm), has no `constructor` of its own. The first prototype of a list, a
+ * `Map`, a `Date`, bytes or an instance of an ordinary class has one.
  */
 function isPlainObject(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;

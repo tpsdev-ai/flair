@@ -190,7 +190,7 @@ export class Agent extends (databases as any).flair.Agent {
   allowDelete() { return allowAdmin((this as any).getContext?.()); }
 
   async post(content: any, context: any) {
-    // One plain object, checked before the snapshot, which makes one of any other object.
+    // Checked before the snapshot, which copies any object that is not an array into a plain one.
     const bodyDenial = refuseNonPlainBody([content]);
     if (bodyDenial) return bodyDenial;
     content = snapshotRecord(content);

@@ -24,9 +24,10 @@
  * read for an addressed owner check fails, the request is refused with
  * `owner_check_unavailable`.
  *
- * A POST, PUT or PATCH that passes, an administrator's included, is then checked
- * for a body that is a plain object or a list of them (resources/object-body-guard.ts,
- * 400), and for the declared types of its fields (resources/write-field-types.ts, 400).
+ * An HTTP POST, PUT or PATCH that passes, an administrator's included, then has
+ * its decoded body checked: for its shape (resources/object-body-guard.ts, 400; an
+ * empty heartbeat passes) and for the declared types of its fields
+ * (resources/write-field-types.ts, 400).
  *
  * The owner rule exempts administrators, trusted internal calls and anonymous
  * callers. Write targets with a non-null, non-false `checkPermission` take
@@ -268,7 +269,7 @@ export async function admitOwnerScopedWrite(
 /**
  * Give every table class named in `ownerFields` and present in `tables` its own
  * static `getResource` that admits a permission-marked write through
- * `admitOwnerScopedWrite`, and checks the shape and the field types of a verified caller's body
+ * `admitOwnerScopedWrite`, and checks the shape and the field types of a verified caller's HTTP body
  * (`checkFieldTypes`), before delegating to the inherited `getResource`.
  * Reads and writes without that marker delegate synchronously. Idempotent.
  * Returns the names of the guarded tables.

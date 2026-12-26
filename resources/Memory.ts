@@ -3729,23 +3729,23 @@ export class Memory extends (databases as any).flair.Memory {
           previous: existingForSkill ?? null,
         }
         : null;
-      // flair#3524: super.patch() refuses to create a row by the record Harper
-      // loaded before the lock. The same refusal applies when the read above
-      // found no row; an administrator or an internal caller may create one, if
-      // the body names its owner.
-      const createRefusal = existingForSkill ? null : patchCreateRefusal("Memory", String(content.agentId ?? "").trim() ? auth : { kind: "anonymous" });
-      if (createRefusal) throw createRefusal;
       // A PATCH that changes the row read above stamps the time; one that changes nothing does not.
       if (Object.keys(content).some((field) => !isDeepStrictEqual(content[field] ?? null, existingForSkill?.[field] ?? null))) {
         content.updatedAt = new Date().toISOString();
       }
+      const staged = structuredClone(content);
+      // flair#3524: super.patch() refuses to create a row by the record Harper
+      // loaded before the lock. The same refusal applies when the read above
+      // found no row; an administrator or an internal caller may create one, if
+      // the copy that is stored names its owner.
+      const createRefusal = existingForSkill ? null : patchCreateRefusal("Memory", String(staged.agentId ?? "").trim() ? auth : { kind: "anonymous" });
+      if (createRefusal) throw createRefusal;
       // flair#2478 slice 1: the ordinary PATCH runs in the transaction this call
       // already owns (opened in patchLocked); super.patch joins it, so the row
       // write commits when this callback returns, before the write lock releases.
       // flair#2561: a Response from the storage layer is not reported
       // (storageResult); it is returned from this transaction as the
       // write_response_withheld refusal.
-      const staged = structuredClone(content);
       const result = storageResult(await super.patch(staged, query));
       if (result instanceof Response) return result;
       if (!locked) {

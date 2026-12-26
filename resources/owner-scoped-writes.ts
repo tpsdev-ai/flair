@@ -7,8 +7,8 @@
  * stored owner, if reached; middleware can return the owner refusal first.
  * For collection PUT/PATCH/DELETE, if reached, the table guard returns the
  * collection refusal; existing DELETE middleware may refuse earlier. A POST to a collection is delegated
- * to each resource's own POST handling. A POST, PUT or PATCH that passes, an
- * administrator's too, has its body's shape and field types checked. An incomplete installation (a missing or empty
+ * to each resource's own POST handling. An HTTP POST, PUT or PATCH that passes, an
+ * administrator's too, has the shape and the field types of its decoded body checked. An incomplete installation (a missing or empty
  * registry, or an owner-scoped table that could not be guarded) is logged as an
  * error at load.
  *
