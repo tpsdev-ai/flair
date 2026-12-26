@@ -14,8 +14,8 @@
 // dashboard printed "admin: yes" for a principal allowAdmin() rejects. These
 // tests pin the three properties that make that unrepresentable:
 //
-//   1. a write through the Agent resource can no longer STORE a disagreement
-//      (either field asks for admin → both are set; neither → both cleared),
+//   1. a POST, a PUT or an ordinary PATCH that names one of the fields reconciles the two
+//      (in an administrator's PATCH `role` decides, flair#3607),
 //   2. a non-admin can no longer grant itself admin by writing either field,
 //   3. a privilege change is effective on the agent's next request.
 //
@@ -268,6 +268,99 @@ describe("flair#941 — one meaning, one answer, on every surface", () => {
       const status = await probeAdminOnly(harper, fresh);
       expect(status, `promoted agent got ${status}, expected 200 immediately`).toBe(200);
     }, 60_000);
+  });
+
+  // ── An administrator's PATCH: `role` decides, `admin` follows (flair#3607) ─
+  describe("an administrator's PATCH with role or admin", () => {
+    const seeded = async (name: string, role: string, admin: boolean): Promise<TestAgent> => {
+      const agent = mkAgent(`aft-patch-${name}-${randomUUID().slice(0, 8)}`);
+      const res = await adminOp(harper, {
+        operation: "insert", database: "flair", table: "Agent",
+        records: [{ id: agent.id, name: agent.id, role, admin, runtime: "stored", publicKey: agent.publicKey, createdAt: new Date().toISOString() }],
+      });
+      expect(res.status).toBe(200);
+      return agent;
+    };
+    const patch = async (signer: TestAgent, id: string, body: Record<string, unknown>): Promise<{ status: number; text: string }> => {
+      const path = `/Agent/${id}`;
+      const res = await fetch(`${harper.httpURL}${path}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: ed25519Header(signer, "PATCH", path) },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20_000),
+      });
+      return { status: res.status, text: await res.text() };
+    };
+    const wholeRow = async (id: string): Promise<any> => (await (await adminOp(harper, {
+      operation: "search_by_id", database: "flair", table: "Agent", ids: [id], get_attributes: ["*"],
+    })).json())[0];
+
+    test("another role alone ends the administrator state, on another record and on its own", async () => {
+      for (const own of [false, true]) {
+        const agent = await seeded("role", "admin", true);
+        expect(await probeAdminOnly(harper, agent)).toBe(200);
+        const res = await patch(own ? agent : roleAdmin, agent.id, { role: "researcher", runtime: "patched" });
+        expect(res.status, res.text).toBe(204);
+        expect(await wholeRow(agent.id)).toMatchObject({ role: "researcher", admin: false, runtime: "patched" });
+        expect(await probeAdminOnly(harper, agent)).toBe(403);
+      }
+    }, 30_000);
+
+    test("admin: false alone on an administrator is refused 400 and stores nothing", async () => {
+      const agent = await seeded("admin", "admin", true);
+      const before = await wholeRow(agent.id);
+      const res = await patch(roleAdmin, agent.id, { admin: false, runtime: "patched" });
+      expect(res.status, res.text).toBe(400);
+      expect(JSON.parse(res.text)).toEqual({ error: "agent_role_mismatch", message: expect.stringContaining("send the `role`") });
+      expect(await wholeRow(agent.id)).toEqual(before);
+      expect(await probeAdminOnly(harper, agent)).toBe(200);
+    }, 30_000);
+
+    test("a role and an admin that contradict each other are refused 400 and store nothing", async () => {
+      for (const [role, admin, gate] of [["admin", true, 200], ["agent", false, 403]] as const) {
+        const agent = await seeded("both", role, admin);
+        const before = await wholeRow(agent.id);
+        for (const body of [{ role: "admin", admin: false }, { role: "agent", admin: true }]) {
+          const res = await patch(roleAdmin, agent.id, { ...body, runtime: "patched" });
+          expect(res.status, res.text).toBe(400);
+          expect(JSON.parse(res.text).error).toBe("agent_role_mismatch");
+        }
+        expect(await wholeRow(agent.id)).toEqual(before);
+        expect(await probeAdminOnly(harper, agent)).toBe(gate);
+      }
+    }, 30_000);
+
+    test("fields that agree, and admin: true or role \"admin\" alone, store both", async () => {
+      const agent = await seeded("agree", "agent", false);
+      for (const [body, role, admin, gate] of [
+        [{ role: "admin", admin: true }, "admin", true, 200],
+        [{ role: "agent", admin: false }, "agent", false, 403],
+        [{ admin: true }, "admin", true, 200],
+        [{ role: "agent" }, "agent", false, 403],
+        [{ role: "admin" }, "admin", true, 200],
+      ] as const) {
+        const res = await patch(roleAdmin, agent.id, body);
+        expect(res.status, res.text).toBe(204);
+        expect(await wholeRow(agent.id)).toMatchObject({ role, admin });
+        expect(await probeAdminOnly(harper, agent)).toBe(gate);
+      }
+    }, 30_000);
+
+    test("an agent that is no administrator may change its label, and not its administrator state", async () => {
+      const agent = await seeded("own", "agent", false);
+      for (const [body, status, role] of [
+        [{ role: "researcher" }, 204, "researcher"],
+        [{ admin: false }, 204, "researcher"],
+        [{ role: "agent", admin: true }, 403, "researcher"],
+        [{ role: "admin", admin: false }, 403, "researcher"],
+        [{ role: "agent", admin: false }, 204, "agent"],
+      ] as const) {
+        const res = await patch(agent, agent.id, body);
+        expect(res.status, res.text).toBe(status);
+        expect(await wholeRow(agent.id)).toMatchObject({ role, admin: false });
+      }
+      expect(await probeAdminOnly(harper, agent)).toBe(403);
+    }, 30_000);
   });
 
   // ── The public roster does not disclose administrator status ─────────────
