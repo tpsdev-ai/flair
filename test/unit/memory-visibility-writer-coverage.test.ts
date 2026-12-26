@@ -99,6 +99,10 @@ const POLICY: Record<string, PolicyEntry[]> = {
     { count: 2, classification: "TABLE_HANDLE", note: "reindex row handle and the lock handle" },
     { count: 1, classification: "NON_CREATE", note: "admin reindex re-PUT of an existing row" },
   ],
+  "resources/RestoreSkill.ts": [
+    { count: 1, classification: "TABLE_HANDLE", note: "table handle for the reads, the lock store and the put" },
+    { count: 1, classification: "STAMPS", note: "POST /RestoreSkill archived versions (stampCreateVisibility) and closes of stored ones" },
+  ],
   "resources/auth-middleware.ts": [
     { count: 1, classification: "TABLE_HANDLE", note: "table handle for the embedding backfill" },
     { count: 1, classification: "NON_CREATE", note: "embedding backfill update write-back" },

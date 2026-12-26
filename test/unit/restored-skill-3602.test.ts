@@ -161,7 +161,11 @@ describe("what is written", () => {
     ["one id has another text here", { archived: UPDATED, stored: [closed(1, { content: "mine" }), version(2)] }, ["differs_here", [], [], "v1"], ["updated", ["v1"]]],
     ["an open version has another visibility here", { archived: UPDATED, stored: [closed(1), version(2, { visibility: "private" })] }, ["differs_here", [], [], "v2"], ["updated", ["v2"]]],
     ["a version has another creation time here", { archived: UPDATED, stored: [closed(1), version(2, { createdAt: day(9) })] }, ["differs_here", [], [], "v2"], ["updated", ["v2"]]],
+    ["a version has expired here, and the archive has no expiry", { archived: UPDATED, stored: [closed(1), version(2, { expiresAt: day(3) })] }, ["differs_here", [], [], "v2"], ["updated", ["v2"]]],
     ["one id is the skill of another agent", { archived: UPDATED, stored: [version(2, { agentId: "bob" })] }, ["id_taken", [], [], "v2"], ["id_taken", [], [], "v2"]],
+    ["a version is stored here without its subject, which is its own id", { archived: UPDATED, stored: [closed(1, { skillSubjectId: undefined }), version(2)] }, ["unchanged"], ["unchanged"]],
+    // Its later versions here would have its own id as the subject.
+    ["a version is stored here without its subject, which is the memory that it superseded", { archived: [closed(1, { supersedes: "note", skillSubjectId: "note" })], stored: [closed(1, { supersedes: "note", skillSubjectId: undefined })] }, ["id_taken", [], [], "v1"], ["id_taken", [], [], "v1"]],
     ["one id is another skill of the agent", { archived: UPDATED, stored: [version(2, { skillSubjectId: "other" })] }, ["id_taken", [], [], "v2"], ["id_taken", [], [], "v2"]],
     ["one id is an ordinary memory", { archived: UPDATED, stored: [version(2, { tags: ["note"] })] }, ["id_taken", [], [], "v2"], ["id_taken", [], [], "v2"]],
     ["another agent's skill has the subject", { archived: UPDATED, stored: [version(9, { agentId: "bob" })] }, ["id_taken", [], [], "v9"], ["id_taken", [], [], "v9"]],
@@ -207,6 +211,12 @@ describe("what is written", () => {
     const [first, second] = [version(1, { supersedes: "note", skillSubjectId: "note" }), closed(2, { skillSubjectId: "note" })];
     const note = version(1, { id: "note", skillSubjectId: "note", tags: ["note"], validTo: day(1) });
     for (const replace of [false, true]) expect(decide({ archived: [second, first], stored: [note, first, second] }, replace)).toEqual(["unchanged", [], []]);
+  });
+
+  test("another agent's ordinary memory under the superseded id is not the one that the skill began with", () => {
+    const skill = [version(1, { supersedes: "note", skillSubjectId: "note" })];
+    const note = version(1, { id: "note", agentId: "bob", skillSubjectId: null, tags: ["note"] });
+    for (const replace of [false, true]) expect(decide({ archived: skill, stored: [note] }, replace)).toEqual(["id_taken", [], [], "note"]);
   });
 
   test("a row from before the subject field is a version of its own id", () => {

@@ -1,5 +1,5 @@
 /**
- * What counts as one archived skill, and what restoring it writes (flair#3602).
+ * What `POST /RestoreSkill` (resources/RestoreSkill.ts) accepts as one archived skill, and what it then writes (flair#3602).
  * Only the rules: the caller reads the stored rows and does the writing.
  */
 import { isOpenLiveRow } from "../src/lib/open-live-row.js";
@@ -87,7 +87,7 @@ const differing = (version: Row, row: Row): string[] =>
   differingFields("Memory", { ...ABSENT, ...version, archived: version.archived === true }, { ...row, archived: row.archived === true })
     .filter((field) => version[field] != null || (field !== "visibility" && field !== "createdAt"));
 
-/** Do these fields leave the stored row the same version? One that the archive has closed can be stored as private. */
+/** Do these fields leave the stored row the same version? One that the archive has closed can have been stored as private (RestoreSkill.ts). */
 const sameVersion = (fields: string[], closed: boolean): boolean =>
   fields.every((field) => CLOSING.includes(field) || BOOKKEEPING.includes(field) || (field === "visibility" && closed));
 
@@ -98,7 +98,7 @@ function closingState(version: Row): Row {
 }
 
 /**
- * What to write. `archived` is the chain as in the archive, `restored` the same versions as they would be stored, `stored`
+ * What to write. `archived` is the chain from `archivedSkillChain`, `restored` the same versions as they would be stored, `stored`
  * the rows here under one of the ids, under the subject id, or with that subject. Without `replace` this instance wins:
  * only missing versions are added, and only versions that are open here are closed (`closingState`). `sameName`: another open
  * skill of the agent has the name of the archived one.
@@ -109,8 +109,9 @@ export function decideSkill(
   const nothing = (outcome: SkillPlan["outcome"], id?: string): SkillPlan => ({ outcome, write: [], close: [], id });
   const isOpen = (row: Row): boolean => isOpenLiveRow(row, Date.parse(now));
   const first = archived.find((version) => !archived.some(({ id }) => id === version.supersedes))!;
-  // The ordinary memory that the first version superseded has the subject too. It stays as it is.
-  const rows = stored.filter((row) => isSkillWrite(row) || row.id !== first.supersedes);
+  // The agent's ordinary memory that the first version superseded has the subject too. It stays as it is. A skill gets the
+  // agent of the memory that it supersedes, so one of another agent is not that memory.
+  const rows = stored.filter((row) => isSkillWrite(row) || row.id !== first.supersedes || row.agentId !== first.agentId);
   const taken = rows.find((row) => !isSkillWrite(row) || row.agentId !== first.agentId || subjectOf(row) !== subjectOf(first));
   if (taken) return nothing("id_taken", String(taken.id));
 
