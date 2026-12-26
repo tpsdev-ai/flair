@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 
 import { dirname, resolve } from "node:path";
 import * as render from "../render.js";
-import { isLocalBase, envAdminPass, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions, AdminPassSourceError, ADMIN_PASS_FILE_FLAG, ADMIN_PASS_HELP, ApiRequestOutcomeUnknown, apiErrorRawBody, boundErrorText, resolveRemRequestDeadlineMs, DEFAULT_REM_REQUEST_DEADLINE_MS } from "../lib/auth-resolve.js";
+import { isLocalBase, envAdminPass, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions, AdminPassSourceError, ADMIN_PASS_FILE_FLAG, ADMIN_PASS_HELP, ApiHttpError, ApiRequestOutcomeUnknown, apiErrorRawBody, boundErrorText, resolveRemRequestDeadlineMs, DEFAULT_REM_REQUEST_DEADLINE_MS } from "../lib/auth-resolve.js";
 import type { OpsSearch } from "../rem/runner.js";
 import {
   validatePromoteOpts,
@@ -30,6 +30,7 @@ import {
   type SourceMemoryFetch,
 } from "../rem/promote-policy.js";
 import { resolveHome } from "../lib/home.js";
+import { escapeTerminalText } from "../lib/terminal-text.js";
 
 export {
   validatePromoteOpts,
@@ -112,6 +113,12 @@ export function bindCli(fns: RemCli): void {
 
 function api(...args: any[]): Promise<any> {
   return cli.api(...args);
+}
+/** Store a decision on a candidate: only its fields are sent. The server's refusal can name stored text. */
+async function storeDecision(candidateId: string, decision: Record<string, string>): Promise<void> {
+  const answer = await api("PATCH", `/MemoryCandidate/${encodeRecordId(candidateId)}`, decision)
+    .catch((err) => { throw err instanceof ApiHttpError ? new Error(escapeTerminalText(err.message)) : err; });
+  if (answer?.error) throw new Error(`candidate row update failed: ${escapeTerminalText(String(answer.error))}`);
 }
 function resolveOpsPort(opts: { opsPort?: string | number; port?: string | number }): number {
   return cli.resolveOpsPort(opts);
@@ -1080,17 +1087,8 @@ export function register(program: Command): void {
         }
         console.log(`✅ Wrote Soul ${soulId} (key=${opts.key})`);
         // Update the candidate row
-        const upd = await api("PUT", `/MemoryCandidate/${encodeRecordId(candidateId)}`, {
-          ...candidate,
-          status: "promoted",
-          target: opts.to,
-          reviewerId,
-          reviewRationale: opts.rationale,
-          decidedAt,
-        });
-        if (upd?.error) {
-          console.error(`Warning: candidate row update returned: ${upd.error}`);
-        }
+        await storeDecision(candidateId, { status: "promoted", target: opts.to, reviewerId, reviewRationale: opts.rationale, decidedAt })
+          .catch((err) => { console.error(`The Soul entry ${soulId} was written and stays.`); throw err; });
         console.log(`✅ Candidate ${candidateId} marked promoted → ${opts.to}, reviewer=${reviewerId}`);
       } catch (err: any) {
         if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
@@ -1134,17 +1132,7 @@ export function register(program: Command): void {
         }
 
         const decidedAt = new Date().toISOString();
-        const upd = await api("PUT", `/MemoryCandidate/${encodeRecordId(candidateId)}`, {
-          ...candidate,
-          status: "rejected",
-          reviewerId,
-          reviewRationale: opts.reason,
-          decidedAt,
-        });
-        if (upd?.error) {
-          console.error(`Error: candidate row update failed: ${upd.error}`);
-          process.exit(1);
-        }
+        await storeDecision(candidateId, { status: "rejected", reviewerId, reviewRationale: opts.reason, decidedAt });
         console.log(`✅ Candidate ${candidateId} rejected by ${reviewerId}`);
         console.log(`   Reason: ${opts.reason}`);
       } catch (err: any) {

@@ -4,6 +4,10 @@ import { guardOwnerFieldImmutable } from "./owner-field-guard.js";
 import { guardAuthorityFields } from "./authority-field-guard.js";
 import { deleteOwnedRow } from "./owner-delete-recheck.js";
 import { txnPausePoint } from "./txn-pause-point.js";
+import { isForbiddenOwnerFieldChange, isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
+import { writeOutcomeUnknownResponse } from "./memory-write-lock.js";
+import { bodyMustBeObject } from "./object-body-guard.js";
+import { storedRowChangedRefusal, writeBackCommittedRow, WriteBackConflictError } from "./write-back.js";
 import {
   makeAuthGate,
   makeReadScope,
@@ -12,6 +16,7 @@ import {
   resolveAuthGate,
   stampAttribution,
   FORBIDDEN,
+  NOT_FOUND,
   UNAUTH,
 } from "./record-type-kit.js";
 import { RECORD_TYPES } from "./record-types.js";
@@ -30,6 +35,49 @@ const memoryCandidateByIdReadGate = makeByIdReadGate(memoryCandidateReadScope);
 // See makeAuthGate's doc (record-type-kit.ts): must be wired as a genuine
 // prototype method below, never a class-field assignment.
 const memoryCandidateAuthGate = makeAuthGate();
+
+/** 409: the stored candidate is no longer pending. The sentence names its decision. */
+function notPending({ id, status, target, reviewerId, decidedAt }: any): Response {
+  const decision = [status, status === "promoted" && target && `to ${target}`, reviewerId && `by ${reviewerId}`, decidedAt && `at ${decidedAt}`];
+  const error = `candidate is not pending: ${decision.filter(Boolean).join(" ")}`;
+  return new Response(JSON.stringify({ error, code: "candidate_not_pending", id }), { status: 409, headers: { "content-type": "application/json" } });
+}
+
+/**
+ * Store the row of a PUT ("write") or the fields of a PATCH ("update"). The
+ * checks run on the row that the commit replaces (flair#3597): for a non-admin
+ * agent that it owns the row and that the content does not change the owner, then
+ * for every caller that the row is still pending. When another write changes that
+ * row before the commit, they run again on the new one, in at most three
+ * attempts; after the third the answer is 409 `stored_row_changed`. When the
+ * stored row does not show the write right after its commit, the answer is 503
+ * `write_outcome_unknown` and the write, which can be stored, is not repeated.
+ * Refusals are thrown: Harper counts an element of a list PUT that returns one as
+ * stored. Each element has a transaction of its own. `ctx.user` is the user that
+ * Harper's audit log names.
+ */
+async function storeWhilePending(self: any, content: any, verb: "write" | "update"): Promise<void> {
+  const ctx = self.getContext?.();
+  const id = self.getId();
+  if (Array.isArray(content)) throw bodyMustBeObject();
+  const auth = await resolveAgentAuth(ctx);
+  if (auth.kind === "anonymous") throw UNAUTH();
+  const nonAdmin = auth.kind === "agent" && !auth.isAdmin ? auth.agentId : undefined;
+  try {
+    await writeBackCommittedRow((databases as any).flair.MemoryCandidate, id, async (row) => {
+      if (nonAdmin !== undefined && isForbiddenOwnerMutation(row, "agentId", nonAdmin)) throw ownerMutationRefusal("MemoryCandidate");
+      if (nonAdmin !== undefined && isForbiddenOwnerFieldChange(row, content, "agentId", nonAdmin)) throw FORBIDDEN("forbidden: the owner of a record cannot be changed");
+      if (!row && verb === "update") throw NOT_FOUND();
+      if (row && row.status !== "pending") throw notPending(row);
+      const values = { ...content, id };
+      const denial = await guardAuthorityFields(() => row, values, "MemoryCandidate");
+      if (denial) throw denial;
+      return verb === "write" ? { idempotent: true, write: values } : { idempotent: true, update: values };
+    }, { ctx: { user: ctx?.user }, label: "MemoryCandidate", refuseChangedAtCommit: true, onUnconfirmed: () => { throw writeOutcomeUnknownResponse(); } });
+  } catch (err) {
+    throw err instanceof WriteBackConflictError ? storedRowChangedRefusal("MemoryCandidate") : err;
+  }
+}
 
 /**
  * MemoryCandidate resource — closes flair#849.
@@ -93,8 +141,9 @@ export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
    * not yours" — both return 404, never 403, so a denied caller can't use
    * get() to enumerate other agents' candidate ids (same discipline
    * makeByIdReadGate documents, and MemoryGrant.ts's get() hand-rolls
-   * identically). `flair rem promote`/`flair rem reject` (src/cli.ts) both
-   * fetch a candidate by id before writing back — this is their read path.
+   * identically). `flair rem promote --to soul`/`flair rem reject`
+   * (src/commands/rem.ts) fetch a candidate by id before their write — this is
+   * their read path.
    */
   async get(target?: any) {
     // Collection / query reads arrive as a RequestTarget with
@@ -147,29 +196,23 @@ export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
   }
 
   /**
-   * `flair rem promote`/`flair rem reject` (src/cli.ts) both PUT the
-   * candidate row back with an updated status/reviewerId/reviewRationale/
-   * decidedAt, spreading the existing record (agentId included, unchanged).
-   * Non-admin: the no-forge attribution check rejects a PRESENT, mismatched
-   * agentId (an agent can't repurpose this endpoint to rewrite another
-   * agent's candidate) but never stamps one in — the promote/reject flow
-   * always carries the original agentId forward untouched.
+   * `flair rem promote --to soul`/`flair rem reject` (src/commands/rem.ts) PATCH
+   * the fields of their decision; releases up to v0.64.0 PUT the whole row with
+   * them. Both verbs store through storeWhilePending. For a non-admin agent,
+   * PUT's attribution check rejects a truthy `agentId` different from the
+   * caller's and never supplies an omitted one.
    */
   // PATCH routes past put(), so agentId immutability is enforced on both verbs
   // via the one shared delegate.
-  async patch(content: any, query?: any) {
+  async patch(content: any) {
     const denial = await guardOwnerFieldImmutable(this, () => super.get(), content, "agentId");
     if (denial) return denial;
-    const authorityDenial = await guardAuthorityFields(() => super.get(), content, "MemoryCandidate");
-    if (authorityDenial) return authorityDenial;
-    return super.patch(content, query);
+    return storeWhilePending(this, content, "update");
   }
 
   async put(content: any) {
     const __ownerDenial = await guardOwnerFieldImmutable(this, () => super.get(), content, "agentId");
     if (__ownerDenial) return __ownerDenial;
-    const __authorityDenial = await guardAuthorityFields(() => super.get(), content, "MemoryCandidate");
-    if (__authorityDenial) return __authorityDenial;
     const ctx = (this as any).getContext?.();
     const auth = await resolveAgentAuth(ctx);
     if (auth.kind === "anonymous") return UNAUTH();
@@ -177,7 +220,7 @@ export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
     const attr = stampAttribution(auth, content, RECORD_TYPES.MemoryCandidate.ownerField, RECORD_TYPES.MemoryCandidate.attribution.put, "forbidden: cannot modify a memory candidate owned by another agent");
     if (attr.denied) return attr.denied;
 
-    return super.put(content);
+    return storeWhilePending(this, content, "write");
   }
 
   /**

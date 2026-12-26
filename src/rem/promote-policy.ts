@@ -38,7 +38,7 @@ export function decideCandidateAction(
   if (status === "rejected") {
     return action === "reject"
       ? { ok: false, severity: "info", message: `already rejected on ${candidate.decidedAt} by ${candidate.reviewerId}` }
-      : { ok: false, severity: "error", message: `already rejected; use a fresh candidate or reset status manually` };
+      : { ok: false, severity: "error", message: `already rejected; use a fresh candidate` };
   }
   return { ok: true };
 }

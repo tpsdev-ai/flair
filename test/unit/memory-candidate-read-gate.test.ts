@@ -22,6 +22,9 @@ import { describe, it, expect, beforeEach, mock } from "bun:test";
 import { rowStore, stageWrite, stagingTransaction } from "../helpers/staged-write-double";
 
 let candidateStore: Map<string, any>;
+let rowVersions: Map<string, number>;
+/** The contexts that the resource's own writes were given. */
+let writeContexts: any[];
 
 function matchesCondition(record: any, cond: any): boolean {
   if (cond.operator && Array.isArray(cond.conditions)) {
@@ -35,7 +38,10 @@ function matchesCondition(record: any, cond: any): boolean {
 }
 
 class BaseMemoryCandidate {
-  async get(target?: any) {
+  /** The id of the URL. */
+  urlId: string | null = "cand_1";
+  getId() { return this.urlId; }
+  async get(target: any = this.urlId) {
     const id = typeof target === "string" ? target : target?.id;
     return candidateStore.get(id) ?? null;
   }
@@ -45,10 +51,6 @@ class BaseMemoryCandidate {
     candidateStore.set(id, { ...content });
     return { ...content };
   }
-  async put(content: any) {
-    candidateStore.set(content.id, { ...content });
-    return { ...content };
-  }
   async delete(id: any) {
     candidateStore.delete(id);
     return true;
@@ -56,7 +58,15 @@ class BaseMemoryCandidate {
   // Harper's table is static-callable (`databases.flair.MemoryCandidate.get/delete`),
   // which is how the owner-delete confirmation reaches it (flair#2355).
   static get(target?: any) { return new BaseMemoryCandidate().get(target); }
-  static primaryStore = rowStore(() => candidateStore);
+  static primaryStore = rowStore(() => candidateStore, rowVersions = new Map());
+  static async put(row: any, ctx: any) {
+    writeContexts.push(ctx);
+    stageWrite(ctx, BaseMemoryCandidate.primaryStore, row.id, () => candidateStore.set(row.id, { ...row }));
+  }
+  static async update(id: string, fields: any, ctx: any) {
+    writeContexts.push(ctx);
+    stageWrite(ctx, BaseMemoryCandidate.primaryStore, id, () => candidateStore.set(id, { ...candidateStore.get(id), ...fields }));
+  }
   static async delete(id: any, ctx: any) {
     stageWrite(ctx, BaseMemoryCandidate.primaryStore, id, () => candidateStore.delete(id));
     return true;
@@ -106,8 +116,13 @@ const candidateRow = (overrides: Partial<Record<string, any>> = {}) => ({
   ...overrides,
 });
 
+/** The answer of a PUT or PATCH; its refusals are thrown or returned. */
+const answerOf = (write: Promise<any>): Promise<any> => write.catch((err) => { if (err instanceof Response) return err; throw err; });
+
 beforeEach(() => {
   candidateStore = new Map();
+  rowVersions.clear();
+  writeContexts = [];
 });
 
 // ─── allowRead() ────────────────────────────────────────────────────────────
@@ -344,7 +359,7 @@ describe("MemoryCandidate.put() — anonymous denied, non-admin cannot rewrite a
     const r = makeCandidate(agentCtx("agent-1"));
     const res: any = await r.put({ ...candidateRow({ agentId: "agent-1" }), status: "rejected", reviewerId: "agent-1", reviewRationale: "not useful" });
     expect(res instanceof Response).toBe(false);
-    expect(res.status).toBe("rejected");
+    expect(candidateStore.get("cand_1").status).toBe("rejected");
   });
 
   it("a non-admin agent CANNOT update another agent's candidate — 403, unchanged in the store", async () => {
@@ -361,7 +376,7 @@ describe("MemoryCandidate.put() — anonymous denied, non-admin cannot rewrite a
     const r = makeCandidate(agentCtx("agent-admin", true));
     const res: any = await r.put({ ...candidateRow({ agentId: "agent-owner" }), status: "promoted", target: "memory", reviewerId: "agent-admin" });
     expect(res instanceof Response).toBe(false);
-    expect(res.status).toBe("promoted");
+    expect(candidateStore.get("cand_1").status).toBe("promoted");
   });
 
   it("an internal call passes through unfiltered", async () => {
@@ -370,7 +385,245 @@ describe("MemoryCandidate.put() — anonymous denied, non-admin cannot rewrite a
     r.getContext = () => undefined;
     const res: any = await r.put({ ...candidateRow({ agentId: "agent-owner" }), status: "promoted" });
     expect(res instanceof Response).toBe(false);
-    expect(res.status).toBe("promoted");
+    expect(candidateStore.get("cand_1").status).toBe("promoted");
+  });
+});
+
+// ─── put() and patch() — a stored decision stands (flair#3597) ────────────
+
+describe("MemoryCandidate PUT and PATCH store only over a pending candidate (flair#3597)", () => {
+  const DECISION = { status: "rejected", reviewerId: "agent-b", reviewRationale: "too narrow", decidedAt: "2026-07-03T00:00:00.000Z" };
+  const REJECTED = { status: "rejected", reviewerId: "agent-a", decidedAt: "2026-07-02T00:00:00.000Z" };
+  const callers: Record<string, any> = { "the owner": agentCtx("agent-owner"), "an administrator": agentCtx("agent-admin", true), "an internal call": undefined };
+  /** The request as each verb sends it: PUT the whole row with `fields`, PATCH only `fields`. */
+  const bodies: Record<string, (fields: any) => any> = { put: (fields) => ({ ...candidateRow(), ...fields }), patch: (fields) => ({ ...fields }) };
+  const write = (caller: any, verb: string, body: any, id = "cand_1") => {
+    const r = makeCandidate(caller);
+    if (caller === undefined) r.getContext = () => undefined;
+    r.urlId = id;
+    return answerOf(r[verb](body));
+  };
+  /** `change` runs before each of the resource's own commits, `times` times. */
+  async function changedBeforeCommit(change: () => void, times: number, run: () => Promise<any>): Promise<any> {
+    const saved = (globalThis as any).transaction;
+    let left = times;
+    (globalThis as any).transaction = stagingTransaction({ beforeCommit: () => { if (left-- > 0) change(); } });
+    try { return await run(); } finally { (globalThis as any).transaction = saved; }
+  }
+
+  /** The candidate `row` is stored after the checks on the instance, right before the write's own first read. */
+  async function storedBeforeOwnRead(row: any, run: () => Promise<any>): Promise<any> {
+    const saved = BaseMemoryCandidate.get;
+    BaseMemoryCandidate.get = (target?: any) => { BaseMemoryCandidate.get = saved; candidateStore.set(row.id, row); return saved(target); };
+    try { return await run(); } finally { BaseMemoryCandidate.get = saved; }
+  }
+
+  /** `change` runs once, after the resource's first commit and before it reads the row again. */
+  async function changedAfterCommit(change: () => void, run: () => Promise<any>): Promise<any> {
+    const saved = (globalThis as any).transaction;
+    let left = 1;
+    (globalThis as any).transaction = async (ctx: any, callback: () => any) => {
+      const result = await saved(ctx, callback);
+      if (left-- > 0) change();
+      return result;
+    };
+    try { return await run(); } finally { (globalThis as any).transaction = saved; }
+  }
+
+  for (const [verb, body] of Object.entries(bodies)) {
+    for (const [name, caller] of Object.entries(callers)) {
+      it(`${verb} by ${name}: a decision over a pending candidate is stored; over a decided one it is a 409 that names the stored decision`, async () => {
+        candidateStore.set("cand_1", candidateRow());
+        expect(await write(caller, verb, body(DECISION))).toBeUndefined();
+        expect(candidateStore.get("cand_1")).toEqual(candidateRow(DECISION));
+
+        for (const fields of [DECISION, { status: "pending" }, { claim: "another text" }]) {
+          candidateStore.set("cand_1", candidateRow(REJECTED));
+          const res = await write(caller, verb, body(fields));
+          expect(res.status).toBe(409);
+          expect(await res.json()).toEqual({ error: "candidate is not pending: rejected by agent-a at 2026-07-02T00:00:00.000Z", code: "candidate_not_pending", id: "cand_1" });
+          expect(candidateStore.get("cand_1")).toEqual(candidateRow(REJECTED));
+        }
+      });
+    }
+
+    it(`${verb} by an agent that does not own the candidate: the ownership answer, for a decided candidate too, and it names no decision`, async () => {
+      for (const stored of [candidateRow(), candidateRow(REJECTED)]) {
+        candidateStore.set("cand_1", stored);
+        const { agentId: _agentId, ...withoutOwner } = body(DECISION);
+        const res = await write(agentCtx("agent-other"), verb, withoutOwner);
+        expect(res.status).toBe(403);
+        expect(await res.text()).not.toMatch(/agent-a|rejected|pending/);
+        expect(candidateStore.get("cand_1")).toEqual(stored);
+      }
+    });
+
+    it(`${verb}: any status but pending is a 409`, async () => {
+      candidateStore.set("cand_1", candidateRow({ status: "archived" }));
+      const res = await write(callers["the owner"], verb, body(DECISION));
+      expect([res.status, (await res.json()).error]).toEqual([409, "candidate is not pending: archived"]);
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow({ status: "archived" }));
+    });
+
+    it(`${verb}: the stored decision sent again is a 409, and nothing is written`, async () => {
+      candidateStore.set("cand_1", candidateRow(DECISION));
+      const res = await write(callers["the owner"], verb, body(DECISION));
+      expect([res.status, (await res.json()).code]).toEqual([409, "candidate_not_pending"]);
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow(DECISION));
+      expect(writeContexts).toEqual([]);
+    });
+
+    it(`${verb} by the owner with another owner in the body is a 403, and without a sign-in a 401; nothing is written`, async () => {
+      candidateStore.set("cand_1", candidateRow());
+      for (const agentId of ["agent-other", ""]) expect((await write(callers["the owner"], verb, body({ ...DECISION, agentId }))).status).toBe(403);
+      expect((await write(anonCtx(), verb, body(DECISION))).status).toBe(401);
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow());
+      expect(writeContexts).toEqual([]);
+    });
+
+    it(`${verb} by the owner of a candidate that is stored after the first check: a body that changes the owner is a 403 and nothing is written; one that names the same owner is stored`, async () => {
+      for (const agentId of verb === "put" ? ["", null] : ["agent-other", "", null]) {
+        candidateStore.clear();
+        const res = await storedBeforeOwnRead(candidateRow(), () => write(callers["the owner"], verb, body({ ...DECISION, agentId })));
+        expect([res?.status, await res?.json()]).toEqual([403, { error: "forbidden: the owner of a record cannot be changed" }]);
+        expect(candidateStore.get("cand_1")).toEqual(candidateRow());
+      }
+      expect(writeContexts).toEqual([]);
+
+      candidateStore.clear();
+      expect(await storedBeforeOwnRead(candidateRow(), () => write(callers["the owner"], verb, body({ ...DECISION, agentId: "agent-owner" })))).toBeUndefined();
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow(DECISION));
+    });
+
+    it(`${verb}: when only the last look at the caller finds no sign-in, the answer is a 401 without the decision, and nothing is written`, async () => {
+      for (const stored of [candidateRow(), candidateRow(REJECTED)]) {
+        candidateStore.set("cand_1", stored);
+        const r = makeCandidate(undefined);
+        let signedIn = verb === "put" ? 2 : 1;
+        r.getContext = () => ({ request: signedIn-- > 0 ? agentCtx("agent-owner") : anonCtx() });
+        const res = await answerOf(r[verb](body(DECISION)));
+        expect([signedIn, res.status, await res.json()]).toEqual([-1, 401, { error: "authentication required" }]);
+        expect(candidateStore.get("cand_1")).toEqual(stored);
+      }
+      expect(writeContexts).toEqual([]);
+    });
+
+    it(`${verb} of a list to one candidate is a 400, and nothing is written`, async () => {
+      candidateStore.set("cand_1", candidateRow());
+      const res = await write(callers["the owner"], verb, [body(DECISION)]);
+      expect([res.status, (await res.json()).error]).toEqual([400, "body_must_be_object"]);
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow());
+      expect(writeContexts).toEqual([]);
+    });
+
+    it(`${verb}: a decision that is stored before the commit stands`, async () => {
+      candidateStore.set("cand_1", candidateRow());
+      const promoted = candidateRow({ status: "promoted", target: "memory", reviewerId: "agent-a", decidedAt: "2026-07-02T00:00:00.000Z" });
+      const res = await changedBeforeCommit(() => candidateStore.set("cand_1", promoted), 1, () => write(callers["the owner"], verb, body(DECISION)));
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe("candidate is not pending: promoted to memory by agent-a at 2026-07-02T00:00:00.000Z");
+      expect(candidateStore.get("cand_1")).toEqual(promoted);
+    });
+
+    it(`${verb}: a candidate that changes before each of the three commits is a 409 stored_row_changed`, async () => {
+      candidateStore.set("cand_1", candidateRow());
+      let n = 0;
+      const res = await changedBeforeCommit(() => candidateStore.set("cand_1", candidateRow({ scopeTag: `tag-${++n}` })), 9, () => write(callers["the owner"], verb, body(DECISION)));
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe("stored_row_changed");
+      expect(n).toBe(3);
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow({ scopeTag: "tag-3" }));
+    });
+
+    it(`${verb} does not recreate a candidate removed after staging and before commit`, async () => {
+      candidateStore.set("cand_1", candidateRow());
+      const res = await changedBeforeCommit(() => candidateStore.delete("cand_1"), 1, () => write(callers["the owner"], verb, body(DECISION)));
+      expect(res.status).toBe(verb === "put" ? 409 : 404);
+      expect(candidateStore.size).toBe(0);
+    });
+
+    for (const [name, change] of Object.entries({
+      "the stored row does not show the write": () => candidateStore.set("cand_1", candidateRow()),
+      "another write changes one of its fields": () => candidateStore.set("cand_1", { ...candidateStore.get("cand_1"), reviewRationale: "changed" }),
+      "another write removes the row": () => candidateStore.delete("cand_1"),
+      "the row cannot be read": () => { const get = candidateStore.get; candidateStore.get = () => { candidateStore.get = get; throw new Error("read failed"); }; },
+    } as Record<string, () => void>)) {
+      it(`${verb}: when ${name} right after the commit, the answer is a 503 write_outcome_unknown, and the write is not repeated`, async () => {
+        candidateStore.set("cand_1", candidateRow());
+        const res = await changedAfterCommit(change, () => write(callers["the owner"], verb, body(DECISION)));
+        expect([res.status, (await res.json()).error]).toEqual([503, "write_outcome_unknown"]);
+        expect(writeContexts).toHaveLength(1);
+      });
+    }
+
+    it(`${verb}: the write runs as the request's user`, async () => {
+      candidateStore.set("cand_1", candidateRow());
+      const r = makeCandidate(agentCtx("agent-owner"));
+      r.urlId = "cand_1";
+      const context = { ...r.getContext(), user: { username: "user-a" } };
+      r.getContext = () => context;
+      await r[verb](body(DECISION));
+      expect(writeContexts.map((ctx) => ctx.user)).toEqual([context.user]);
+    });
+  }
+
+  it("a field that the body leaves out is removed by a put and kept by a patch", async () => {
+    for (const [verb, body] of Object.entries(bodies)) {
+      candidateStore.set("cand_1", candidateRow({ rationalePrompt: "a prompt" }));
+      expect(await write(callers["the owner"], verb, body(DECISION))).toBeUndefined();
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow(verb === "put" ? DECISION : { ...DECISION, rationalePrompt: "a prompt" }));
+    }
+  });
+
+  it("patch: a field that another write changes before the commit stays", async () => {
+    candidateStore.set("cand_1", candidateRow());
+    const res = await changedBeforeCommit(() => candidateStore.set("cand_1", candidateRow({ scopeTag: "tag-1" })), 1, () => write(callers["the owner"], "patch", { ...DECISION }));
+    expect(res).toBeUndefined();
+    expect(candidateStore.get("cand_1")).toEqual(candidateRow({ ...DECISION, scopeTag: "tag-1" }));
+  });
+
+  it("patch of a candidate that is not stored: get()'s 404, and nothing is stored", async () => {
+    for (const caller of Object.values(callers)) {
+      const res = await write(caller, "patch", { ...DECISION }, "none");
+      const absent: any = await makeCandidate(agentCtx("agent-owner")).get("none");
+      expect([res.status, await res.text()]).toEqual([absent.status, await absent.text()]);
+    }
+    expect(candidateStore.size).toBe(0);
+  });
+
+  it("put of a candidate that is not stored creates it, a decided one too", async () => {
+    expect(await write(callers["the owner"], "put", candidateRow(DECISION))).toBeUndefined();
+    expect(candidateStore.get("cand_1")).toEqual(candidateRow(DECISION));
+  });
+
+  it("put of a row without an id stores it under the id of the URL", async () => {
+    const { id: _id, ...withoutId } = candidateRow();
+    expect(await write(callers["the owner"], "put", withoutId, "cand_2")).toBeUndefined();
+    expect([...candidateStore]).toEqual([["cand_2", candidateRow({ id: "cand_2" })]]);
+  });
+
+  it("patch by an administrator changes the candidate of the URL, not one that the body names", async () => {
+    candidateStore.set("cand_1", candidateRow());
+    expect(await write(callers["an administrator"], "patch", { ...DECISION, id: "cand_2" })).toBeUndefined();
+    expect([...candidateStore]).toEqual([["cand_1", candidateRow(DECISION)]]);
+  });
+
+  it("the server's record of a promoted row is kept, and a write that changes it is a 403", async () => {
+    for (const [verb, body] of Object.entries(bodies)) {
+      const stored = candidateRow({ promotedRowId: "mem-1", promotedRowInstanceToken: "token-1" });
+      candidateStore.set("cand_1", stored);
+      expect((await write(callers["the owner"], verb, body({ promotedRowId: "mem-2" }))).status).toBe(403);
+      expect(candidateStore.get("cand_1")).toEqual(stored);
+      expect(await write(callers["the owner"], verb, body(DECISION))).toBeUndefined();
+      expect(candidateStore.get("cand_1")).toEqual({ ...stored, ...DECISION });
+    }
+  });
+
+  it("the sentence leaves out a reviewer and a time that the row does not have", async () => {
+    candidateStore.set("cand_1", candidateRow({ status: "rejected", target: "memory" }));
+    expect((await (await write(callers["the owner"], "patch", { ...DECISION })).json()).error).toBe("candidate is not pending: rejected");
+    candidateStore.set("cand_1", candidateRow({ status: "promoted" }));
+    expect((await (await write(callers["the owner"], "patch", { ...DECISION })).json()).error).toBe("candidate is not pending: promoted");
   });
 });
 

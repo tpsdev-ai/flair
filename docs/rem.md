@@ -75,7 +75,7 @@ A first run over thousands of unreflected memories used to hold the Harper main 
 
 `flair rem rapid` uses the same gather cap, oldest-unreflected selection, yield, and abort checks. It still defaults to `scope: "recent"` (last 24 hours) unless you pass `--since` / a wider scope.
 
-Either path, the review loop is the same: `flair rem candidates` lists pending rows, `flair rem promote <id> --rationale "<why>"` / `flair rem reject <id> --reason "<why>"` decide them. Nothing self-promotes except the narrow ADK per-user path ([Auto-promote](#auto-promote-adk-only)) — see [`docs/notes/rem-ux.md`](notes/rem-ux.md) for why that gate is load-bearing and how the surface is expected to evolve.
+Either path, the review loop is the same: `flair rem candidates` lists pending rows, `flair rem promote <id> --to memory --rationale "<why>"` / `flair rem reject <id> --reason "<why>"` decide them. A `PUT` or `PATCH` of `/MemoryCandidate/<id>` is refused once the candidate is no longer `pending`; the `409` `candidate_not_pending` names the stored decision. Automatic promotion requires a `scopeTag` that begins with `adk:`, continuity tags included ([Auto-promote](#auto-promote-adk-only)). See [`docs/notes/rem-ux.md`](notes/rem-ux.md) for the intended review experience.
 
 ### ADK agents — per-user (per-tag) distillation
 

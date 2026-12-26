@@ -116,7 +116,7 @@ describe("decideCandidateAction", () => {
     const r = decideCandidateAction({ status: "rejected" }, "promote") as any;
     expect(r.ok).toBe(false);
     expect(r.severity).toBe("error");
-    expect(r.message).toMatch(/already rejected/);
+    expect(r.message).toBe("already rejected; use a fresh candidate");
   });
 
   test("INFO (idempotent) for rejecting an already-rejected candidate", () => {
