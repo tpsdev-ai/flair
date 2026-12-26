@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import yaml from "js-yaml";
+import { mktempIn } from "../helpers/mktemp-in.ts";
 
 const wf = yaml.load(readFileSync(join(import.meta.dir, "../../.github/workflows/release-promote-poll.yml"), "utf8")) as {
   jobs: { poll: { steps: { name?: string; run?: string }[] } };
@@ -36,7 +37,7 @@ for version in 1.2.3; do
 done
 `);
       const child = Bun.spawn(["bash", file], {
-        env: { ...process.env, GH_TOKEN: "fixture", GH_HOST: "github.com", TEST_API_URL: server.url.toString().replace(/\/$/, "") },
+        env: { ...process.env, ...mktempIn(dir), GH_TOKEN: "fixture", GH_HOST: "github.com", TEST_API_URL: server.url.toString().replace(/\/$/, "") },
         stdout: "pipe", stderr: "pipe",
       });
       const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
