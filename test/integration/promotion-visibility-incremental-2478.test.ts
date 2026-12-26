@@ -152,6 +152,20 @@ async function seedCandidate(id: string, claim: string, scopeTag?: string): Prom
     }],
   });
 }
+/** A pending candidate that names a Memory row without a verdict, with the
+ *  fields the sweep writes: the sweep attempts to stamp that row. */
+async function seedRecordedRow(candidateId: string, claim: string): Promise<void> {
+  const [id, instanceToken] = [`${candidateId}-row`, randomUUID()];
+  await seedMemory({
+    id, content: claim, visibility: "private", durability: "persistent", instanceToken, archived: false,
+    tags: [AUTO_TAG, "nightly-rem-promoted", "auto-promoted", `from:${candidateId}`],
+  });
+  await seedCandidate(candidateId, claim, AUTO_TAG);
+  await opsCall({
+    operation: "update", database: "flair", table: "MemoryCandidate",
+    records: [{ id: candidateId, promotedRowId: id, promotedRowInstanceToken: instanceToken }],
+  });
+}
 function ed25519Header(agent: TestAgent, method: string, path: string): string {
   const ts = Date.now().toString();
   const nonce = randomUUID();
@@ -534,7 +548,7 @@ describe("promotion stamps are locked, incremental and bound (real Harper)", () 
   }, 120_000);
 
   it("the automatic stamp holds the id; owner PUT/PATCH are refused, then the bound verdict lands", async () => {
-    await seedCandidate("pvi-auto-cand", AUTO_CLAIM, AUTO_TAG);
+    await seedRecordedRow("pvi-auto-cand", AUTO_CLAIM);
     arm("promotion-stamp");
     const sweep = autoPromote();
     await assertPaused("promotion-stamp");
@@ -544,7 +558,7 @@ describe("promotion stamps are locked, incremental and bound (real Harper)", () 
       search_attribute: "agentId", search_value: owner.id, get_attributes: ["*"],
     });
     const promoted = (rows as any[]).find((r) => r.content === AUTO_CLAIM);
-    expect(promoted, "the promoted row was not committed before the stamp").toBeTruthy();
+    expect(promoted, "the row to stamp was not found").toBeTruthy();
 
     // A lock-less writer changes a field the stamp neither matches nor writes.
     const stampTags = [...(promoted.tags ?? []), "lockless:stamp"];
@@ -770,7 +784,7 @@ describe("promotion stamps are locked, incremental and bound (real Harper)", () 
 
   it("the automatic stamp skips a binding-only change before its transaction opens", async () => {
     const claim = "A claim whose binding changes before the stamp transaction.";
-    await seedCandidate("pvi-auto-binding-stale", claim, AUTO_TAG);
+    await seedRecordedRow("pvi-auto-binding-stale", claim);
     arm("promotion-stamp-pre");
     const sweep = autoPromote();
     try {
@@ -780,7 +794,7 @@ describe("promotion stamps are locked, incremental and bound (real Harper)", () 
         search_attribute: "agentId", search_value: owner.id, get_attributes: ["*"],
       });
       const pending = (rows as any[]).find((r) => r.content === claim);
-      expect(pending, "the promoted row was not committed before the stamp").toBeTruthy();
+      expect(pending, "the row to stamp was not found").toBeTruthy();
       const changedHash = sha256("different reviewed content");
       await opsCall({
         operation: "upsert", database: "flair", table: "Memory",
@@ -812,7 +826,7 @@ describe("promotion stamps are locked, incremental and bound (real Harper)", () 
 
   it("a verdict is not stamped when the text changed while the stamp held the lock", async () => {
     expect(await pendingCandidateIds()).toEqual([]);
-    await seedCandidate("pvi-auto-stale", "A claim whose text changes during the stamp.", AUTO_TAG);
+    await seedRecordedRow("pvi-auto-stale", "A claim whose text changes during the stamp.");
     expect(await pendingCandidateIds()).toEqual(["pvi-auto-stale"]);
     arm("promotion-stamp");
     const sweep = autoPromote();
@@ -823,7 +837,7 @@ describe("promotion stamps are locked, incremental and bound (real Harper)", () 
         search_attribute: "agentId", search_value: owner.id, get_attributes: ["*"],
       });
       const pending = (rows as any[]).find((r) => r.content === "A claim whose text changes during the stamp.");
-      expect(pending, "the promoted row was not committed before the stamp").toBeTruthy();
+      expect(pending, "the row to stamp was not found").toBeTruthy();
       expect(pending.tags).toContain("from:pvi-auto-stale");
       await opsCall({
         operation: "upsert", database: "flair", table: "Memory",

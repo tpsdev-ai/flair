@@ -3,27 +3,26 @@
 // recorded row when its identity is present on the candidate and it passes the
 // sweep's checks.
 //
-// AutoPromoteCandidates writes the promoted Memory row, stamps it, and only
-// then marks the candidate `promoted`. When that last write throws, a fresh
-// read of the candidate decides the report. The read establishes only the
-// candidate's state now: pending → `incomplete`; promoted on this row with this
-// reviewer → `promoted`; any other state, or a read that fails → `unconfirmed`
-// (the promotion on this row was not confirmed). These cases run against a
-// real ephemeral Harper:
+// The sweep stores a new Memory row, its stamp and the decision on the candidate
+// in one transaction (flair#3639). A row that a pending candidate already names,
+// and that passes the sweep's checks, is adopted or stamped first; then the
+// sweep attempts to store the decision. docs/rem.md defines what is reported when a promotion
+// throws. These cases run against a real ephemeral Harper:
 //
-//   (a) the candidate update throws before it reaches Harper: `incomplete`
-//       (memory id, candidate id, error), not `promoted`; one stamped Memory
-//       row; the candidate is still pending with that row recorded on it.
+//   (a) the update of a candidate that names an approved row throws before it
+//       reaches Harper: `incomplete` (memory id, candidate id, error), not
+//       `promoted`; still one Memory row; the candidate is still pending.
 //   (b) the next sweep, with no fault, adopts the recorded row: the candidate
 //       ends `promoted`, still one Memory row, reported under `promoted`.
-//   (c) the per-call cap counts every Memory write attempt, whatever its
-//       outcome, and an adoption counts too.
+//   (c) the per-call cap counts a promotion of a new row whose candidate update
+//       throws, and an adoption.
 //   (d) a recorded row that is no longer the row the sweep wrote (another
 //       owner, another incarnation token, archived, other content, another
 //       visibility, durability or tag set, or deleted) or whose approval is
 //       not this sweep's own (another reviewer, another status, a binding that
 //       does not match its content, or no promotedAt) is not adopted.
-//   (e) the candidate update commits and then throws: reported `promoted`.
+//   (e) the promotion of a new row commits and then throws: reported
+//       `promoted`, and the next sweep has nothing left to promote.
 //   (f) the update throws and the confirming read fails: `unconfirmed`.
 //   (g) an owner edit between the adoption's selection and its lock: the
 //       candidate is not marked promoted pointing at the edited row.
@@ -32,28 +31,32 @@
 //       clears the verdict on the row the candidate points to.
 //   (i) the update throws after a different status was committed: the read
 //       finds that status, so the promotion is `unconfirmed` with the status in
-//       `readBack`.
-//   (j) the stamp's post-commit confirmation read fails though the stamp
-//       committed: the candidate stays pending and the next sweep adopts the
-//       committed row.
+//       `readBack`, and the new row is not stored.
+//   (j) the candidate names a row without a verdict, and the stamp's
+//       post-commit confirmation read fails though the stamp committed: the
+//       candidate stays pending and the next sweep adopts the committed row.
+//   (k) four candidates, one rejected meanwhile and one whose promotion throws:
+//       the other two are promoted, and the next sweep promotes the one that
+//       threw.
 //
 // Two separate test seams, both off unless the test turns them on:
 //
 //   - A TEST-ONLY module, installed into a PRIVATE composed copy of the built
 //     component (the componentWithRetryProbe pattern,
 //     test/helpers/federation-retry-probe-component.ts) and not part of the
-//     package. It wraps MemoryCandidate.put for a write that sets
+//     package. It wraps MemoryCandidate.update for an update that sets
 //     `status: "promoted"` on a candidate the test arms with a marker file
 //     under FLAIR_TEST_PAUSE_DIR (each arm file is consumed when it fires):
-//       arm.candidate-update-fail.<id>            throw before Harper's put;
+//       arm.candidate-update-fail.<id>            throw before Harper's update;
 //       arm.candidate-update-fail-unreadable.<id> the same, and the next
 //                                                 MemoryCandidate.get for <id>
 //                                                 throws;
-//       arm.candidate-update-commit-throw.<id>    commit Harper's put in its
-//                                                 own transaction, then throw;
+//       arm.candidate-update-commit-throw.<id>    let the transaction that holds
+//                                                 the update commit, then throw;
 //       arm.candidate-update-commit-other-throw.<id>
-//                                                 commit the record with status
-//                                                 "rejected" instead, then throw.
+//                                                 commit the same fields with
+//                                                 status "rejected" in another
+//                                                 transaction, then throw.
 //     It also wraps Memory.update and Memory.get for the stamp's confirmation
 //     read of a promoted row (see STAMP_CONFIRM_FAIL):
 //       arm.stamp-confirm-fail.<agentId>          the stamp's post-commit
@@ -82,39 +85,47 @@ const FAULT_MODULE_SRC = `import { existsSync, unlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import { databases } from "harper";
 const table = databases.flair.MemoryCandidate;
-const put = table.put;
-const get = table.get;
+const { update, get } = table;
+const { transaction } = globalThis;
 const readFailNext = new Set();
+const throwAfterCommit = new WeakMap();
 function consume(dir, kind, id) {
   try {
     unlinkSync(join(dir, "arm." + kind + "." + id));
   } catch {
     return false;
   }
-  writeFileSync(join(dir, "fired." + kind + "." + id), "");
+  if (kind !== "candidate-update-commit-throw") fire(dir, kind, id);
   return true;
 }
-table.put = async function (record, ...rest) {
+function fire(dir, kind, id) {
+  writeFileSync(join(dir, "fired." + kind + "." + id), "");
+}
+table.update = async function (id, fields, ctx, ...rest) {
   const dir = process.env.FLAIR_TEST_PAUSE_DIR;
-  const id = record && record.id;
-  if (dir && record && record.status === "promoted" && typeof id === "string" && /^[a-z0-9-]{1,80}$/.test(id)) {
+  if (dir && fields && fields.status === "promoted" && typeof id === "string" && /^[a-z0-9-]{1,80}$/.test(id)) {
     if (consume(dir, "candidate-update-fail", id)) throw new Error(${JSON.stringify(FAULT_MESSAGE)});
     if (consume(dir, "candidate-update-fail-unreadable", id)) {
       readFailNext.add(id);
       throw new Error(${JSON.stringify(FAULT_MESSAGE)});
     }
-    if (consume(dir, "candidate-update-commit-throw", id)) {
-      // Commit the real write in a transaction of its own, then throw.
-      await globalThis.transaction({}, () => put.call(this, record));
-      throw new Error(${JSON.stringify(FAULT_MESSAGE)});
-    }
+    if (consume(dir, "candidate-update-commit-throw", id)) throwAfterCommit.set(ctx, id);
     if (consume(dir, "candidate-update-commit-other-throw", id)) {
-      // Commit a different status in a transaction of its own, then throw.
-      await globalThis.transaction({}, () => put.call(this, { ...record, status: "rejected" }));
+      const own = {};
+      await transaction(own, () => update.call(this, id, { ...fields, status: "rejected" }, own));
       throw new Error(${JSON.stringify(FAULT_MESSAGE)});
     }
   }
-  return put.call(this, record, ...rest);
+  return update.call(this, id, fields, ctx, ...rest);
+};
+// resources/request-transaction.ts opens its transactions through the global.
+globalThis.transaction = async function (ctx, ...rest) {
+  const result = await transaction.call(this, ctx, ...rest);
+  const id = throwAfterCommit.get(ctx);
+  if (id === undefined) return result;
+  throwAfterCommit.delete(ctx);
+  fire(process.env.FLAIR_TEST_PAUSE_DIR, "candidate-update-commit-throw", id);
+  throw new Error(${JSON.stringify(FAULT_MESSAGE)});
 };
 table.get = function (id, ...rest) {
   if (typeof id === "string" && readFailNext.delete(id)) throw new Error(${JSON.stringify(READ_FAULT_MESSAGE)});
@@ -320,17 +331,26 @@ async function withPaused<T>(point: string, trigger: () => Promise<Response>, co
   return { response, competed, released, paused };
 }
 
-/** Seed an agent and a candidate, fail its update once, and return the
- *  incomplete promotion's memory id. */
-async function seedIncomplete(agent: TestAgent, candidateId: string, claim: string): Promise<string> {
+async function updateRow(table: string, row: Record<string, unknown>): Promise<void> {
+  const res = await adminOp(harper, { operation: "update", database: "flair", table, records: [row] });
+  expect(res.status, `update of ${table} ${String(row.id)} returned ${res.status}`).toBe(200);
+}
+
+/** Promote these candidates and set them back to pending: each then names the
+ *  approved row that the sweep wrote. Returns the row ids by candidate id. */
+async function seedRecorded(agent: TestAgent, claims: Record<string, string>): Promise<Map<string, string>> {
   await seedAgent(harper, agent);
-  await seedCandidate(harper, agent.id, candidateId, claim);
-  arm(UPDATE_FAIL, candidateId);
+  for (const [id, claim] of Object.entries(claims)) await seedCandidate(harper, agent.id, id, claim);
   const body = await sweep(harper, agent);
-  expect(fired(UPDATE_FAIL, candidateId), "the injected candidate update fault fired").toBe(true);
-  expect(body.incomplete.length, JSON.stringify(body)).toBe(1);
-  expect((await readCandidate(harper, candidateId)).status).toBe("pending");
-  return body.incomplete[0].memoryId as string;
+  expect(body.count, JSON.stringify(body)).toBe(Object.keys(claims).length);
+  const recorded = new Map<string, string>();
+  for (const id of Object.keys(claims)) {
+    await updateRow("MemoryCandidate", { id, status: "pending", target: null, reviewerId: null, reviewRationale: null, decidedAt: null });
+    const cand = await readCandidate(harper, id);
+    expect([cand.status, typeof cand.promotedRowId, typeof cand.promotedRowInstanceToken]).toEqual(["pending", "string", "string"]);
+    recorded.set(id, cand.promotedRowId);
+  }
+  return recorded;
 }
 
 beforeAll(async () => {
@@ -358,15 +378,14 @@ afterAll(async () => {
   if (appDir) rmSync(appDir, { recursive: true, force: true });
 }, HARPER_STOP_BUDGET_MS);
 
-describe("flair#2714 — a thrown candidate update is reported from the candidate's read-back state and adopted next cycle (real Harper)", () => {
+describe("flair#2714 — a promotion that throws is reported from what the candidate reads back as (real Harper)", () => {
   const agent = mkAgent("ap2714-agent-a");
   const candidateId = "ap2714-cand-a";
   const claim = "The team ships the weekly release notes every Thursday afternoon.";
   let memoryId = "";
 
-  it("(a) the candidate update throws before Harper's put: incomplete, not promoted; one stamped Memory row; candidate still pending", async () => {
-    await seedAgent(harper, agent);
-    await seedCandidate(harper, agent.id, candidateId, claim);
+  it("(a) the update of a candidate that names an approved row throws before Harper's update: incomplete, not promoted; one stamped Memory row; candidate still pending", async () => {
+    const recorded = (await seedRecorded(agent, { [candidateId]: claim })).get(candidateId);
     arm(UPDATE_FAIL, candidateId);
 
     const body = await sweep(harper, agent);
@@ -382,20 +401,20 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     const entry = body.incomplete[0];
     expect(Object.keys(entry).sort()).toEqual(["candidateId", "error", "memoryId"]);
     expect(entry.candidateId).toBe(candidateId);
-    expect(typeof entry.memoryId).toBe("string");
+    expect(entry.memoryId).toBe(recorded);
     expect(entry.error).toContain(FAULT_MESSAGE);
     memoryId = entry.memoryId;
 
     const rows = await rowsWithClaim(harper, agent.id, claim);
     expect(rows.length, "exactly one Memory row carries the claim").toBe(1);
     expect(rows[0].id).toBe(memoryId);
-    expect(rows[0].promotionStatus, "the row was stamped before the candidate update").toBe("approved");
+    expect(rows[0].promotionStatus, "the row keeps its approval").toBe("approved");
     expect(rows[0].promotedBy).toBe(MACHINE_REVIEWER_ADK_AUTO_PROMOTE);
     expect(rows[0].promotionContentHash).toBe(promotionContentHash(claim));
 
     const cand = await readCandidate(harper, candidateId);
     expect(cand.status, "the candidate stays pending").toBe("pending");
-    expect(cand.promotedRowId, "the sweep recorded the row it wrote").toBe(memoryId);
+    expect(cand.promotedRowId, "the candidate still names the row").toBe(memoryId);
     expect(cand.promotedRowInstanceToken).toBe(rows[0].instanceToken);
   }, 120_000);
 
@@ -431,7 +450,7 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     expect((await rowsWithClaim(harper, agent.id, claim)).length).toBe(1);
   }, 120_000);
 
-  it("(c1) every Memory write attempt counts toward the cap, an incomplete one included", async () => {
+  it("(c1) a promotion of a new row whose candidate update throws counts toward the cap", async () => {
     const capAgent = mkAgent("ap2714-agent-cap-writes");
     await seedAgent(harper, capAgent);
     const claims: Record<string, string> = {
@@ -450,22 +469,20 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     const first = await sweep(harper, capAgent, { limit: 2 });
     expect(first.count).toBe(0);
     expect(first.promoted).toEqual([]);
-    expect(first.considered, "an incomplete promotion's Memory write counts toward the cap").toBe(2);
-    expect(first.incomplete.length).toBe(2);
-    const attempted = first.incomplete.map((e: any) => e.candidateId as string);
+    expect(first.incomplete).toEqual([]);
+    expect(first.considered, "a new promotion whose candidate update throws counts toward the cap").toBe(2);
+    expect(first.skipped.map((e: any) => e.reason)).toEqual(["memory_write_error", "memory_write_error"]);
+    const attempted = first.skipped.map((e: any) => e.id as string);
     const untouched = Object.keys(claims).filter((id) => !attempted.includes(id));
     expect(untouched.length).toBe(1);
     expect(armed(UPDATE_FAIL, untouched[0]), "the third candidate was not attempted").toBe(true);
-    expect((await rowsWithClaim(harper, capAgent.id, claims[untouched[0]])).length).toBe(0);
-    expect((await memoryRowsForAgent(harper, capAgent.id)).length).toBe(2);
+    expect(await memoryRowsForAgent(harper, capAgent.id), "a promotion that threw left no Memory row").toEqual([]);
 
-    // Disarm the third; the next sweep adopts the two recorded rows and writes
-    // the third.
+    // Disarm the third; the next sweep promotes all three.
     rmSync(join(faultDir, `arm.${UPDATE_FAIL}.${untouched[0]}`), { force: true });
     const second = await sweep(harper, capAgent, { limit: 5 });
-    expect(second.incomplete).toEqual([]);
+    expect(second.skipped).toEqual([]);
     expect(second.count).toBe(3);
-    for (const e of first.incomplete) expect(second.promoted).toContain(e.memoryId);
     const rows = await memoryRowsForAgent(harper, capAgent.id);
     expect(rows.length, "no second row for any candidate").toBe(3);
     for (const [id, text] of Object.entries(claims)) {
@@ -477,19 +494,12 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
 
   it("(c2) an adoption counts toward the cap, though it writes no Memory row", async () => {
     const capAgent = mkAgent("ap2714-agent-cap-adopt");
-    await seedAgent(harper, capAgent);
     const claims: Record<string, string> = {
       "ap2714-capa-1": "Incident reviews are published within three working days.",
       "ap2714-capa-2": "Staging is refreshed from production every Sunday night.",
       "ap2714-capa-3": "Feature flags are removed one release after full rollout.",
     };
-    for (const [id, text] of Object.entries(claims)) {
-      await seedCandidate(harper, capAgent.id, id, text);
-      arm(UPDATE_FAIL, id);
-    }
-    const first = await sweep(harper, capAgent, { limit: 3 });
-    expect(first.incomplete.length).toBe(3);
-    const recorded = new Map<string, string>(first.incomplete.map((e: any) => [e.candidateId, e.memoryId]));
+    const recorded = await seedRecorded(capAgent, claims);
 
     // Every candidate now has an adoptable recorded row: limit 1 adopts one.
     const second = await sweep(harper, capAgent, { limit: 1 });
@@ -513,8 +523,8 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
   // recorded incarnation token, not archived, the candidate's claim, the
   // sweep's visibility, durability and tags — and carries this sweep's own
   // approval, bound to its current content and with a promotedAt. Each case
-  // below breaks exactly one of those conditions on the recorded row of an
-  // incomplete promotion, through the admin operations API (it bypasses the
+  // below breaks exactly one of those conditions on the row that a pending
+  // candidate names, through the admin operations API (it bypasses the
   // resource layer, so an update leaves every other field, the incarnation
   // token included, unchanged), or deletes the row. The next sweep must not
   // adopt it: it writes and stamps its own row for the sweeping agent.
@@ -541,7 +551,7 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
       // Plain text: a claim the content-safety redaction rewrites would not be
       // stored as the claim, and the row would fail the content check anyway.
       const text = `Gate case number ${index + 1}: the archive job runs nightly at two.`;
-      const recordedId = await seedIncomplete(gateAgent, cid, text);
+      const recordedId = (await seedRecorded(gateAgent, { [cid]: text })).get(cid)!;
       const before = await readMemory(harper, recordedId);
       expect(before.agentId).toBe(gateAgent.id);
       expect(before.content, "the recorded row stores the claim unchanged").toBe(text);
@@ -573,11 +583,11 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
       expect(others.map((r) => r.id), "the sweep wrote exactly one row of its own").toEqual([second.promoted[0]]);
       const cand = await readCandidate(harper, cid);
       expect(cand.status).toBe("promoted");
-      expect(cand.promotedRowId, "the candidate points at the fresh row, not the tampered one").toBe(second.promoted[0]);
+      expect([cand.promotedRowId, cand.promotedRowInstanceToken], "the candidate points at the fresh row, not the tampered one").toEqual([fresh.id, fresh.instanceToken]);
     }, 120_000);
   });
 
-  it("(e) the candidate update commits and then throws: the confirming read reports it promoted", async () => {
+  it("(e) the promotion of a new row commits and then throws: the confirming read reports it promoted, and the next sweep promotes nothing", async () => {
     const commitAgent = mkAgent("ap2714-agent-commit-throw");
     await seedAgent(harper, commitAgent);
     const cid = "ap2714-commit-throw";
@@ -590,21 +600,25 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     expect(fired(COMMIT_THROW, cid), "the commit-then-throw fault fired").toBe(true);
     expect(body.incomplete, "a committed update is not reported incomplete").toEqual([]);
     expect(body.unconfirmed).toEqual([]);
+    expect(body.skipped, "a committed promotion is not reported skipped").toEqual([]);
     expect(body.promoted.length).toBe(1);
     expect(body.count).toBe(1);
     const rows = await rowsWithClaim(harper, commitAgent.id, text);
-    expect(rows.map((r) => r.id)).toEqual([body.promoted[0]]);
+    expect(rows.map((r) => [r.id, r.promotionStatus])).toEqual([[body.promoted[0], "approved"]]);
     const cand = await readCandidate(harper, cid);
     expect(cand.status).toBe("promoted");
     expect(cand.promotedRowId).toBe(body.promoted[0]);
+
+    const again = await sweep(harper, commitAgent);
+    expect([again.considered, again.promoted]).toEqual([0, []]);
+    expect((await rowsWithClaim(harper, commitAgent.id, text)).map((r) => r.id), "no second Memory row was written").toEqual([body.promoted[0]]);
   }, 120_000);
 
   it("(f) the update throws and the confirming read fails: unconfirmed, not incomplete; the next sweep adopts", async () => {
     const readAgent = mkAgent("ap2714-agent-unreadable");
-    await seedAgent(harper, readAgent);
     const cid = "ap2714-unreadable";
     const text = "Customer escalations are acknowledged within one business hour.";
-    await seedCandidate(harper, readAgent.id, cid, text);
+    const recordedId = (await seedRecorded(readAgent, { [cid]: text })).get(cid)!;
     arm(UPDATE_FAIL_UNREADABLE, cid);
 
     const body = await sweep(harper, readAgent);
@@ -618,10 +632,11 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     expect(entry.candidateId).toBe(cid);
     expect(entry.error).toContain(FAULT_MESSAGE);
     expect(entry.readBack).toBe(`read failed: ${READ_FAULT_MESSAGE}`);
+    expect(entry.memoryId).toBe(recordedId);
     const rows = await rowsWithClaim(harper, readAgent.id, text);
     expect(rows.map((r) => r.id)).toEqual([entry.memoryId]);
 
-    // The update threw before Harper's put, so the candidate is in fact
+    // The update threw before Harper's update, so the candidate is in fact
     // pending, and the next sweep adopts the recorded row.
     expect((await readCandidate(harper, cid)).status).toBe("pending");
     const next = await sweep(harper, readAgent);
@@ -633,7 +648,7 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     const editAgent = mkAgent("ap2714-agent-edit-first");
     const cid = "ap2714-edit-first";
     const text = "Quarterly planning starts in the second week of the quarter.";
-    const recordedId = await seedIncomplete(editAgent, cid, text);
+    const recordedId = (await seedRecorded(editAgent, { [cid]: text })).get(cid)!;
     const EDITED = "Quarterly planning starts in the first week of the quarter.";
 
     const { response, competed, released, paused } = await withPaused(
@@ -673,7 +688,7 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     const editAgent = mkAgent("ap2714-agent-edit-after");
     const cid = "ap2714-edit-after";
     const text = "Release candidates soak in staging for forty-eight hours.";
-    const recordedId = await seedIncomplete(editAgent, cid, text);
+    const recordedId = (await seedRecorded(editAgent, { [cid]: text })).get(cid)!;
     const EDITED = "Release candidates soak in staging for twenty-four hours.";
 
     let patchSettledWhilePaused = true;
@@ -709,7 +724,7 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     expect(edited.promotionStatus ?? null).toBeNull();
   }, 120_000);
 
-  it("(i) the update throws after a different status was committed: unconfirmed, with that status in readBack", async () => {
+  it("(i) the promotion of a new row throws after a different status was committed: unconfirmed, with that status in readBack, and no Memory row", async () => {
     const otherAgent = mkAgent("ap2714-agent-other-status");
     await seedAgent(harper, otherAgent);
     const cid = "ap2714-other-status";
@@ -727,8 +742,7 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     const entry = body.unconfirmed[0];
     expect(entry.candidateId).toBe(cid);
     expect(entry.error).toContain(FAULT_MESSAGE);
-    const rows = await rowsWithClaim(harper, otherAgent.id, text);
-    expect(rows.map((r) => r.id)).toEqual([entry.memoryId]);
+    expect(await memoryRowsForAgent(harper, otherAgent.id), "the new row is not stored").toEqual([]);
     expect(entry.readBack).toBe(`status rejected, promotedRowId ${entry.memoryId}, reviewerId ${MACHINE_REVIEWER_ADK_AUTO_PROMOTE}`);
     expect((await readCandidate(harper, cid)).status).toBe("rejected");
   }, 120_000);
@@ -737,8 +751,8 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     const stampAgent = mkAgent("ap2714-agent-stamp-unconfirmed");
     const cid = "ap2714-stamp-unconfirmed";
     const text = "Access reviews are completed before the quarter closes.";
-    await seedAgent(harper, stampAgent);
-    await seedCandidate(harper, stampAgent.id, cid, text);
+    const recordedId = (await seedRecorded(stampAgent, { [cid]: text })).get(cid)!;
+    await updateRow("Memory", { id: recordedId, promotionStatus: null, promotedBy: null, promotedAt: null, promotionContentHash: null });
     arm(STAMP_CONFIRM_FAIL, stampAgent.id);
 
     const first = await sweep(harper, stampAgent);
@@ -753,6 +767,7 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     const rows = await rowsWithClaim(harper, stampAgent.id, text);
     expect(rows.length, "the stamp committed on one Memory row").toBe(1);
     const memoryId = rows[0].id as string;
+    expect(memoryId).toBe(recordedId);
     expect(rows[0].promotionStatus, "the stamp landed although its read back failed").toBe("approved");
     expect(rows[0].promotedBy).toBe(MACHINE_REVIEWER_ADK_AUTO_PROMOTE);
     expect(rows[0].promotionContentHash).toBe(promotionContentHash(text));
@@ -780,5 +795,38 @@ describe("flair#2714 — a thrown candidate update is reported from the candidat
     const again = await sweep(harper, stampAgent);
     expect(again.considered).toBe(0);
     expect((await rowsWithClaim(harper, stampAgent.id, text)).length).toBe(1);
+  }, 120_000);
+
+  it("(k) of four candidates one is rejected meanwhile and one throws: the other two are promoted, and the next sweep promotes the one that threw", async () => {
+    const sweepAgent = mkAgent("ap2714-agent-four");
+    await seedAgent(harper, sweepAgent);
+    const ids = ["ap2714-four-1", "ap2714-four-2", "ap2714-four-3", "ap2714-four-4"];
+    const text = (id: string) => `The claim of candidate ${id}.`;
+    for (const id of ids) await seedCandidate(harper, sweepAgent.id, id, text(id));
+    const [ok1, ok2, thrown, rejected] = ids;
+    arm(UPDATE_FAIL, thrown);
+
+    // Held while the sweep promotes its first candidate, whichever that is.
+    const { response, competed, paused } = await withPaused(
+      "promotion-stamp-manual",
+      () => sweepResponse(harper, sweepAgent),
+      async () => (await authSend(harper, sweepAgent, "PATCH", `/MemoryCandidate/${rejected}`, { status: "rejected", reviewerId: sweepAgent.id })).status,
+    );
+    expect([paused, competed, fired(UPDATE_FAIL, thrown)]).toEqual([true, 204, true]);
+    const body = await response.json() as any;
+    expect(body).toMatchObject({ count: 2, considered: 4, incomplete: [], unconfirmed: [] });
+    expect(new Map(body.skipped.map((e: any) => [e.id, e.reason]))).toEqual(new Map([[thrown, "memory_write_error"], [rejected, "candidate_not_pending"]]));
+    const stored = async () => (await memoryRowsForAgent(harper, sweepAgent.id)).map((r) => [r.id, r.content, r.promotionStatus]).sort();
+    const promotedTo = async (id: string) => [(await readCandidate(harper, id)).promotedRowId, text(id), "approved"];
+    expect(await stored()).toEqual([await promotedTo(ok1), await promotedTo(ok2)].sort());
+    expect((await stored()).map(([id]) => id)).toEqual([...body.promoted].sort());
+    for (const [id, status] of [[thrown, "pending"], [rejected, "rejected"]]) {
+      const cand = await readCandidate(harper, id);
+      expect([cand.status, cand.target ?? null, cand.promotedRowId ?? null], id).toEqual([status, null, null]);
+    }
+
+    const next = await sweep(harper, sweepAgent);
+    expect(next).toMatchObject({ promoted: [expect.any(String)], skipped: [], considered: 1 });
+    expect(await stored()).toEqual([await promotedTo(ok1), await promotedTo(ok2), await promotedTo(thrown)].sort());
   }, 120_000);
 });

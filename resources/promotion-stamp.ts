@@ -7,10 +7,9 @@ import { isJoinableTransaction } from "./request-transaction.js";
 import { promotionContentHash } from "./promotion-binding.js";
 import { withMemoryWriteLock, withMemoryWriteLockOnce, type MemoryLockOutcome } from "./memory-write-lock.js";
 
-/** The row a promotion's Memory write produced: its owner, content and
- *  incarnation token. A row an earlier sweep recorded adds the fields that
- *  sweep wrote and requires the row to be unstamped and not archived; all of
- *  them are re-checked at the stamp's first read, under the per-id Memory lock. */
+/** The row a pending candidate names: its owner, content and incarnation token,
+ *  and what else the sweep requires of it. All of it is re-checked at the
+ *  stamp's first read, under the per-id Memory lock. */
 export interface PromotedRowIdentity {
   agentId: unknown;
   content: unknown;
@@ -22,10 +21,10 @@ export interface PromotedRowIdentity {
   unarchived?: boolean;
 }
 
-/** The stamp's first read is not the row the promotion wrote: nothing stamped. */
+/** The named memory failed the stamp checks: nothing stamped. */
 export class PromotedRowChangedError extends Error {
   constructor(id: string) {
-    super(`promotion-stamp: row ${id} is not the row this promotion wrote; no stamp written`);
+    super(`promotion-stamp: row ${id} failed the stamp checks; no stamp written`);
     this.name = "PromotedRowChangedError";
   }
 }
@@ -86,11 +85,10 @@ export function memoryPrimaryStore(): unknown {
 
 // Called only after the promotion workflow has authorized and written a Memory
 // through its resource (safety, embedding, ownership and provenance still run).
-// Auto-promotion supplies its enumeration context: its Memory write used a
-// separate agentContext, so that enumeration snapshot cannot see the new row.
-// It also supplies the identity of the row it wrote; the stamp's first read
-// must be that row. Manual promotion passes the context of the open
-// transaction its Memory write used, and the stamp joins it.
+// A promotion that writes its Memory row passes the context of that open
+// transaction, and the stamp joins it. To stamp a row that a pending candidate
+// already names, the sweep passes its enumeration context and the row's
+// identity; the stamp's first read must be that row.
 //
 // Both stamps share the per-id Memory lock with owner PUT/PATCH and update
 // only verdict fields. The automatic write confirms identity, content and hash.
@@ -100,7 +98,7 @@ export async function stampMemoryPromotion(
 ): Promise<void> {
   const table = (databases as any).flair.Memory;
   if (isJoinableTransaction(stagedContext)) {
-    // Manual promotion: the Memory write and this stamp share the caller's
+    // The Memory write and this stamp share the caller's
     // transaction. The memory lock is taken for the stamp's own read/decision/
     // write; the enclosing transaction commits after it releases (the composed
     // limit in resources/memory-write-lock.ts).
@@ -121,8 +119,8 @@ export async function stampMemoryPromotion(
     if (outcome.value === false) throw new PromotionStampStaleRowError(id);
     return;
   }
-  // Test-only: the promotion's Memory write has committed; the stamp has not
-  // taken the lock yet. Inert unless the fault-injection opt-in is armed.
+  // Test-only: the stamp has not taken the lock yet. Inert unless the
+  // fault-injection opt-in is armed.
   const entry = txnPausePoint("promotion-stamp-entry");
   if (entry) await entry;
   const outcome = await withMemoryWriteLockOnce(memoryPrimaryStore(), [id], async () => {
@@ -152,11 +150,8 @@ export async function stampMemoryPromotion(
   if (outcome.kind !== "done") throw new PromotionStampLockError(outcome.kind, id);
 }
 
-/** Stamp after a successful Memory write. Report failures without aborting the sweep.
- * Auto-promotion uses this non-fatal wrapper and leaves its candidate pending
- * with `stamp_refused` (flair#2651), so the next sweep retries it; manual
- * promotion calls stampMemoryPromotion directly, so a stamp failure fails that
- * request. */
+/** Stamp a row that a pending candidate already names. Answers false on a failure:
+ * the sweep reports `stamp_refused` (flair#2651), stores no decision and goes on. */
 export async function stampMemoryPromotionIsolated(
   id: string, reviewerId: string, decidedAt: string, enumerationContext?: any, written?: PromotedRowIdentity,
 ): Promise<boolean> {

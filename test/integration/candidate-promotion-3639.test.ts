@@ -1,8 +1,8 @@
 /**
  * candidate-promotion-3639.test.ts — flair#3639, real Harper: `POST
- * /PromoteMemoryCandidate` stores the memory, its stamp and the decision
- * together, only over the pending candidate that it read. A refusal leaves no
- * memory and the candidate as it is stored.
+ * /PromoteMemoryCandidate` and `POST /AutoPromoteCandidates` store a new memory,
+ * its stamp and the decision together, only over the pending candidate that they
+ * read. A refusal creates no new memory and leaves the candidate as it is stored.
  *
  * The call is held before it stages its decision, or after its last read before
  * the commit; another write to the candidate is stored meanwhile.
@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import nacl from "tweetnacl";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
+import { promotionContentHash } from "../../resources/promotion-binding.ts";
 
 const PROTECTED_PORTS = new Set(["9925", "9926", "19925", "19926"]);
 const sfx = randomUUID().slice(0, 8);
@@ -121,7 +122,11 @@ test("an undisturbed promotion stores the memory, its stamp and the decision in 
   const [before, size] = [await candidate(id), await indexSize()];
   const { status, body } = await promote(id, "reviewer-b");
   expect([status, body]).toEqual([200, { memoryId: expect.any(String), candidateId: id, reviewerId: "reviewer-b", decidedAt: expect.any(String) }]);
-  expect(await candidate(id)).toEqual({ ...before, status: "promoted", target: "memory", reviewerId: "reviewer-b", reviewRationale: "it holds", decidedAt: body.decidedAt });
+  const [memory] = await memories(owner);
+  expect(await candidate(id)).toEqual({
+    ...before, status: "promoted", target: "memory", reviewerId: "reviewer-b", reviewRationale: "it holds", decidedAt: body.decidedAt,
+    promotedRowId: body.memoryId, promotedRowInstanceToken: memory.instanceToken,
+  });
   expect(await memories(owner)).toEqual([expect.objectContaining({
     id: body.memoryId, content: before.claim, durability: "persistent", tags: ["adk:app-a:user-a", "nightly-rem-promoted", `from:${id}`],
     promotionStatus: "approved", promotedBy: "reviewer-b", promotedAt: body.decidedAt, createdAt: body.decidedAt,
@@ -205,3 +210,98 @@ test("a decided candidate gets the same answer as from PATCH", async () => {
   expect(answer).toEqual(await send(owner, "PATCH", `/MemoryCandidate/${id}`, theirs));
   expect(await memories(owner)).toEqual([]);
 }, 60_000);
+
+const sweep = (owner: Agent) => send(owner, "POST", "/AutoPromoteCandidates", { agentId: owner.id });
+/** The sweep's answer when its one candidate is promoted to `memory`, or skipped. */
+const swept = (owner: Agent, { memory, skipped }: { memory?: string; skipped?: { id: string; reason: string } }) => ({
+  status: 200,
+  body: { agentId: owner.id, promoted: memory ? [memory] : [], skipped: skipped ? [skipped] : [], incomplete: [], unconfirmed: [], count: memory ? 1 : 0, considered: 1 },
+});
+
+test("an undisturbed sweep stores the memory, its stamp and the decision in one transaction", async () => {
+  const { owner, id } = await seed();
+  const [before, size] = [await candidate(id), await indexSize()];
+  const answer = await sweep(owner);
+  const [memory, ...others] = await memories(owner);
+  expect([answer, others]).toEqual([swept(owner, { memory: memory.id }), []]);
+  expect(memory).toMatchObject({
+    agentId: owner.id, content: before.claim, durability: "persistent", visibility: "private", tags: ["adk:app-a:user-a", "nightly-rem-promoted", "auto-promoted", `from:${id}`],
+    promotionStatus: "approved", promotedBy: "machine:adk-auto-promote", createdAt: memory.promotedAt,
+  });
+  expect(await candidate(id)).toEqual({
+    ...before, status: "promoted", target: "memory", reviewerId: "machine:adk-auto-promote", reviewRationale: expect.any(String), decidedAt: memory.promotedAt,
+    promotedRowId: memory.id, promotedRowInstanceToken: memory.instanceToken,
+  });
+  const [decision] = (await writes("MemoryCandidate", id)).slice(-1);
+  expect(await writes("Memory", memory.id)).toEqual([decision, decision]);
+  expect(await indexSize()).toBe(size + 1);
+}, 60_000);
+
+test("a sweep that the administrator starts stores the memory as the candidate's agent", async () => {
+  const { owner } = await seed();
+  const answer = await send("admin", "POST", "/AutoPromoteCandidates", { agentId: owner.id });
+  const [memory, ...others] = await memories(owner);
+  expect([answer, others]).toEqual([swept(owner, { memory: memory.id }), []]);
+  expect([memory.agentId, JSON.parse(memory.provenance).verified.agentId]).toEqual([owner.id, owner.id]);
+}, 60_000);
+
+for (const [when, point] of points) {
+  test(`a rejection that is stored ${when.replace("the call", "the sweep")} stands: the candidate is skipped, and no memory is left`, async () => {
+    const { owner, id } = await seed();
+    const [before, size] = [await candidate(id), await indexSize()];
+    const answer = await whileHeld(point, () => sweep(owner), () => patch(owner, id, theirs));
+    expect(answer).toEqual(swept(owner, { skipped: { id, reason: "candidate_not_pending" } }));
+    expect(await candidate(id)).toEqual({ ...before, ...theirs });
+    expect(await memories(owner)).toEqual([]);
+    expect(await indexSize()).toBe(size);
+  }, 60_000);
+
+  test(`a changed claim that is stored ${when.replace("the call", "the sweep")} stands: the candidate is skipped, no memory is left, and the next sweep stores the changed claim`, async () => {
+    const { owner, id } = await seed();
+    const [before, size] = [await candidate(id), await indexSize()];
+    const claim = "The changed claim.";
+    const answer = await whileHeld(point, () => sweep(owner), () => patch(owner, id, { claim }));
+    expect(answer).toEqual(swept(owner, { skipped: { id, reason: "stored_row_changed" } }));
+    expect(await candidate(id)).toEqual({ ...before, claim });
+    expect(await memories(owner)).toEqual([]);
+    expect(await indexSize()).toBe(size);
+    expect((await sweep(owner)).body.count).toBe(1);
+    expect((await memories(owner)).map((memory) => memory.content)).toEqual([claim]);
+  }, 60_000);
+
+  for (const [other, run, reviewer] of [
+    ["the single call", (_owner: Agent, id: string) => promote(id, "reviewer-a"), "reviewer-a"],
+    ["another sweep", (owner: Agent) => sweep(owner), "machine:adk-auto-promote"],
+  ] as const) test(`a promotion by ${other} that is stored ${when.replace("the call", "the sweep")} stands: the candidate is skipped, and only the other memory is left`, async () => {
+    const { owner, id } = await seed();
+    const size = await indexSize();
+    const answer = await whileHeld(point, () => sweep(owner), async () => expect((await run(owner, id)).status).toBe(200));
+    expect(answer).toEqual(swept(owner, { skipped: { id, reason: "candidate_not_pending" } }));
+    const [memory, ...others] = await memories(owner);
+    expect([memory.promotedBy, others]).toEqual([reviewer, []]);
+    expect(await candidate(id)).toMatchObject({ status: "promoted", reviewerId: reviewer, promotedRowId: memory.id });
+    expect(await indexSize()).toBe(size + 1);
+  }, 60_000);
+}
+
+for (const [verdict, point] of [["with a verdict", "staged-write-guarded"], ["without a verdict", "promotion-stamp-committed"]] as const) {
+  for (const [change, fields, reason] of [
+    ["a rejection", theirs, "candidate_not_pending"],
+    ["a changed field", { rationalePrompt: "another prompt" }, "stored_row_changed"],
+  ] as const) test(`a candidate that names a memory ${verdict}: ${change} that is stored meanwhile stands, and the candidate is skipped`, async () => {
+    const { owner, id } = await seed();
+    const [{ claim }, memory, instanceToken] = [await candidate(id), `memory-of-${id}`, randomUUID()];
+    const approval = { promotionStatus: "approved", promotedBy: "machine:adk-auto-promote", promotedAt: "2026-01-02T00:00:00.000Z", promotionContentHash: promotionContentHash(claim) };
+    await op({ operation: "insert", table: "Memory", records: [{
+      id: memory, agentId: owner.id, content: claim, instanceToken, visibility: "private", durability: "persistent", archived: false, createdAt: "2026-01-02T00:00:00.000Z",
+      tags: ["adk:app-a:user-a", "nightly-rem-promoted", "auto-promoted", `from:${id}`], ...(verdict === "with a verdict" ? approval : {}),
+    }] });
+    await op({ operation: "update", table: "MemoryCandidate", records: [{ id, promotedRowId: memory, promotedRowInstanceToken: instanceToken }] });
+    const before = await candidate(id);
+    const answer = await whileHeld(point, () => sweep(owner), () => patch(owner, id, fields));
+    expect(answer).toEqual(swept(owner, { skipped: { id, reason } }));
+    expect(await candidate(id)).toEqual({ ...before, ...fields });
+    expect((await memories(owner)).map((row) => row.id)).toEqual([memory]);
+    if (reason === "stored_row_changed") expect(await sweep(owner)).toEqual(swept(owner, { memory }));
+  }, 60_000);
+}

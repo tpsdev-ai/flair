@@ -3798,7 +3798,7 @@ export class Memory extends (databases as any).flair.Memory {
    * flair#2478 slice 1 — the owner PUT runs under the per-id memory write lock
    * and its ordinary row write owns its transaction, so the read, the decision
    * and the COMMIT all happen before the lock releases (the protocol's rule).
-   * A put composed into its caller's transaction (manual promotion; see
+   * A put composed into its caller's transaction (a promotion; see
    * putLocked) joins a transaction it does not own, which then commits after
    * the lock releases. A PUT
    * that names no id is refused 400 before the lock; a store with no lock is
@@ -4076,10 +4076,10 @@ export class Memory extends (databases as any).flair.Memory {
     if (beforePut) await beforePut;
     const ctx = (this as any).getContext?.();
     // A caller that composes this put into its OWN open write transaction
-    // (withComposedWriteTransaction: manual promotion, whose verdict stamp must
+    // (withComposedWriteTransaction: a promotion, whose verdict stamp must
     // commit or abort with this row, flair#2354) is joined, not detached: the
     // caller owns the commit, which lands after this lock is released, and there
-    // is no post-commit verification here (manual promotion's stamp reads the
+    // is no post-commit verification here (the promotion's stamp reads the
     // row in that transaction and refuses when there is none; it does not
     // compare the written identity). Every other ordinary put owns its
     // transaction, as the `_reindex` re-PUT above does.

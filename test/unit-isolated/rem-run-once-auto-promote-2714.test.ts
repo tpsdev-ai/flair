@@ -67,7 +67,7 @@ test("flair rem nightly run-once prints incomplete and unconfirmed auto-promotio
     expect(sweeps.length, "the cycle ran the auto-promote step once").toBe(1);
     expect(sweeps[0].body.agentId).toBe("fixture");
     expect(text).toContain(
-      "\nAuto-promoted: 1 to own memory (1 skipped); 2 incomplete (memory written, candidate update threw, candidate read back pending); 1 unconfirmed (memory written, candidate update threw, promotion on this row not confirmed)\n",
+      "\nAuto-promoted: 1 to own memory (1 skipped); 2 incomplete (storing the decision threw, candidate read back pending); 1 unconfirmed (promotion threw, candidate read back did not confirm it)\n",
     );
     expect(text).not.toContain("left pending");
     expect(text).toContain("Status:     completed");

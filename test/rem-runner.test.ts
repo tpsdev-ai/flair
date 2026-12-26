@@ -944,7 +944,7 @@ describe("ADK auto-promote wiring (#1205b-2)", () => {
     expect(r.status).toBe("completed");
     expect(r.logRow.autoPromoted).toEqual({ promoted: 1, skipped: 0, incomplete: 2, unconfirmed: 1 });
     expect(formatAutoPromoted(r.logRow.autoPromoted!)).toBe(
-      "Auto-promoted: 1 to own memory (0 skipped); 2 incomplete (memory written, candidate update threw, candidate read back pending); 1 unconfirmed (memory written, candidate update threw, promotion on this row not confirmed)",
+      "Auto-promoted: 1 to own memory (0 skipped); 2 incomplete (storing the decision threw, candidate read back pending); 1 unconfirmed (promotion threw, candidate read back did not confirm it)",
     );
   });
 
@@ -953,10 +953,10 @@ describe("ADK auto-promote wiring (#1205b-2)", () => {
     // A log row written before `incomplete` and `unconfirmed` existed.
     expect(formatAutoPromoted({ promoted: 2, skipped: 1 })).toBe("Auto-promoted: 2 to own memory (1 skipped)");
     expect(formatAutoPromoted({ promoted: 0, skipped: 0, incomplete: 1 })).toBe(
-      "Auto-promoted: 0 to own memory (0 skipped); 1 incomplete (memory written, candidate update threw, candidate read back pending)",
+      "Auto-promoted: 0 to own memory (0 skipped); 1 incomplete (storing the decision threw, candidate read back pending)",
     );
     expect(formatAutoPromoted({ promoted: 0, skipped: 3, unconfirmed: 2 })).toBe(
-      "Auto-promoted: 0 to own memory (3 skipped); 2 unconfirmed (memory written, candidate update threw, promotion on this row not confirmed)",
+      "Auto-promoted: 0 to own memory (3 skipped); 2 unconfirmed (promotion threw, candidate read back did not confirm it)",
     );
   });
 
