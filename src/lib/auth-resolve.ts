@@ -103,6 +103,7 @@ import {
   PROVISIONED_ADMIN_SOURCE,
   type AdminCredentialSource,
 } from "./guarded-instance-fetch.js";
+import { FETCH_WAIT_LIMIT_MS, sendFetch, type SendInit } from "./long-request.js";
 
 export { isConnectPhaseFailure, REFUSED_CODES } from "./connect-phase.js";
 export { defaultKeysDir };
@@ -1467,8 +1468,8 @@ export async function sendJsonRequest(
      * the body, so a parse failure must not become a definite failure.
      */
     tolerateUnparsedSuccessBody?: boolean;
-    /** The fetch to send with; authedRequest passes a credential guard here. Default: the global fetch. */
-    fetchImpl?: (input: string, init: RequestInit) => Promise<Response>;
+    /** The fetch to send with. For Basic and Bearer credentials authedRequest supplies the credential guard. Default: sendFetch. */
+    fetchImpl?: (input: string, init: SendInit) => Promise<Response>;
     /** Called with the response body's text once it is read (success or failure), before it is parsed. */
     onBodyText?: (text: string) => void;
   } = {},
@@ -1480,6 +1481,7 @@ export async function sendJsonRequest(
   const deadlineSource: RequestDeadlineSource =
     transport.deadlineSource ?? (transport.deadlineMs === undefined ? "env" : "explicit");
   const deadlineMs = resolveRequestDeadlineMs(transport.deadlineMs);
+  const long = deadlineMs > FETCH_WAIT_LIMIT_MS;
   const readOnly = method.toUpperCase() === "GET" || method.toUpperCase() === "HEAD";
   // Serialize before the transport call: a body that cannot be serialized was
   // never sent, so it is a serialization failure, not a delivery failure.
@@ -1518,7 +1520,8 @@ export async function sendJsonRequest(
   };
   try {
     try {
-      res = await (transport.fetchImpl ?? fetch)(url.href, {
+      res = await (transport.fetchImpl ?? sendFetch)(url.href, {
+        long,
         method,
         headers: {
           "content-type": "application/json",
@@ -1534,7 +1537,7 @@ export async function sendJsonRequest(
       fetchRejected = true;
       throw err;
     }
-    if (transport.refuseRedirects && res.status >= 300 && res.status < 400) {
+    if ((transport.refuseRedirects || long) && res.status >= 300 && res.status < 400) {
       throw new ApiHttpError(res.status, `HTTP ${res.status}: the instance answered with a redirect, which this request does not follow`);
     }
     // 403 with no credentials sent at all is the flair#634 case: a gated
@@ -1884,9 +1887,10 @@ export interface AuthedRequestOptions {
   /**
    * Refuse a redirect instead of following it (flair#2708): the location a 3xx
    * names receives no request, and that attempt throws `ApiHttpError` with its
-   * status. Unset, a redirect is followed (fetch's default), as for every
-   * caller that does not pass this. The tier-5 agent-key floor always refuses
-   * redirects (flair#2955), whatever this option says.
+   * status. With this option unset, short, unguarded primary requests use
+   * fetch's default redirect behaviour. A request above FETCH_WAIT_LIMIT_MS
+   * never follows one (long-request.ts). The tier-5 agent-key floor always
+   * refuses redirects (flair#2955), whatever this option says.
    */
   refuseRedirects?: boolean;
   /**
