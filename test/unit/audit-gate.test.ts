@@ -1167,6 +1167,15 @@ describe("several allowlist entries for one advisory, per source and per locatio
     expectBlocked(res, `${UUID} (uuid): node "node_modules/uuid" in npm-install-adk is covered by no allowlist entry`);
   }, 12_000);
 
+  for (const [name, entries, nodes] of [
+    ["the only entry", [uuidEntry(VERTEXAI, { version: undefined })], [VERTEXAI_NODE]],
+    ["one of two entries", [uuidEntry(VERTEXAI), uuidEntry(GTOKEN, { version: undefined })], [VERTEXAI_NODE, GTOKEN_NODE]],
+  ] as const) {
+    it(`refuses ${name} for the ADK install without a version`, () => {
+      expectBlocked(runMulti({ entries: [...entries], npm: uuidAt(...nodes) }), "missing or invalid allowlist version");
+    }, 12_000);
+  }
+
   it("refuses an empty ADK chain beside a valid sibling before matching", () => {
     const res = runMulti({ entries: [uuidEntry(VERTEXAI), uuidEntry("")], npm: uuidAt(VERTEXAI_NODE, GTOKEN_NODE) });
     expectBlocked(res, 'missing required field "introducedBy"');
