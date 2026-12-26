@@ -8,7 +8,9 @@
  *     with the RECEIVING instance's id and never replaces it with the relaying
  *     sender's id;
  *   - on an update the merge's LWW choice is the remote value, same as today;
- *   - the receiver's own bookkeeping stamp is the separate `_originatorInstanceId`.
+ *   - the receiver's own bookkeeping stamp is the separate `_originatorInstanceId`;
+ *   - a record that does not win over the stored row by `updatedAt` leaves it as
+ *     it is (flair#3613).
  *
  * Scope note (no authorship claim): this pins PRESERVATION of an authenticated
  * peer's row value. The fixture signs the `instance-origin` row with the
@@ -50,6 +52,8 @@ let signalPause: (() => void) | undefined;
 /** How many further staged Memory writes another writer's change follows. */
 let changesAfterStage = 0;
 let changeStamp: string | undefined;
+/** Called after the next table read. Cleared before the call, so the callback can set it again. */
+let afterRead: (() => void) | undefined;
 
 function changeRow(name: string, row: any): void {
   if (name !== "Memory" || changesAfterStage === 0) return;
@@ -70,7 +74,11 @@ function table(name: string) {
         signalPause?.();
         await pauseRead;
       }
-      return stores[name].get(id) ?? null;
+      const row = stores[name].get(id) ?? null;
+      const change = afterRead;
+      afterRead = undefined;
+      change?.();
+      return row;
     },
     put: async (r: any) => {
       if (name === "Memory") {
@@ -212,6 +220,7 @@ beforeEach(() => {
   signalPause = undefined;
   changesAfterStage = 0;
   changeStamp = undefined;
+  afterRead = undefined;
   peerStore = new Map();
   syncLogStore = new Map();
   stores = { Memory: new Map(), Soul: new Map(), Agent: new Map(), Relationship: new Map(), Message: new Map() };
@@ -285,6 +294,168 @@ describe("flair#1965 — the federated merge preserves an authenticated peer's r
     expect(res.merged).toBe(0);
     expect(res.refused).toEqual([{ table: "Agent", id: data.id, reason: "agent_identity_not_from_home" }]);
     expect(stores.Agent.get(data.id)).toEqual(local);
+  });
+});
+
+describe("flair#3613 — a record that does not win over the stored row by updatedAt leaves it as it is", () => {
+  const STAMPS = { _originatorInstanceId: "inst-first", _syncedFrom: "inst-first", _syncedAt: OLD };
+  const TABLES: Record<string, { data: () => Record<string, any>; field: string }> = {
+    ...Object.fromEntries(Object.entries(ROWS).map(([name, { data, field }]) => [name, { data: () => data(LOCAL_ORIGIN), field }])),
+    Message: { field: "body", data: () => ({ id: "row-1", from: "agent-a", to: "agent-b", threadId: "t", seq: 1, body: "synced", state: "delivered", createdAt: OLD }) },
+  };
+
+  /** Offer one record as the paired peer. */
+  async function offer(tableName: string, data: Record<string, any>, at: string): Promise<any> {
+    const { secretKey, publicKey } = keypair();
+    peerStore.set(PEER_ID, { id: PEER_ID, publicKey, createdAt: OLD, role: "spoke", status: "paired" });
+    return postSync({ instanceId: PEER_ID, records: [pushedRecord(tableName, data.id, data, at, secretKey)], lamportClock: 1 }, secretKey);
+  }
+
+  for (const [tableName, { data, field }] of Object.entries(TABLES)) {
+    const sent = { ...data(), [field]: "sent", ...(tableName === "Memory" ? { contentHash: "h2" } : {}) };
+
+    for (const [label, at] of [["equal", NEW], ["older", OLD]] as const) {
+      for (const [origin, stamps] of [["written here", {}], ["from another peer", STAMPS]] as const) {
+        it(`${tableName}: an ${label} record is answered as merged and leaves a row ${origin} as it is`, async () => {
+          const row: Record<string, any> = { ...data(), updatedAt: NEW, ...stamps };
+          stores[tableName].set(row.id, row);
+          const before = structuredClone(row);
+          expect(await offer(tableName, sent, at)).toMatchObject({ merged: 1, skipped: 0, refused: [], indeterminate: [] });
+          expect(stores[tableName].get(row.id)).toBe(row); // a write stores another object
+          expect(row).toEqual(before);
+        });
+      }
+    }
+
+    it(`${tableName}: a record that wins is stored with the receiver's stamps for the sending peer`, async () => {
+      stores[tableName].set("row-1", { ...data(), updatedAt: NEW, ...STAMPS });
+      const before = Date.now();
+      expect(await offer(tableName, sent, LATER)).toMatchObject({ merged: 1, refused: [] });
+      const after = Date.now();
+      const stored = stores[tableName].get("row-1");
+      expect(stored).toMatchObject({ [field]: "sent", updatedAt: LATER, _originatorInstanceId: PEER_ID, _syncedFrom: PEER_ID });
+      expect(Date.parse(stored._syncedAt)).toBeGreaterThanOrEqual(before); // NaN, for a missing stamp, fails
+      expect(Date.parse(stored._syncedAt)).toBeLessThanOrEqual(after);
+    });
+  }
+
+  it("the sync log and the peer row count it as a merged record", async () => {
+    stores.Soul.set("row-1", { ...TABLES.Soul.data(), updatedAt: NEW });
+    await offer("Soul", TABLES.Soul.data(), NEW);
+    expect([...syncLogStore.values()]).toMatchObject([{ recordCount: 1, skippedCount: 0, status: "success" }]);
+    expect(typeof peerStore.get(PEER_ID).lastMergeAt).toBe("string");
+  });
+
+  const admin = { role: "admin", publicKey: keypair().publicKey, originatorInstanceId: PEER_ID };
+  for (const [change, stored, sent, reason] of [
+    ["another status", {}, { status: "deactivated" }, "agent_status_not_federated"],
+    ["a key for a pending agent", {}, { publicKey: "another key" }, "agent_pending_key_not_federated"],
+    ["another home", {}, { originatorInstanceId: ORIGIN }, "agent_identity_not_from_home"],
+    ["a stored kind that may not act", { kind: "surface" }, {}, "invalid_agent_kind"],
+    ["another key for an administrator, from its home", admin, { ...admin, publicKey: keypair().publicKey }, "agent_admin_identity_not_federated"],
+    ["another home for an administrator, from its home", admin, { ...admin, originatorInstanceId: ORIGIN }, "agent_admin_identity_not_federated"],
+  ] as const) {
+    it(`Agent: ${change} is refused by its own reason, also in an equal or older record`, async () => {
+      const row: Record<string, any> = { ...TABLES.Agent.data(), updatedAt: NEW, ...stored };
+      stores.Agent.set(row.id, row);
+      for (const at of [NEW, OLD]) {
+        expect(await offer("Agent", { ...TABLES.Agent.data(), ...sent }, at)).toMatchObject({ merged: 0, refused: [{ table: "Agent", id: row.id, reason }] });
+        expect(stores.Agent.get(row.id)).toBe(row);
+      }
+    });
+  }
+
+  // The row read in the write's transaction decides, not the one read before it.
+  it("a row that is removed after the first read is not answered as merged", async () => {
+    stores.Soul.set("row-1", { ...TABLES.Soul.data(), updatedAt: LATER });
+    afterRead = () => stores.Soul.delete("row-1");
+    expect(await offer("Soul", TABLES.Soul.data(), NEW)).toMatchObject({ merged: 0, refused: [{ table: "Soul", id: "row-1", reason: "merge_target_changed" }] });
+    expect(stores.Soul.size).toBe(0);
+  });
+
+  // A change of the stored row is a conflict, also for a record that does not
+  // win: the merge reconsiders the record once if time remains.
+  for (const [change, fields, reason] of [
+    ["has the record's content hash", { contentHash: "h2" }, "no_op_same_hash"],
+    ["is a skill", { tags: ["skill"] }, "skill_not_federated"],
+  ] as const) {
+    it(`Memory: a row that ${change} after the first read gives that answer`, async () => {
+      stores.Memory.set("row-1", { ...TABLES.Memory.data(), updatedAt: NEW });
+      const changed = { ...TABLES.Memory.data(), updatedAt: NEW, ...fields };
+      afterRead = () => stores.Memory.set("row-1", changed);
+      expect(await offer("Memory", { ...TABLES.Memory.data(), contentHash: "h2" }, OLD)).toMatchObject({ merged: 0, refused: [{ table: "Memory", id: "row-1", reason }] });
+      expect(stores.Memory.get("row-1")).toBe(changed);
+    });
+  }
+
+  it("a row that changes again while the record is judged once more is not answered as merged", async () => {
+    const row = (value: string, updatedAt: string) => ({ ...TABLES.Soul.data(), value, updatedAt });
+    stores.Soul.set("row-1", row("first", LATER));
+    const last = row("third", LATER);
+    // The reads: before the write, in its transaction, and both once more.
+    afterRead = () => {
+      stores.Soul.set("row-1", row("second", OLD));
+      afterRead = () => { afterRead = () => stores.Soul.set("row-1", last); };
+    };
+    expect(await offer("Soul", row("sent", NEW), NEW)).toMatchObject({ merged: 0, refused: [{ table: "Soul", id: "row-1", reason: "merge_target_changed" }] });
+    expect(stores.Soul.get("row-1")).toBe(last);
+  });
+
+  it("a row that stays the same is read twice and not judged once more", async () => {
+    const row = { ...TABLES.Soul.data(), updatedAt: NEW };
+    stores.Soul.set("row-1", row);
+    const same = structuredClone(row);
+    let reads = 0;
+    afterRead = function count() {
+      reads++;
+      stores.Soul.set("row-1", same);
+      afterRead = count;
+    };
+    expect(await offer("Soul", { ...row, value: "sent" }, OLD)).toMatchObject({ merged: 1, refused: [] });
+    expect(reads).toBe(2);
+    expect(stores.Soul.get("row-1")).toBe(same);
+  });
+
+  it("Agent: a status refusal on the transaction's row comes before the conflict", async () => {
+    const active = { ...TABLES.Agent.data(), updatedAt: NEW, status: "active" };
+    stores.Agent.set("row-1", active);
+    afterRead = () => {
+      stores.Agent.set("row-1", { ...active, status: "deactivated" });
+      afterRead = () => stores.Agent.set("row-1", active);
+    };
+    expect(await offer("Agent", { ...active, updatedAt: OLD }, OLD)).toMatchObject({ merged: 0, refused: [{ table: "Agent", id: "row-1", reason: "agent_status_not_federated" }] });
+    expect(stores.Agent.get("row-1")).toBe(active);
+  });
+
+  it("updatedAt is compared as text: with milliseconds it sorts before the same second without them", async () => {
+    const row = { ...TABLES.Soul.data(), updatedAt: NEW.replace(".000Z", "Z") };
+    const at = NEW.replace(".000Z", ".900Z");
+    stores.Soul.set("row-1", row);
+    expect(await offer("Soul", { ...row, updatedAt: at, value: "sent" }, at)).toMatchObject({ merged: 1, refused: [] });
+    expect(stores.Soul.get("row-1")).toBe(row);
+  });
+
+  it("a row that is older than the record after the first read takes the record", async () => {
+    stores.Soul.set("row-1", { ...TABLES.Soul.data(), updatedAt: LATER });
+    afterRead = () => stores.Soul.set("row-1", { ...TABLES.Soul.data(), value: "replaced", updatedAt: OLD });
+    expect(await offer("Soul", { ...TABLES.Soul.data(), value: "sent" }, NEW)).toMatchObject({ merged: 1, refused: [] });
+    expect(stores.Soul.get("row-1")).toMatchObject({ value: "sent", updatedAt: NEW, _syncedFrom: PEER_ID });
+  });
+
+  it("Memory: an older ephemeral record does not change the durability used by the merged-row visibility check", async () => {
+    const row = { ...TABLES.Memory.data(), durability: "persistent", updatedAt: NEW };
+    stores.Memory.set("row-1", row);
+    const { visibility, ...sent } = { ...TABLES.Memory.data(), durability: "ephemeral", contentHash: "h2" } as Record<string, any>;
+    // With the stored `shared` visibility such a record is refused when it wins.
+    expect(await offer("Memory", sent, LATER)).toMatchObject({ merged: 0, skippedReasons: { ephemeral_shared_not_federated: 1 } });
+    expect(await offer("Memory", sent, OLD)).toMatchObject({ merged: 1, refused: [] });
+    expect(stores.Memory.get("row-1")).toBe(row);
+  });
+
+  it("a stored row without updatedAt takes the record", async () => {
+    stores.Soul.set("row-1", TABLES.Soul.data());
+    expect(await offer("Soul", { ...TABLES.Soul.data(), value: "sent" }, OLD)).toMatchObject({ merged: 1, refused: [] });
+    expect(stores.Soul.get("row-1")).toMatchObject({ value: "sent", updatedAt: OLD, _syncedFrom: PEER_ID });
   });
 });
 
