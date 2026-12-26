@@ -57,6 +57,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { escapeMessageLines } from "../lib/terminal-text.js";
 import { createSnapshot } from "./snapshot.js";
 import { resolveHome } from "../lib/home.js";
 import { ApiRequestOutcomeUnknown, apiErrorRawBody, boundErrorText } from "../lib/auth-resolve.js";
@@ -247,7 +248,7 @@ export const PENDING_NO_ADMIN_REASON = "no admin credential for the operations A
 /** A count line's value: the count, `unknown (<reason>)`, or `—` when not reached. */
 export function formatCount(count: CountResult | undefined): string {
   if (count === undefined) return "—";
-  return typeof count === "number" ? String(count) : `unknown (${count.reason})`;
+  return typeof count === "number" ? String(count) : `unknown (${escapeMessageLines(count.reason)})`;
 }
 
 /** The `Pending:` value run-once prints. */

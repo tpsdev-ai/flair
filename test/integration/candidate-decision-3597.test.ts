@@ -261,6 +261,16 @@ test("a list PUT with a decided candidate is a 409 that names it; that candidate
   expect(await stored(pending)).toMatchObject(row(pending, decision));
 }, 60_000);
 
+test("a list PATCH stores nothing: 400 for an administrator, 403 for a non-admin agent", async () => {
+  const ids = [await seed(), await seed(theirs), `none-list-${sfx}`];
+  const before = await Promise.all(ids.map(stored));
+  for (const [caller, status, error] of [["admin", 400, "body_must_be_object"], [owner, 403, "must address one record by its id"], [other, 403, "must address one record by its id"]] as const) {
+    const answer = await send(caller, "PATCH", "/MemoryCandidate/", ids.map((id) => ({ id, ...decision })));
+    expect(answer).toMatchObject({ status, body: { error: expect.stringContaining(error) } });
+    expect(await Promise.all(ids.map(stored))).toEqual(before);
+  }
+}, 60_000);
+
 test("a list for one candidate is a 400, and nothing is stored", async () => {
   const id = await seed();
   const before = await stored(id);
