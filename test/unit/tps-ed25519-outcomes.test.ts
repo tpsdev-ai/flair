@@ -79,7 +79,7 @@ const getOutcomes: Array<[string, number | readonly number[], string]> = [
   ["RecordUsage", 403, "resources/RecordUsage.ts:151: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["ReflectMemories", 403, "resources/MemoryReflect.ts:88: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["Relationship", 200, "resources/Relationship.ts:58: verified read gate; get:68 delegates collection to scoped search:82"],
-  ["RestoreSkill", 403, "resources/RestoreSkill.ts:132: allowCreate operator POST path; no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
+  ["RestoreSkill", 403, "resources/RestoreSkill.ts:138: allowCreate operator POST path; no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["SemanticSearch", 403, "resources/SemanticSearch.ts:32: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["SkillScan", 403, "resources/SkillScan.ts:37: no get/search/allowRead override; default allowRead refuses the agent role before dispatch"],
   ["Soul", 200, "resources/Soul.ts:69: verified read gate; inherited table get/search serve collection"],

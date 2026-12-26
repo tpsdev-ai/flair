@@ -3,8 +3,9 @@
  * versions, or nothing of it. Which rows it writes for each state of the instance is in
  * test/unit/restored-skill-3602.test.ts.
  *
- * The skills are made with ordinary writes of their owners, and some are then changed through the operations API; the
- * archive is what the table then holds. `asArchived` compares the fields that are set, without STAMPED.
+ * The skills are made with ordinary writes of their owners, and some are then changed through the operations API. The
+ * archive starts as what the table then holds, and some cases change it before they send it. `asArchived` compares the
+ * fields that are set, without STAMPED.
  *
  * Build prerequisite: `bun run build`.
  */
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RaceHarness, newAgent, type TestAgent } from "../helpers/embedding-writer-race";
 import { HARPER_START_BUDGET_MS, HARPER_STOP_BUDGET_MS, startHarper, stopHarper } from "../helpers/harper-lifecycle";
+import { armMemoryReadFailure, componentWithFailingMemoryRead, memoryReadConsumerStack, type FailingComponent } from "../helpers/host-pointer-failing-component";
 import { assertOwnInstance } from "../helpers/own-harper-instance";
 
 type Row = Record<string, any>;
@@ -35,6 +37,8 @@ const refusedFields = (id: string): [Row, string][] => [
 ];
 const pauseDir = mkdtempSync(join(tmpdir(), "flair-3602-pause-"));
 const h = new RaceHarness(pauseDir);
+/** Flair as built, and a read of one Memory row can be made to fail. */
+let component: FailingComponent;
 
 const answerOf = async (res: Response): Promise<[number, any]> => {
   const text = await res.text();
@@ -83,12 +87,16 @@ const purge = async (id: string): Promise<void> => {
   const [status, body] = await answerOf(await h.admin("POST", "/MemoryPurge", { ids: [id] }));
   expect(status, JSON.stringify(body)).toBe(200);
 };
-/** Removes the rows of the skill, its version records and their events. */
-async function forget(id: string): Promise<void> {
-  await purge(id);
+/** Removes the version records of the skill and their events. */
+async function forgetRecords(id: string): Promise<void> {
   const ids = (await recordsOf(id)).map((record) => record.id);
   await h.ops({ operation: "delete", database: "flair", table: "InstructionVersion", ids });
   await h.ops({ operation: "delete", database: "flair", table: "OrgEvent", ids: ids.map((record) => `instruction-change:${record}`) });
+}
+/** Removes the rows of the skill too. */
+async function forget(id: string): Promise<void> {
+  await purge(id);
+  await forgetRecords(id);
 }
 const search = async (body: Row): Promise<Row> => {
   const [status, answer] = await answerOf(await h.signed(ada, "POST", "/SemanticSearch", { agentId: ada.id, limit: 20, ...body }));
@@ -98,26 +106,31 @@ const search = async (body: Row): Promise<Row> => {
 const outcome = ([status, body]: [number, any]): unknown[] => [status, body.outcome ?? body.error, ...(body.written ? [body.written, body.closed, body.id] : [body.id, body.field]).filter(Boolean)];
 
 async function start(env: Record<string, string> = {}): Promise<void> {
-  h.harper = await startHarper({ serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir, ...env } });
+  h.harper = await startHarper({ serverEnv: { FLAIR_ENABLE_TEST_FAULT_INJECTION: "1", FLAIR_TEST_PAUSE_DIR: pauseDir, ...env }, cwd: component.dir });
   assertOwnInstance(h.harper);
   for (const agent of [ada, bob]) await h.seedAgent(agent);
   await h.seedAgent(root, "admin");
 }
-beforeAll(() => start(), HARPER_START_BUDGET_MS + 60_000);
+beforeAll(() => {
+  component = componentWithFailingMemoryRead();
+  return start();
+}, HARPER_START_BUDGET_MS + 60_000);
 afterAll(async () => {
   try {
     if (h.harper) await stopHarper(h.harper);
   } finally {
+    component?.cleanup();
     rmSync(pauseDir, { recursive: true, force: true });
   }
 }, HARPER_STOP_BUDGET_MS + 5_000);
 
 describe("a row that is not a version of this skill", () => {
   /** The last field: the archived skill began with a memory that had the id of the row. */
-  const cases: [string, (first: Row) => Row, boolean?][] = [
+  const cases: [string, (first: Row, second: Row) => Row, boolean?][] = [
     ["another agent's skill under an archived id", (first) => ({ ...first, agentId: bob.id })],
     ["another agent's skill with the subject", (first) => ({ ...first, id: `${first.id}-bob`, agentId: bob.id })],
     ["an ordinary memory under an archived id", (first) => ({ ...first, tags: ["note"], skillSubjectId: null })],
+    ["an ordinary memory under the second archived id", (_, second) => ({ ...second, tags: ["note"], skillSubjectId: null })],
     ["another skill of the agent under an archived id", (first) => ({ ...first, skillSubjectId: "rs-other" })],
     ["another agent's memory under the id that the first version superseded", (first) => ({ ...first, id: `${first.id}-note`, agentId: bob.id, tags: ["note"], skillSubjectId: null }), true],
   ];
@@ -125,15 +138,17 @@ describe("a row that is not a version of this skill", () => {
     test(`${name}: nothing is written or closed`, async () => {
       const { id, rows } = await skill("foreign", "1", "2");
       await purge(id);
-      const row = foreign(without(STAMPED, [rows[0]])[0]);
+      const [first, second] = without(STAMPED, rows);
+      const row = foreign(first, second);
       delete row.validTo;
       await insert(row);
-      const before = await find("Memory", "id", "*");
+      const everything = () => Promise.all(["Memory", "InstructionVersion"].map((table) => find(table, "id", "*")));
+      const before = await everything();
       const versions = superseded ? [{ ...rows[0], supersedes: row.id }, rows[1]].map((version) => ({ ...version, skillSubjectId: row.id })) : rows;
       for (const flags of [{ check: true }, { check: true, ...REPLACE }, {}, REPLACE]) {
         expect(outcome(await restore(versions, flags))).toEqual([409, "skill_id_taken", row.id]);
       }
-      expect(await find("Memory", "id", "*")).toEqual(before);
+      expect(await everything()).toEqual(before);
       await h.ops({ operation: "delete", database: "flair", table: "Memory", ids: [row.id] });
     }, 120_000);
   }
@@ -279,7 +294,8 @@ describe("over what is here", () => {
     const [stored] = await versionsOf(id);
     expect([stored.validTo, stored.usageCount, stored.provenance]).toEqual([closed.validTo, 7, rows[0].provenance]);
     expect(await pointers()).toEqual([]);
-    expect((await recordsOf(id)).at(-1)).toMatchObject({ kind: "delete", rowId: id });
+    expect((await recordsOf(id)).at(-1)).toMatchObject({ kind: "delete", rowId: id, visibility: "shared" });
+    expect(await readable(bob, [id])).toEqual([id]);
     expect(outcome(await restore([closed]))).toEqual([200, "unchanged", [], []]);
     expect(outcome(await restore([closed], REPLACE))).toEqual([200, "updated", [id], []]);
     expect((await versionsOf(id))[0].usageCount).toBe(2);
@@ -305,6 +321,7 @@ describe("over what is here", () => {
     expect(outcome(await restore(rows, REPLACE))).toEqual([200, "updated", [rows[1].id], [here[2].id]]);
     const after = new Map((await versionsOf(id)).map((row) => [row.id, row]));
     expect([after.get(rows[1].id)!.validTo ?? null, after.get(here[2].id)!.validTo > here[2].createdAt]).toEqual([null, true]);
+    expect(after.get(here[2].id)).toMatchObject({ content: here[2].content, visibility: "shared" });
     expect((await recordsOf(id)).at(-1)).toMatchObject({ kind: "update", memoryId: rows[1].id });
     // The version that the operator closed stays closed when a newer backup is merged.
     const back = await versionsOf(id);
@@ -331,6 +348,17 @@ describe("over what is here", () => {
     expect([asArchived(back), back.map((row) => row.instanceToken)]).toEqual([asArchived(rows), rows.map((row) => row.instanceToken)]);
   }, 120_000);
 
+  test("another agent's open skill with the same name does not count", async () => {
+    const { id, rows } = await skill("shared-name", "1");
+    await purge(id);
+    await put(`${id}-bob`, "1", { metadata: rows[0].metadata }, bob);
+    for (const flags of [{ check: true }, {}]) {
+      const [status, body] = await restore(rows, flags);
+      expect([status, body.outcome, body.written, body.sameName]).toEqual([200, "stored", [id], []]);
+    }
+    expect(asArchived(await versionsOf(id))).toEqual(asArchived(rows));
+  }, 120_000);
+
   test("another open skill with the same name: neither writes, and the answer names it", async () => {
     const { id, rows } = await skill("named", "1");
     await purge(id);
@@ -344,6 +372,113 @@ describe("over what is here", () => {
     await remove(other);
     expect(outcome(await restore(rows))).toEqual([200, "stored", [id], []]);
   }, 120_000);
+});
+
+/** The versions of these that the agent can read by id. The listing of the owner's memories must hold the same ones. */
+async function readable(who: TestAgent, ids: string[]): Promise<string[]> {
+  const byId: string[] = [];
+  for (const id of ids) if ((await h.signed(who, "GET", `/Memory/${id}`)).status === 200) byId.push(id);
+  const [status, listed] = await answerOf(await h.signed(who, "GET", `/Memory/?agentId=${ada.id}`));
+  expect(status, JSON.stringify(listed).slice(0, 300)).toBe(200);
+  expect(ids.filter((id) => listed.some((row: Row) => row.id === id))).toEqual(byId);
+  return byId;
+}
+
+describe("who can read a skill that ends closed", () => {
+  const PAST = "2026-01-01T00:00:00.000Z";
+  const asPrivate = (_: string, rows: Row[]) => put(rows[1].id, "3", { metadata: rows[1].metadata, visibility: "private" });
+  /**
+   * What is done to the skill of two shared versions before it is removed; what is then deleted here; what another agent
+   * reads before and after; the flags of the first restore.
+   */
+  const cases: [string, (id: string, rows: Row[]) => Promise<unknown>, "one version" | "every row" | "every row and record", boolean, boolean, Row?][] = [
+    ["removed here as private", asPrivate, "one version", false, false],
+    ["removed here as private, and its rows are purged", asPrivate, "every row", false, false],
+    ["removed here as shared", async () => {}, "one version", true, true],
+    ["removed here as shared, and replace makes a private version shared as archived", (id) => h.rawUpdate(id, { visibility: "private" }), "one version", false, true, REPLACE],
+    ["removed as shared, and none of it is here", async () => {}, "every row and record", false, true],
+  ];
+  for (const [name, change, missing, before, after, first] of cases) {
+    test(`${name}: ${after ? "another agent can read its shared versions" : "another agent cannot read its shared versions"}`, async () => {
+      const { id, rows } = await skill("ended", "1", "2");
+      await change(id, rows);
+      await remove((await versionsOf(id)).at(-1)!.id);
+      // An older branch: the archive has the first two versions, both shared, and the second one is not here.
+      const archived = (await versionsOf(id)).slice(0, 2).map((row): Row => ({ ...row, visibility: "shared" }));
+      const ids = archived.map((row) => row.id);
+      if (missing === "one version") await h.ops({ operation: "delete", database: "flair", table: "Memory", ids: [ids[1]] });
+      else await (missing === "every row" ? purge : forget)(id);
+      const here = (await versionsOf(id)).map((row) => row.id);
+      expect(here.includes(id)).toBe(missing === "one version");
+      expect(await readable(bob, here.slice(0, 1))).toEqual(before ? [id] : []);
+      expect(outcome(await restore(archived, first))).toEqual([200, here.length > 0 ? "updated" : "stored", here.length > 0 && !first ? [ids[1]] : ids, []]);
+      const records = await recordsOf(id);
+      expect(records.at(-1)).toMatchObject({ kind: "delete", rowId: ids[1], visibility: after ? "shared" : "private" });
+      for (const flags of [{}, REPLACE]) {
+        expect(outcome(await restore(archived, flags))).toEqual([200, "unchanged", [], []]);
+        const all = (await versionsOf(id)).map((row) => row.id);
+        expect([await readable(ada, all), await readable(bob, all)]).toEqual([all, after ? ids : []]);
+      }
+      expect(await recordsOf(id)).toEqual(records);
+    }, 180_000);
+  }
+
+  test("open here as private, and closed by the restore: another agent cannot read its shared versions", async () => {
+    const { id, rows } = await skill("ended-private", "1", "2");
+    await asPrivate(id, rows);
+    const here = await versionsOf(id);
+    const ids = here.map((row) => row.id);
+    expect(await readable(bob, ids)).toEqual([]);
+    expect(outcome(await restore([rows[0], { ...rows[1], validTo: new Date().toISOString() }], REPLACE))).toEqual([200, "removed", [ids[1]], [ids[2]]]);
+    expect((await recordsOf(id)).at(-1)).toMatchObject({ kind: "delete", rowId: ids[1], visibility: "private" });
+    expect((await versionsOf(id)).find((row) => row.id === ids[2])).toMatchObject({ content: here[2].content, visibility: "private" });
+    expect([await readable(ada, ids), await readable(bob, ids)]).toEqual([ids, []]);
+  }, 120_000);
+
+  for (const nothingHere of [false, true]) {
+    test(`that only expired, ${nothingHere ? "and nothing of it is here" : "also here"}: another agent cannot read it`, async () => {
+      const { id, rows } = await skill("expired", "1", "2");
+      await h.rawUpdate(rows[1].id, { expiresAt: PAST });
+      const archived = await versionsOf(id);
+      const ids = archived.map((row) => row.id);
+      expect(await readable(bob, ids)).toEqual([]);
+      if (nothingHere) await forget(id);
+      else await h.ops({ operation: "delete", database: "flair", table: "Memory", ids: [id] });
+      expect(outcome(await restore(archived))).toEqual([200, nothingHere ? "stored" : "updated", nothingHere ? ids : [id], []]);
+      const records = await recordsOf(id);
+      expect(records.at(-1)).toMatchObject({ kind: "delete", rowId: ids[1], visibility: "private" });
+      for (const flags of [{}, REPLACE]) {
+        expect(outcome(await restore(archived, flags))).toEqual([200, "unchanged", [], []]);
+        expect([await readable(ada, ids), await readable(bob, ids)]).toEqual([ids, []]);
+      }
+      expect(await recordsOf(id)).toEqual(records);
+    }, 180_000);
+  }
+
+  test("closed only by the mark `archived`, and only the memory it began with is here: another agent can read it", async () => {
+    const note = `ended-note-${randomUUID().slice(0, 8)}`;
+    await written(() => h.signed(ada, "PUT", `/Memory/${note}`, { id: note, agentId: ada.id, content: "an ordinary memory", durability: "persistent" }));
+    await written(() => h.signed(ada, "POST", "/Memory", skillBody(`${note}-skill`, "1", { supersedes: note })));
+    const version = (await versionsOf(note)).find((row) => row.id !== note)!;
+    await h.ops({ operation: "delete", database: "flair", table: "Memory", ids: [version.id] });
+    await forgetRecords(note);
+    expect([(await versionsOf(note)).map((row) => row.id), await recordsOf(note)]).toEqual([[note], []]);
+    expect(outcome(await restore([{ ...version, archived: true }]))).toEqual([200, "stored", [version.id], []]);
+    expect((await recordsOf(note)).at(-1)).toMatchObject({ kind: "delete", rowId: version.id, visibility: "shared" });
+    expect(await readable(bob, [version.id])).toEqual([version.id]);
+  }, 120_000);
+
+  test("here without a version record: another agent cannot read it, as before", async () => {
+    const { id, rows } = await skill("no-record", "1", "2");
+    await remove(rows[1].id);
+    const archived = await versionsOf(id);
+    await forget(id);
+    await insert(without(["__createdtime__", "__updatedtime__"], [archived[0]])[0]);
+    const ids = archived.map((row) => row.id);
+    expect(await readable(bob, [id])).toEqual([]);
+    expect(outcome(await restore(archived))).toEqual([200, "updated", [ids[1]], []]);
+    expect([await readable(ada, ids), await readable(bob, ids)]).toEqual([ids, []]);
+  }, 180_000);
 });
 
 describe("search", () => {
@@ -557,6 +692,27 @@ describe("all or nothing", () => {
     expect([await versionsOf(id), await recordsOf(id)]).toEqual(here);
   }, 120_000);
 
+  test("an unknown outcome of an earlier write: a check still answers, every write is refused, and nothing is written", async () => {
+    const { id, rows } = await skill("unknown", "1", "2");
+    await h.ops({ operation: "delete", database: "flair", table: "Memory", ids: [id] });
+    // As in memory-outcome-unknown-fence-2478.test.ts: the read that confirms a write of the second version fails.
+    h.arm("memory-patch-verify");
+    const held = h.signed(ada, "PATCH", `/Memory/${rows[1].id}`, { embedding: null, embeddingModel: null });
+    try {
+      await h.assertPaused("memory-patch-verify");
+      armMemoryReadFailure(pauseDir, rows[1].id, "memory-patch-verify");
+    } finally { h.letGo("memory-patch-verify"); }
+    const [status, body] = await answerOf(await held);
+    expect([status, body.error]).toEqual([503, "write_outcome_unknown"]);
+    expect(memoryReadConsumerStack(pauseDir, rows[1].id)).toContain("verifyWrittenRow (");
+    const here = [await versionsOf(id), await recordsOf(id)];
+    // Without the refusal the missing version would be written.
+    expect(outcome(await restore(rows, { check: true }))).toEqual([200, "updated", [id], []]);
+    const refused = { error: "write_outcome_unknown", outcome: "unconfirmed", message: "the write outcome is unknown. Read the affected row before writing again." };
+    for (const flags of [{}, {}, REPLACE]) expect(await restore(rows, flags)).toEqual([503, refused]);
+    expect([await versionsOf(id), await recordsOf(id)]).toEqual(here);
+  }, 120_000);
+
   test("the owner removes the skill between the first read and the locks: merge leaves it removed", async () => {
     const { id, rows } = await skill("race-remove", "1", "2");
     await h.ops({ operation: "delete", database: "flair", table: "Memory", ids: [rows[0].id] });
@@ -689,6 +845,41 @@ describe("all or nothing", () => {
     expect(await versionsOf(id)).toEqual(here);
   }, 120_000);
 
+  test("an archived version that is not here, and that another write holds: busy, and nothing is written", async () => {
+    const { id, rows } = await skill("busy-missing", "1", "2");
+    await h.ops({ operation: "delete", database: "flair", table: "Memory", ids: [id] });
+    const here = [await versionsOf(id), await recordsOf(id)];
+    h.arm("memory-put-pre");
+    const holder = h.signed(ada, "PUT", `/Memory/${id}`, { id, agentId: ada.id, content: "holder", durability: "persistent" });
+    try {
+      await h.assertPaused("memory-put-pre");
+      for (const flags of [{}, REPLACE]) expect(outcome(await restore(rows, flags))).toEqual([503, "memory_busy"]);
+      expect([await versionsOf(id), await recordsOf(id)]).toEqual(here);
+    } finally { h.letGo("memory-put-pre"); }
+    expect((await holder).status).toBeLessThan(300);
+  }, 120_000);
+
+  test("a row without the locks under the id of a missing version, between the read and the commit: the restore is refused, and the row stays", async () => {
+    const { id, rows } = await skill("race-insert", "1", "2");
+    await h.ops({ operation: "delete", database: "flair", table: "Memory", ids: [id] });
+    await h.ops({ operation: "insert", database: "flair", table: "MemoryHostSource", records: [{ memoryId: id, hostSource: "{}", authorId: ada.id, memoryInstanceToken: rows[0].instanceToken, receivedAt: rows[0].createdAt }] });
+    const beside = async () => [await recordsOf(id), await find("MemoryHostSource", "memoryId", id), (await find("OrgEvent", "id", "*")).filter((event) => JSON.stringify(event).includes(id))];
+    const before = await beside();
+    expect(before.every((found) => found.length > 0)).toBe(true);
+    h.arm("staged-write-guarded");
+    // The second version is written too, after the missing one.
+    const pending = restore([rows[0], { ...rows[1], usageCount: 9 }], REPLACE);
+    let here: Row[] = [];
+    try {
+      await h.assertPaused("staged-write-guarded");
+      await insert({ ...without(STAMPED, [rows[0]])[0], content: "written meanwhile" });
+      here = await versionsOf(id);
+    } finally { h.letGo("staged-write-guarded"); }
+    expect(outcome(await pending)).toEqual([409, "stored_row_changed"]);
+    expect(here.map((row) => [row.content, row.usageCount ?? null])).toEqual([["written meanwhile", rows[0].usageCount ?? null], [rows[1].content, rows[1].usageCount ?? null]]);
+    expect([await versionsOf(id), await beside()]).toEqual([here, before]);
+  }, 120_000);
+
   test("two restores at once: one stores the skill, the other finds it unchanged", async () => {
     const { id, rows } = await skill("twice", "1", "2");
     const before = (await recordsOf(id)).length;
@@ -699,17 +890,26 @@ describe("all or nothing", () => {
   }, 120_000);
 });
 
-// Last on this server: the stamp of another model keeps its vector search off from here on.
-test("the stamp of another model stays as archived, and search says that it is there", async () => {
-  const { id, rows } = await skill("other-model", "1");
-  await purge(id);
-  const warning = async (): Promise<unknown> => (await search({ q: id }))._warning;
-  for (let i = 0; i < 600 && await warning() !== undefined; i++) await Bun.sleep(100);
-  expect(await warning()).toBeUndefined();
-  expect(outcome(await restore([{ ...rows[0], embeddingModel: "other-model-v1" }]))).toEqual([200, "stored", [id], []]);
-  expect((await versionsOf(id))[0].embeddingModel).toBe("other-model-v1");
-  expect(await warning()).toContain("non-current embedding model stamp");
-}, 120_000);
+// Last on this server: while such a stamp is there, vector search is off.
+for (const which of ["closed", "open"]) {
+  test(`the stamp of another model on the ${which} version stays as archived, and search says that it is there`, async () => {
+    const { id, rows } = await skill(`other-model-${which}`, "1", "2");
+    expect(rows.map((row) => row.embedding?.length > 0)).toEqual([true, true]);
+    await purge(id);
+    const warning = async (): Promise<unknown> => (await search({ q: id }))._warning;
+    for (let i = 0; i < 600 && await warning() !== undefined; i++) await Bun.sleep(100);
+    expect(await warning()).toBeUndefined();
+    const stamp = "other-model-v1";
+    const archived = which === "closed" ? [{ ...rows[0], embeddingModel: stamp }, rows[1]] : [rows[0], { ...rows[1], embeddingModel: stamp }];
+    writeFileSync(join(pauseDir, "fail.instruction-version-append-fail"), "");
+    expect((await restore(archived))[0]).toBe(500);
+    expect([await versionsOf(id), await warning()]).toEqual([[], undefined]);
+    expect(outcome(await restore(archived))).toEqual([200, "stored", rows.map((row) => row.id), []]);
+    expect((await versionsOf(id)).map((row) => row.embeddingModel)).toEqual(archived.map((row) => row.embeddingModel));
+    expect(await warning()).toContain("non-current embedding model stamp");
+    await purge(id);
+  }, 180_000);
+}
 
 describe("on a server with FLAIR_CONTENT_SAFETY=strict", () => {
   beforeAll(async () => {

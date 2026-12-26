@@ -26,7 +26,7 @@ import { normalizeEmptyEmbedding } from "./memory-embedding-value.js";
 import { refuseContentSuffixId, refuseMemoryAttributeAddress, refuseSupersedesAttributeAddress } from "./memory-id-guard.js";
 import { redactMemoryWrite, redactSkillWrite } from "./memory-redaction.js";
 import { discardSuppliedVector, suppliedVectorFlags } from "./memory-supplied-vector.js";
-import { stampCreateVisibility } from "./memory-visibility.js";
+import { PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampCreateVisibility } from "./memory-visibility.js";
 import { memoryLockRefusal, withMemoryWriteLock } from "./memory-write-lock.js";
 import { applyFederationBookkeeping, applyOriginatorInstanceId } from "./originator-instance.js";
 import { buildProvenance } from "./provenance.js";
@@ -34,7 +34,7 @@ import { FORBIDDEN } from "./record-type-kit.js";
 import { keepStartTime } from "./request-transaction.js";
 import { archivedSkillChain, decideSkill, subjectOf, type SkillPlan } from "./restored-skill.js";
 import { skillNameOf } from "./skill-manifest.js";
-import { skillVersionVisibility, skillWriteConflict } from "./skill-version-write.js";
+import { closedSkillPayloadReadable, rowIsSkill, skillVersionVisibility, skillWriteConflict } from "./skill-version-write.js";
 import { enforceSkillDurability, refuseSkillWriteSource, skillEmbedText, skillScanGate } from "./skill-write.js";
 import { skillWriteSource } from "./skill-write-policy.js";
 import { guardStagedWrite, stagedWrites } from "./staged-write-guard.js";
@@ -127,6 +127,12 @@ async function rowsToStore({ plan, stored }: Planned, subject: string, vector: R
   return rows;
 }
 
+/** Can another agent read a shared closed version of the skill under this version record? No agent has the empty id. */
+const othersReadClosed = (head: Row | null, agentId: string, subject: string, c: any): Promise<boolean> => closedSkillPayloadReadable(
+  { id: subject, skillSubjectId: subject, agentId, tags: ["skill"], archived: true, visibility: SHARED_VISIBILITY }, "",
+  { headOf: async () => head, memoryGet: (id) => memory().get(id, c) },
+);
+
 export class RestoreSkill extends Resource {
   /** Only a Basic administrator: the class that `skillWriteSource` calls `operator`. */
   async allowCreate(): Promise<boolean> {
@@ -195,11 +201,18 @@ export class RestoreSkill extends Resource {
           rows = await rowsToStore(final, subject, vector, auth, now);
           if (rows.length === 0) return null;
           const current = rows.find((row) => row.id === last.id) ?? final.stored.get(last.id)!;
+          // If the skill ends closed, a private record hides its versions from other agents. It is private if the last version
+          // only expired, or if the skill is known here and they could not read a shared closed version of it; after a purge
+          // the old record still tells. Who could read the skill before is looked up when the call writes, not as of `now`.
+          const head = await readHead(SKILL_SUBJECT_TYPE, subject, c);
+          const here = head !== null || [...final.stored.values()].some(rowIsSkill);
+          const onlyExpired = !last.validTo && last.archived !== true;
+          const hidden = !opens && (onlyExpired || (here && !await othersReadClosed(head, agentId, subject, c)));
           return {
             subjectType: "skill" as const, subjectId: subject, agentId, key: null,
-            kind: !opens ? "delete" as const : await readHead(SKILL_SUBJECT_TYPE, subject, c) ? "update" as const : "create" as const,
+            kind: !opens ? "delete" as const : head ? "update" as const : "create" as const,
             rowId: last.id, value: opens ? String(current.content) : null, memoryId: opens ? last.id : null,
-            visibility: skillVersionVisibility(current), expectedVersion: null,
+            visibility: hidden ? PRIVATE_VISIBILITY : skillVersionVisibility(current), expectedVersion: null,
           };
         },
       }, async (c: any) => {
