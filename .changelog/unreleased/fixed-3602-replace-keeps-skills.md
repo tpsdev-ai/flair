@@ -1,3 +1,0 @@
-- **`flair restore --replace` stops before any write or delete when the archive holds a skill other than the shipped `skill:using-flair`.** A `DELETE` closes such a skill, and the server refuses the write that would open it again. The message names up to five of the skills. The shipped skill can be written again after a delete. ([#3602](https://github.com/tpsdev-ai/flair/issues/3602))
-
-  > **Heads-up:** `flair restore --replace`, with `--dry-run` too, now exits 1 and changes nothing when the archive holds a skill other than `skill:using-flair`, also for an instance that does not hold the skill. Use `flair restore` without `--replace`: it deletes no skill, and it can add a missing one that was never updated or removed.

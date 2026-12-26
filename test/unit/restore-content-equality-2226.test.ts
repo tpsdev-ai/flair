@@ -42,6 +42,7 @@ async function run(backup: unknown, faults: Fault[] = [], flags: string[] = []) 
         const fault = faults.find(f => f.path === path && f.method === method);
         if (fault?.error) throw new Error(String(fault.error));
         if (fault) return new Response(fault.raw ?? JSON.stringify("body" in fault ? fault.body : { error: "fixture failure" }), { status: fault.status ?? 200 });
+        if (method === "GET" && path === "/Memory") return Response.json([]); // the skills here
         const [_, name, id] = path.split("/");
         const key = name + "/" + decodeURIComponent(id);
         if (method === "DELETE") rows.delete(key);
@@ -213,14 +214,14 @@ describe("restore verifies preserved content (#2226)", () => {
     refused(await run(archive, [{ method: "GET", path: "/Memory/m1", body: { ...archived, embeddingModel: "changed-model" } }]), "embeddingModel");
   });
 
-  test("skill trigger generation and scans can change derived fields", async () => {
+  test("skill trigger generation and scans can change derived fields", () => {
     const archived = {
       id: "m1", agentId: "flint", content: "", summary: "", tags: ["skill"], trigger: "when reviewing",
       embedding: null, embeddingModel: "old-model", _safetyFlags: ["archived-flag"],
     };
     const restored = { ...archived, embedding: [0.5, 0.6], embeddingModel: "generated-model", _safetyFlags: ["skill:flag"] };
-    const archive = { version: 1, agents: [agent], souls: [], memories: [archived] };
-    expect((await run(archive, [{ method: "GET", path: "/Memory/m1", body: restored }])).exitCode).toBe(0);
+    expect(comparePreservedFields("Memory", archived, restored)).toEqual([]);
+    expect(comparePreservedFields("Memory", archived, { ...restored, trigger: "when writing" })).toEqual(["trigger"]);
   });
 
   test("`_safetyFlags` is set by the server on every write and is not compared, with a text or without one", () => {
@@ -252,7 +253,7 @@ describe("restore verifies preserved content (#2226)", () => {
       memories: [{ id: "m1", agentId: "flint", content: "c" }],
     });
     expect(result.exitCode).toBe(0);
-    expect(result.calls.filter(c => c.method === "GET")).toHaveLength(3);
+    expect(result.calls.filter(c => c.method === "GET" && c.path !== "/Memory")).toHaveLength(3);
   });
 
   describe("flair restore --dry-run (#2992)", () => {
@@ -402,8 +403,8 @@ describe("restore verifies preserved content (#2226)", () => {
       const result = await run(archive, [], ["--dry-run"]);
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain("Dry run complete — no changes made");
-      // Only the read of the archived Agent (flair#2703).
-      expect(result.calls).toEqual([{ method: "GET", path: "/Agent/flint" }]);
+      // Only the reads of the archived Agent (flair#2703) and of the skills here (flair#3602).
+      expect(result.calls).toEqual([{ method: "GET", path: "/Agent/flint" }, { method: "GET", path: "/Memory" }]);
     });
   });
 });

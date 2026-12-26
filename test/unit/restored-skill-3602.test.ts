@@ -70,6 +70,9 @@ describe("the versions of one archived skill", () => {
       [[closed(1), version(2, { expiresAt: day(3) }), closed(3, { supersedes: "v1", validTo: day(9) })], "v2"],
     ];
     for (const [versions, last] of ends) expect(chainOf(versions).chain.at(-1).id).toBe(last);
+    // Two that supersede the same version and were closed at the same time: the order of the list does not matter.
+    const twins = [closed(1), closed(2, { validTo: day(9) }), closed(3, { supersedes: "v1", validTo: day(9) })];
+    for (const versions of [twins, [...twins].reverse()]) expect(chainOf(versions)).toEqual({ chain: twins });
   });
 
   test("are open or expired by the time that is given", () => {
@@ -134,6 +137,7 @@ describe("what is written", () => {
     ["nothing of the skill is here", { archived: UPDATED, stored: [] }, ["stored", ["v1", "v2"]], ["stored", ["v1", "v2"]]],
     ["nothing is here, the archived skill is removed", { archived: REMOVED, stored: [] }, ["stored", ["v1", "v2"]], ["stored", ["v1", "v2"]]],
     ["everything is as archived", { archived: UPDATED, stored: UPDATED }, ["unchanged"], ["unchanged"]],
+    ["a stored version does not say whether it is archived", { archived: UPDATED, stored: [closed(1, { archived: undefined }), version(2, { archived: undefined })] }, ["unchanged"], ["unchanged"]],
     ["everything is as archived, removed", { archived: REMOVED, stored: REMOVED }, ["unchanged"], ["unchanged"]],
     ["only bookkeeping differs", { archived: UPDATED, stored: [closed(1, { usageCount: 7 }), version(2, { lastReflected: NOW })] }, ["unchanged"], ["updated", ["v1", "v2"]]],
     ["an older state is here", { archived: UPDATED, stored: [version(1)] }, ["updated", ["v2"], ["v1"]], ["updated", ["v1", "v2"]]],

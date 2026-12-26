@@ -269,7 +269,7 @@ flair backup --output ~/flair-backup-$(date +%Y%m%d).json --admin-pass-file ~/.f
 flair restore ~/flair-backup-20260405.json --admin-pass-file ~/.flair/admin-pass
 ```
 
-Restore creates the archived agents that the target does not hold, with their public keys, and does not write an agent that has another public key there; see [what restore does with agents](standalone-local.md#backup--restore).
+Restore creates the archived agents that the target does not hold, with their public keys, and does not write an agent that has another public key there; see [what restore does with agents and skills](standalone-local.md#backup--restore).
 
 Keep the archive and its `.sha256` sidecar together; a legacy archive without a sidecar needs [local approval](standalone-local.md#restoring-an-archive-written-before-digest-sidecars).
 

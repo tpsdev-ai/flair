@@ -19,6 +19,9 @@ import { isPrincipalDeactivated } from "../lib/principal-status.js";
 import { escapeTerminalText } from "../lib/terminal-text.js";
 import { comparePreservedFields } from "../lib/restore-verify.js";
 import { refuseSkillAssignmentWrite, skillSourceIsFilesystemPath } from "../lib/skill-assignment-preflight.js";
+import { decodeMemoryIdSegment } from "../lib/memory-id-policy.js";
+import { isOpenLiveRow } from "../lib/open-live-row.js";
+import { SKILL_LINES, skillSubject, splitSkills, type ArchivedSkill } from "../lib/restore-skills.js";
 import { SEED_SKILL_ID } from "../lib/skill-seed.js";
 import { isSkillWrite } from "../lib/skill-tag.js";
 import { suppliesSoulScopeFields } from "../lib/soul-scope-fields.js";
@@ -51,7 +54,7 @@ addAdminPassOptions(
     .command("restore <path>")
     .description("Import a Flair backup archive")
     .option("--merge", "Add/update records without deleting existing (default)")
-    .option("--replace", "Delete archived Soul and Memory IDs first, then import")
+    .option("--replace", "Delete archived Soul and Memory IDs other than skills first, then import")
     .option("--port <port>", "Harper HTTP port")
     .option("--url <url>", "Flair base URL (overrides --port)"),
   "Admin password (or set FLAIR_ADMIN_PASS env)",
@@ -117,7 +120,9 @@ addAdminPassOptions(
       admitted = `${artifact.sha256} (matches ${artifact.digestPath})`;
     }
 
-    const { agents, memories, souls } = archive;
+    const { agents, souls } = archive;
+    // flair#3602 — a skill goes to the server with all its versions, in one request. `memories` are the other rows.
+    const { skills, memories } = splitSkills(archive.memories);
     const label = (name: string, row: any): string =>
       escapeTerminalText(`${name} ${row.id} (agent ${name === "Agent" ? row.id : row.agentId})`);
     // flair#2084 — an archived Agent may carry only an absent, "agent" or
@@ -163,16 +168,17 @@ addAdminPassOptions(
     console.log(`Mode: ${mode}${dryRun ? " (dry run)" : ""}`);
     console.log(`  Agents:   ${agents.length}`);
     console.log(`  Memories: ${memories.length}`);
+    if (skills.length > 0) console.log(`  Skills:   ${skills.length} (versions: ${archive.memories.length - memories.length})`);
     console.log(`  Souls:    ${souls.length}`);
 
-    async function adminWrite(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number | undefined; answer?: any; redirected: boolean }> {
+    async function adminWrite(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown, timeoutMs = 10_000): Promise<{ status: number | undefined; answer?: any; redirected: boolean }> {
       try {
         const res = await send(`${baseUrl}${path}`, {
           method,
           headers: { "Content-Type": "application/json" },
           body: body === undefined ? undefined : JSON.stringify(body),
           redirect: "manual",
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (res.status >= 300 && res.status < 400) {
           return { status: res.status, redirected: true };
@@ -194,23 +200,6 @@ addAdminPassOptions(
       `${label(name, row)}: ${method} failed (HTTP ${status ?? "unavailable"})`;
 
     if (mode === "replace") {
-      // flair#3602 — the server closes a skill on DELETE and refuses the PUT
-      // that would open it again, so a replace would end without the skill. The
-      // shipped skill is the exception: DELETE removes its row instead of closing
-      // it, so the PUT can write it again. The versions of one skill share
-      // `skillSubjectId`. The archive alone decides, so this also stops a
-      // replace into an instance that does not hold the skills.
-      const skills = [...new Set(memories
-        .filter((row) => isSkillWrite(row) && row.id !== SEED_SKILL_ID)
-        .map((row) => String(row.skillSubjectId || row.id)))];
-      if (skills.length > 0) {
-        const named = skills.slice(0, 5).map(escapeTerminalText).join(", ") + (skills.length > 5 ? ` and ${skills.length - 5} more` : "");
-        console.error(`Error: the archive holds ${skills.length} skill${skills.length === 1 ? "" : "s"} (${named}), and this version cannot write a skill back after --replace has deleted it. Restore stopped before any write or delete; nothing was changed.`);
-        console.error("Run the restore without --replace, also into an instance that does not hold these skills: it deletes no skill. It can add a missing skill that was never updated or removed, and it reports each skill version that it cannot write.");
-        process.exitCode = 1;
-        return;
-      }
-
       // A replace replay sends every archived Soul row back whole after
       // deleting the archived ids. The server refuses a Soul write that
       // supplies a non-empty `scopeTag` or `tags` array (flair#1540) or whose
@@ -225,6 +214,7 @@ addAdminPassOptions(
       // Memory DELETE stops the run before any Soul delete, so those rows are
       // gone when the Souls are written. They are written back after the Souls,
       // so a live Memory row counts only when its id is not in the archive.
+      // The rows of a skill are not deleted, so they count.
       // Every live candidate counts: replace never deletes MemoryCandidate rows.
       //
       // A concurrent same-agent write between this preflight and the PUT is not
@@ -460,7 +450,96 @@ addAdminPassOptions(
       }
     }
 
+    // flair#3602 — the server says what this restore does with each archived skill, before the first write or delete.
+    const withoutVectors: ArchivedSkill[] = [];
+    /** Sends a skill, again when another write was in the way, or when it is too large with all its vectors. With `check` nothing is written. */
+    const sendSkill = async (skill: ArchivedSkill, check: boolean): ReturnType<typeof adminWrite> => {
+      const operatorOwned = !agents.some(({ id }) => id === skill.agentId);
+      for (let tries = 1; ; tries++) {
+        const sent = await adminWrite("POST", "/RestoreSkill", { versions: skill.versions, replace: mode === "replace", check, operatorOwned }, 60_000);
+        if (sent.status === 413 && !withoutVectors.includes(skill)) {
+          withoutVectors.push(skill);
+          skill.versions = skill.versions.map((row) => (isOpenLiveRow(row) ? row : { ...row, embedding: null, embeddingModel: null }));
+        } else if (tries > 3 || !["memory_busy", "instruction_version_busy", "skill_head_moved"].includes(sent.answer?.error)) return sent;
+        else await new Promise((resolve) => setTimeout(resolve, 250 * tries));
+      }
+    };
+    /** The server's answer about this skill, or undefined if it is not one. Only in the plan it can be a 404: for an agent that this restore creates. */
+    const answerFor = (skill: ArchivedSkill, { status, answer }: Awaited<ReturnType<typeof adminWrite>>, planning = false): any => {
+      const creates = planning && status === 404 && answer?.error === "agent_not_found" && answer.id === skill.agentId && toCreate.some(({ id }) => id === skill.agentId);
+      const given = creates ? answer.plan : status === 200 ? answer : undefined;
+      return given?.subjectId === skill.subject && typeof given.outcome === "string" && given.outcome !== "waits" && Object.hasOwn(SKILL_LINES, given.outcome) ? given : undefined;
+    };
+    const skillFailure = (skill: ArchivedSkill, { status, answer, redirected }: Awaited<ReturnType<typeof adminWrite>>): string => {
+      const at = [answer?.field, answer?.id].filter((part) => typeof part === "string").join(", ");
+      return (redirected ? redirectFailure("Skill", skill, "POST", status!) : diagnostic("Skill", skill, "POST", status))
+        + (typeof answer?.error === "string" ? escapeTerminalText(`: ${answer.error}${at && ` (${at})`}`) : "")
+        + (status === 413 ? ": too large for one request, also without the vectors of its closed versions" : "");
+    };
+    // The server refuses the shipped skill if an agent owns it, in the archive or here, or has the administrator's name.
+    // An agent can get that name at any time, so this one skill is left out, and does not stop the rest of the archive.
+    const leftOut: ArchivedSkill[] = [];
+    for (const skill of [...skills]) {
+      skill.versions = skill.versions.map(memoryRow);
+      const sent = await sendSkill(skill, true);
+      if (sent.status === 404 && !sent.answer?.plan) {
+        console.error(`Error: the server cannot restore skills (it does not know RestoreSkill); upgrade it, then run the restore again; ${stopped}`);
+        process.exitCode = 1;
+        return;
+      }
+      const plan = answerFor(skill, sent, true);
+      if (plan) Object.assign(skill, { answer: plan, outcome: plan.outcome });
+      else if (sent.status === 409 && skill.subject === SEED_SKILL_ID && ["skill_id_reserved", "skill_id_taken"].includes(sent.answer?.error)) {
+        leftOut.push(...skills.splice(skills.indexOf(skill), 1));
+        console.error(`Error: ${skillFailure(skill, sent)}; this skill is left out, and what is here under its id stays as it is`);
+      } else skill.problem = skillFailure(skill, sent);
+    }
+    const corrected = "obtain a corrected archive with a matching digest or a fresh approval, then re-run";
+    const nothingToWrite = ["unchanged", "newer_here", "removed_here", "differs_here"];
+    // Rows that this restore plans to write or close do not count as holding a name.
+    const changing = new Set(skills.flatMap(({ answer }) => [...(answer.written ?? []), ...(answer.closed ?? [])]));
+    for (const skill of skills) {
+      const twins = skills.filter((other) => other !== skill && other.agentId === skill.agentId && skill.openName !== undefined && other.openName === skill.openName
+        && !(nothingToWrite.includes(skill.outcome) && nothingToWrite.includes(other.outcome)));
+      if (twins.length > 0) skill.problem ??= `${label("Skill", skill)}: the archive has another open skill of the agent with the same name: ${escapeTerminalText(twins.map(({ id }) => id).join(", "))}; ${corrected}`;
+      if (skill.outcome !== "same_name_here") continue;
+      const others: string[] = skill.answer.sameName.filter((id: string) => !changing.has(id));
+      if (others.length === 0) skill.outcome = "waits";
+      else if (mode === "merge") skill.id += ` (here: ${others.join(", ")})`;
+      else skill.problem ??= `${label("Skill", skill)}: the agent has another open skill of the same name here, which does not give the name up first: ${escapeTerminalText(others.join(", "))}; remove or rename that one, then re-run`;
+    }
+    for (const [outcome, line] of Object.entries(SKILL_LINES)) say(line, skills.filter((skill) => skill.problem === undefined && skill.outcome === outcome));
+    say("Skills not written, for the reasons at the end", skills.filter(({ problem }) => problem !== undefined));
+    failures.push(...skills.flatMap(({ problem }) => problem ?? []));
+    const skillIds = new Set<string>();
+    // The server decodes `supersedes` once.
+    const overSkill = (row: any): boolean => [row.id, row.supersedes, decodeMemoryIdSegment(row.supersedes ?? "")].some((id) => skillIds.has(id));
+    if (mode === "replace" || memories.length > 0) {
+      // A DELETE closes or removes a skill, and the PUT of another memory under its id, or of one that supersedes it, could end up as a new version of it.
+      const { status, answer } = await adminWrite("GET", "/Memory?tags=skill", undefined, 60_000);
+      const here: any[] | null = status === 200 && Array.isArray(answer) && answer.every((row) => typeof row?.id === "string") ? answer.filter(isSkillWrite) : null;
+      if (here === null) failures.push(`the skills here could not be listed (HTTP ${status ?? "unavailable"})`);
+      for (const { id } of here ?? []) skillIds.add(id);
+      failures.push(...memories.filter(overSkill).map((row) => `${label("Memory", row)}: not written, since ${skillIds.has(row.id) ? "this id is" : "it supersedes"} a skill here; ${corrected}`));
+      const archived = new Set([...skills, ...leftOut].flatMap(({ versions }) => versions.flatMap((row) => [row.id, skillSubject(row)])));
+      if (mode === "replace") say("Open skills here that are not in the archive, left as they are", (here ?? []).filter((row) => isOpenLiveRow(row) && !archived.has(skillSubject(row))));
+      if (here === null || (mode === "replace" && failures.length > 0)) {
+        fail();
+        console.error(`Error: ${stopped}`);
+        return;
+      }
+    }
+    /** Only accepted answers supply the lists of redacted and flagged versions. The notice about the request size says what was sent. */
+    const sayChecked = (sent: readonly ArchivedSkill[]): void => {
+      say("Skills sent without the vectors of their closed versions, since the request would be too large", withoutVectors);
+      const versions = (field: string) => sent.flatMap(({ answer, problem }) => (problem === undefined && answer[field]) || []).map((id: string) => ({ id }));
+      say("Closed skill versions that fail a content check, stored as private", versions("flagged"));
+      say("Skill versions that the server redacts", versions("redacted"));
+    };
+
     if (dryRun) {
+      sayChecked(skills);
+      if (failures.length + leftOut.length > 0) { fail(); return; }
       console.log("\n✅ Dry run complete — no changes made");
       return;
     }
@@ -543,7 +622,7 @@ addAdminPassOptions(
     const collections = [
       { name: "Agent", rows: [...toCreate, ...toUpdate] },
       { name: "Soul", rows: souls },
-      { name: "Memory", rows: memories },
+      { name: "Memory", rows: memories.filter((row) => !overSkill(row)) },
     ];
     const sourceInstanceId = (typeof archive.instanceId === "string" && archive.instanceId) || null;
     const failedAgents = new Set<string>();
@@ -581,12 +660,45 @@ addAdminPassOptions(
           if (mode === "merge" && (creates || status === 400 || status === 403 || status === 404)) {
             refusedPrincipals.add(row.id);
             const owned = (list: readonly any[]): number => list.filter((item) => item.agentId === row.id).length;
-            failure += `; its Souls (${owned(souls)}) and Memories (${owned(memories)}) were not written`;
+            failure += `; its Souls (${owned(souls)}) and Memories (${owned(archive.memories)}) were not written`;
           }
         }
         failures.push(failure);
       }
     }
+
+    // Skills last, so that a restore that is cut off before leaves them as they were. One that waits for a name comes after the others.
+    const toWrite = skills.filter(({ problem, agentId }) => problem === undefined && !refusedPrincipals.has(agentId))
+      .sort((a, b) => Number(a.outcome === "waits") - Number(b.outcome === "waits"));
+    if (toWrite.length > 0) console.log("Restoring skills...");
+    for (const skill of toWrite) {
+      const sent = await sendSkill(skill, false);
+      const answer = answerFor(skill, sent);
+      if (!answer) { skill.problem = skillFailure(skill, sent); continue; }
+      if (answer.outcome !== skill.outcome && !(skill.outcome === "waits" && ["stored", "updated"].includes(answer.outcome))) say(`Changed since the plan: ${SKILL_LINES[answer.outcome]}`, [skill]);
+      Object.assign(skill, { answer, outcome: answer.outcome });
+    }
+    // Another check reads what is stored: it must find nothing to write. A skill that is as archived is no failure, whatever its write was answered.
+    const asArchived = toWrite.filter(({ problem, outcome }) => problem === undefined && outcome === "unchanged");
+    for (const skill of toWrite) {
+      if (skill.problem === undefined && (nothingToWrite.includes(skill.outcome) || (mode === "merge" && skill.outcome === "same_name_here"))) continue;
+      const sent = await sendSkill(skill, true);
+      const answer = answerFor(skill, sent);
+      if (answer?.outcome === "unchanged") asArchived.push(skill);
+      else failures.push(`${skill.problem ?? (answer ? `${label("Skill", skill)}: verification failed (${answer.outcome})` : skillFailure(skill, sent))}; run the restore again`
+        + (skill.problem?.includes("write_outcome_unknown") ? "; if it says the same, restart the server first" : ""));
+    }
+    sayChecked(toWrite);
+    // The server stores an open version without a vector when its model does not answer.
+    const noVector: ArchivedSkill[] = [];
+    for (const skill of asArchived) {
+      const open = skill.versions.find((row) => isOpenLiveRow(row));
+      if (open === undefined) continue;
+      const { status, answer } = await adminWrite("GET", `/Memory/${encodeRecordId(open.id)}`);
+      if (status === 200 && isSkillWrite(answer) && answer.id === open.id && skillSubject(answer) === skill.subject
+        && isOpenLiveRow(answer) && answer.content && !answer.embedding?.length) noVector.push(skill);
+    }
+    say("Skills without a search vector; flair reembed can compute it", noVector);
 
     for (const { name, rows } of collections) {
       for (const row of rows) {
@@ -625,7 +737,7 @@ addAdminPassOptions(
         }
       }
     }
-    if (failures.length) { fail(); return; }
+    if (failures.length + leftOut.length > 0) { fail(); return; }
     const agentCount = agents.length - otherKey.length;
     const memoryCount = memories.length;
     const soulCount = souls.length;
@@ -633,6 +745,7 @@ addAdminPassOptions(
     console.log(`\n${render.icons.ok} ${render.wrap(render.c.green, "Restore complete")}`);
     console.log(render.kv("Agents restored", `${render.wrap(render.c.bold, String(agentCount))}${render.wrap(render.c.dim, `/${agents.length}`)}`));
     console.log(render.kv("Memories restored", `${render.wrap(render.c.bold, String(memoryCount))}${render.wrap(render.c.dim, `/${memories.length}`)}`));
+    if (skills.length > 0) console.log(render.kv("Skills restored", `${render.wrap(render.c.bold, String(asArchived.length))}${render.wrap(render.c.dim, `/${skills.length}`)}`));
     console.log(render.kv("Souls restored", `${render.wrap(render.c.bold, String(soulCount))}${render.wrap(render.c.dim, `/${souls.length}`)}`));
   });
 

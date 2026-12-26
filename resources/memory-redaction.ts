@@ -34,8 +34,9 @@
  * put() skips the call for the shipped-skill seed write (isOperatorSeedPut): a
  * PUT of the reserved seed skill id by a verified Basic administrator
  * (src/lib/skill-seed.ts). The seed compares the stored text to its source
- * text, so it must round-trip unchanged. The call does not otherwise depend on
- * the caller: an admin Ed25519 key or an OAuth principal is an agent
+ * text, so it must round-trip unchanged. POST /RestoreSkill skips the call for
+ * that row by the same condition. The call does not otherwise depend on the
+ * caller: an admin Ed25519 key or an OAuth principal is an agent
  * (resources/skill-write-policy.ts) and is redacted. put()'s `_reindex` re-PUT
  * returns before the call; it refuses a change to these fields.
  *
@@ -159,9 +160,10 @@ export function storedMemoryText(row: unknown, supplied: readonly StoredTextFiel
 }
 
 /**
- * Whether a Memory PUT is the shipped-skill seed write: the caller is a
- * verified Basic administrator (skillWriteSource "operator") and every id the
- * write names (the URL id and any body id) is the reserved seed skill id.
+ * Whether a write is the shipped-skill seed write: the caller is a verified
+ * Basic administrator (skillWriteSource "operator") and every given id is the
+ * reserved seed skill id. A Memory PUT gives the URL id and the body id,
+ * POST /RestoreSkill the subject of the skill.
  */
 export function isOperatorSeedPut(context: unknown, auth: AgentAuthVerdict, ids: unknown[]): boolean {
   const named = ids.filter((id) => id !== undefined && id !== null);
