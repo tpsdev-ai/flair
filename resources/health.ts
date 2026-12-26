@@ -626,9 +626,8 @@ export class HealthDetail extends Resource {
     } catch { stats.oauth = null; }
 
     // ── REM ──
-    let nightlyRunFailed = false;
     let nightlyProbeOk = false;
-    let nightlyInstalled: boolean | null = false;
+    let nightlyInstalled: boolean | null = null; // stays null on a platform without a scheduler
     let nightlyDriverAgent: string | null = null;
     let nightlyDriverAgentKnown = false;
     try {
@@ -669,15 +668,10 @@ export class HealthDetail extends Resource {
       const lastRapidAt = findLast("rapid");
       const lastRestorativeAt = findLast("restorative");
 
-      // File presence only proves the scheduler templates were written —
-      // NOT that launchctl/systemctl actually loaded the job. A
-      // `systemctl --user enable --now` that fails (e.g. no session bus)
-      // still leaves the timer file on disk, so file-existence alone would
-      // report "enabled" for a scheduler that has nothing scheduled
-      // (flair#850). Query genuine active state once the file is known to
-      // exist; async + short-timeout so a slow/hung service manager can't
-      // stall this request.
-      let nightlyEnabled: boolean | null = null;
+      // A successful stat establishes that the scheduler path exists, NOT that
+      // launchctl/systemctl loaded the job (flair#850). By default Harper
+      // starts only `npm` and `node` for a component, so whether an installed
+      // driver is active is unknown here. `flair status` asks (flair#3641).
       const plat = platform();
       if (plat === "darwin" || plat === "linux") {
         const schedulerPath = plat === "darwin"
@@ -713,14 +707,6 @@ export class HealthDetail extends Resource {
         }
         if (nightlyInstalled === true) {
           try {
-            const { queryActiveStateAsync } = await import("../src/rem/scheduler.js");
-            nightlyEnabled = await queryActiveStateAsync(plat);
-            if (nightlyEnabled === null) probeError(schedulerPath);
-          } catch (error) {
-            nightlyEnabled = null;
-            probeError(schedulerPath, error);
-          }
-          try {
             const unitText = await fsp.readFile(unitPath, "utf-8");
             const agent = plat === "darwin"
               ? unitText.match(/<key>FLAIR_AGENT_ID<\/key>\s*<string>([^<]+)<\/string>/)?.[1].trim() ?? null
@@ -729,16 +715,13 @@ export class HealthDetail extends Resource {
           } catch (error) {
             probeError(unitPath, error);
           }
-        } else if (nightlyInstalled === false) {
-          nightlyEnabled = false;
         }
       }
       nightlyProbeOk = true;
 
       const nightlyRecords = await tailJsonl(nightlyLog);
       const lastNightlyRec = nightlyRecords[nightlyRecords.length - 1];
-      nightlyRunFailed = lastNightlyRec?.status === "failed";
-      const lastNightlyAt = lastNightlyRec ? (lastNightlyRec.at ?? lastNightlyRec.ts ?? lastNightlyRec.timestamp ?? null) : null;
+      const lastNightlyAt = lastNightlyRec?.runAt ?? null;
 
       // Newest distillation from a completed cycle with no errors or skips, observed in the server-local log tail.
       let lastDistilledAt: string | null = null;
@@ -764,47 +747,23 @@ export class HealthDetail extends Resource {
         pendingCandidates = count;
       } catch { pendingCandidates = null; }
 
-      const allNull =
-        !lastLightAt &&
-        !lastRapidAt &&
-        !lastRestorativeAt &&
-        nightlyEnabled === null &&
-        !lastNightlyAt &&
-        !lastDistilledAt &&
-        pendingCandidates === null;
-      if (allNull) {
-        stats.rem = null;
-      } else {
-        stats.rem = {
-          lastLightAt,
-          lastRapidAt,
-          lastRestorativeAt,
-          nightlyEnabled,
-          lastNightlyAt,
-          lastDistilledAt,
-          lastDistillationIncomplete,
-          pendingCandidates,
-        };
-        if (nightlyEnabled && lastNightlyAt && nowMs - new Date(lastNightlyAt).getTime() > 48 * 3600 * 1000) {
-          warnings.push({ level: "warn", message: "nightly REM hasn't run in >48h" });
-        }
-        if (nightlyInstalled && nightlyEnabled === false) {
-          warnings.push({ level: "warn", message: "REM nightly scheduler files are written but not active — nothing is scheduled (see `flair rem nightly status`)" });
-        }
-      }
+      stats.rem = {
+        lastLightAt,
+        lastRapidAt,
+        lastRestorativeAt,
+        nightlyEnabled: nightlyInstalled === false ? false : null,
+        lastNightlyAt,
+        lastDistilledAt,
+        lastDistillationIncomplete,
+        pendingCandidates,
+      };
     } catch { stats.rem = null; }
 
     // Build this after REM discovery, including its unavailable-state fallback.
-    // Health does not read the scheduler's next-run time. The existing audit
-    // row does carry status.
     if (stats.memories?.expired > 0) {
-      const nightlyHint = stats.rem?.nightlyEnabled === true
-        ? nightlyRunFailed
-          ? "nightly is enabled, but its last logged run failed — inspect ~/.flair/logs/rem-nightly.jsonl on the server"
-          : "nightly is enabled"
-        : stats.rem?.nightlyEnabled === false
-          ? "automate: flair rem nightly enable (includes validTo archival)"
-          : "nightly state is unknown — check: flair rem nightly status";
+      const nightlyHint = stats.rem?.nightlyEnabled === false
+        ? "automate: flair rem nightly enable (includes validTo archival)"
+        : "check the nightly: flair rem nightly status";
       const driver: NightlyDriverFacts = {
         installed: nightlyProbeOk ? nightlyInstalled : null,
         agent: nightlyDriverAgent,

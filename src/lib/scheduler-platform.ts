@@ -38,8 +38,7 @@ export const SPAWN_TIMEOUT_MS = 30_000;
  * Status-check spawns (launchctl print / systemctl is-active) return
  * near-instantly when the service manager is reachable, and fail fast (no
  * hang) when it isn't (e.g. "Failed to connect to bus"). A short ceiling
- * keeps status commands and the Health endpoint responsive even when the
- * query is inconclusive.
+ * keeps status commands responsive even when the query is inconclusive.
  */
 export const STATUS_CHECK_TIMEOUT_MS = 5_000;
 
@@ -97,8 +96,7 @@ export function spawnReport(cmd: string[], timeoutMs: number = SPAWN_TIMEOUT_MS)
 
 /**
  * Interprets the result of a `launchctl print` / `systemctl --user is-active`
- * probe. Shared by the sync (CLI) and async (server) callers of both
- * schedulers.
+ * probe. Shared by both schedulers.
  *
  * - true  — the service manager says that the job is loaded/active.
  * - false — it says that the job is NOT: "Could not find service" from

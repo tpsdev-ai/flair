@@ -12,8 +12,8 @@ const LOG = HOME + "/.flair/logs/rem-nightly.jsonl";
 const TIMER = HOME + "/.config/systemd/user/flair-rem-nightly.timer";
 const SERVICE = HOME + "/.config/systemd/user/flair-rem-nightly.service";
 let installed = true;
-let active: boolean | null = false;
 let platformError = false;
+let platformName = "linux";
 let logText = "";
 let memoryReadError = false;
 let rows: Array<Record<string, unknown>> = [];
@@ -26,7 +26,7 @@ mock.module("node:os", () => ({
   hostname: () => "fixture",
   platform: () => {
     if (platformError) throw new Error("platform unavailable");
-    return "linux";
+    return platformName;
   },
 }));
 mock.module("node:fs", () => ({
@@ -130,7 +130,6 @@ mock.module("../../src/lib/instance-identity-row.js", () => ({
   decideInstanceAnswer: () => ({ kind: "absent" }), INSTANCE_ROW_PRUNE_REMEDY: "fixture",
 }));
 mock.module("../../resources/Federation.js", () => ({ readAllInstanceRows: async () => [] }));
-mock.module("../../src/rem/scheduler.js", () => ({ queryActiveStateAsync: async () => active }));
 mock.module("../../src/lib/auth-resolve.js", () => ({ ApiHttpError: class ApiHttpError extends Error {}, resolveAdminUser: () => "fixture", envAdminPass: () => process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD || undefined }));
 // flair#3232: status deep --bootstrap sends through this helper; this test does not run it.
 mock.module("../../src/lib/instance-credential-send.js", () => ({
@@ -160,8 +159,8 @@ beforeEach(() => {
     finally { txn.open = 0; }
   };
   installed = true;
-  active = false;
   platformError = false;
+  platformName = "linux";
   memoryReadError = false;
   logText = "";
   rows = [
@@ -221,15 +220,15 @@ async function statusOutput(detail: Record<string, any>, args: string[]): Promis
   return output.join("\n");
 }
 
-const cases: Array<{ name: string; enabled: boolean | null; status?: string; hint: string }> = [
-  { name: "disabled", enabled: false, hint: ENABLE },
-  { name: "enabled without a next-run time", enabled: true, status: "completed", hint: "nightly is enabled" },
-  { name: "enabled with failed last run", enabled: true, status: "failed", hint: "nightly is enabled, but its last logged run failed" },
-  { name: "unknown active state", enabled: null, hint: "nightly state is unknown — check: flair rem nightly status" },
+const CHECK = "check the nightly: flair rem nightly status";
+const cases: Array<{ name: string; installed: boolean; status?: string; hint: string }> = [
+  { name: "no scheduler files", installed: false, hint: ENABLE },
+  { name: "scheduler files, no log", installed: true, hint: CHECK },
+  { name: "scheduler files and a failed last run", installed: true, status: "failed", hint: CHECK },
 ];
 for (const scenario of cases) {
   test(scenario.name + ": HealthDetail and every status warning surface", async () => {
-    active = scenario.enabled;
+    installed = scenario.installed;
     logText = scenario.status
       ? JSON.stringify({ status: scenario.status, runAt: "2026-09-28T03:00:00Z", errors: scenario.status === "failed" ? ["private diagnostic"] : [] }) + "\n"
       : "";
@@ -237,13 +236,9 @@ for (const scenario of cases) {
     const warning = expiryWarning(detail);
     expect(detail.memories.expired).toBe(1);
     expect(warning).toContain(scenario.hint);
-    expect(warning.includes(ENABLE)).toBe(scenario.enabled === false);
-    expect(warning.includes("last logged run failed")).toBe(scenario.status === "failed");
+    expect(warning.includes(ENABLE)).toBe(!scenario.installed);
     expect(warning).not.toContain("private diagnostic");
     expect(warning).not.toMatch(/next run|03:00/);
-    if (scenario.status === "failed") {
-      expect(warning).toContain("~/.flair/logs/rem-nightly.jsonl on the server");
-    }
     for (const args of [[], ["--agent", "fixture-agent"], ["deep"], ["--json"], ["--json", "deep"]]) {
       const output = await statusOutput(detail, args);
       if (args.includes("--json")) {
@@ -259,35 +254,18 @@ for (const scenario of cases) {
   });
 }
 
-test("scheduler absent: give the enable hint", async () => {
-  installed = false;
-  expect(expiryWarning(await new HealthDetail().get())).toContain(ENABLE);
-});
-test("REM discovery fails: keep clear-now and report unknown state", async () => {
+test("REM discovery fails: keep clear-now and say how to check the nightly", async () => {
   platformError = true;
   const detail = await new HealthDetail().get();
   expect(detail.rem).toBeNull();
-  expect(expiryWarning(detail)).toContain("nightly state is unknown");
+  expect(expiryWarning(detail)).toContain(CHECK);
 });
-test("enabled without a log: do not invent a run or failure", async () => {
-  active = true;
-  const warning = expiryWarning(await new HealthDetail().get());
-  expect(warning).toContain("nightly is enabled");
-  expect(warning).not.toContain("failed");
-  expect(warning).not.toContain(ENABLE);
-});
-test("a successful last record supersedes an older failure", async () => {
-  active = true;
-  logText = '{"status":"failed"}\n{"status":"completed"}\n';
-  const warning = expiryWarning(await new HealthDetail().get());
-  expect(warning).toContain("nightly is enabled");
-  expect(warning).not.toContain("failed");
-});
-test("disabled with a previous failure: suggest enabling, not enabled", async () => {
-  logText = '{"status":"failed"}\n';
-  const warning = expiryWarning(await new HealthDetail().get());
-  expect(warning).toContain(ENABLE);
-  expect(warning).not.toContain("nightly is enabled");
+test("on a platform without a scheduler the nightly is unknown, not disabled", async () => {
+  platformName = "win32";
+  const detail = await new HealthDetail().get();
+  expect(detail.rem.nightlyEnabled).toBeNull();
+  expect(detail.memories.expiredByAgent.agents.map((a: any) => a.nightlyDriverInstalled)).toEqual([null]);
+  expect(expiryWarning(detail)).toContain(CHECK);
 });
 test("zero expired rows: no expiry warning or remedy", async () => {
   rows = rows.filter((r) => r.id !== "expired");
@@ -327,7 +305,6 @@ test("maintenance archival clears the health count without removing rows", async
 });
 
 test("HealthDetail uses complete timestamps, not empty, legacy or partially failed log rows", async () => {
-  active = true;
   const at = new Date(NOW - 1000).toISOString();
   for (const latest of [
     { status: "completed", runAt: at, distilledAt: at, distill: { gathered: 0, unreflected: 0 } },
@@ -348,11 +325,11 @@ test("HealthDetail uses complete timestamps, not empty, legacy or partially fail
 });
 
 test("HealthDetail keeps older observed success but an empty latest cycle stays stale", async () => {
-  active = true;
   const at = new Date(NOW - 1000).toISOString();
   logText = JSON.stringify({ status: "completed", runAt: at, distilledAt: at, errors: [], skips: [], distill: { gathered: 1 } }) + "\n"
     + JSON.stringify({ status: "completed", runAt: new Date(NOW).toISOString(), distill: { gathered: 0 } }) + "\n";
   const detail = await new HealthDetail().get();
+  expect(detail.rem.lastNightlyAt).toBe(new Date(NOW).toISOString());
   expect(detail.rem.lastDistilledAt).toBe(at);
   expect(detail.rem.lastDistillationIncomplete).toBe(true);
   const output = await statusOutput(detail, []);
@@ -362,7 +339,6 @@ test("HealthDetail keeps older observed success but an empty latest cycle stays 
 });
 
 test("HealthDetail does not recover timestamps outside its bounded local tail", async () => {
-  active = true;
   const at = new Date(NOW - 1000).toISOString();
   logText = JSON.stringify({ status: "completed", distilledAt: at, distill: { gathered: 1 } }) + "\n"
     + "x".repeat(256 * 1024) + "\n"

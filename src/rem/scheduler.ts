@@ -16,7 +16,6 @@
 import { existsSync, mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, statSync } from "node:fs";
 import { resolve, dirname, join } from "node:path";
 
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { escapeXml } from "../lib/xml-escape.js";
 import {
@@ -43,7 +42,6 @@ import {
   type DriverAnswer,
   type StillRunning,
   SPAWN_TIMEOUT_MS,
-  STATUS_CHECK_TIMEOUT_MS,
   type UserBusSessionFacts,
 } from "../lib/scheduler-platform.js";
 import { resolveHome } from "../lib/home.js";
@@ -291,8 +289,7 @@ function buildSubstitutions(opts: EnableOpts, shimPath: string, flairBin: string
 /**
  * Command to genuinely query the platform scheduler's active/loaded state
  * for a given install (as opposed to the shape of `loadCommand`, which
- * *installs* it). Shared by the sync and async active-state checks below so
- * the two can't drift.
+ * *installs* it).
  */
 function activeCheckCommand(plat: SchedulerPlatform): string[] {
   if (plat === "darwin") {
@@ -307,41 +304,6 @@ function stopCommand(plat: SchedulerPlatform): string[] {
     return ["launchctl", "bootout", `${launchdDomain()}/${LAUNCHD_LABEL}`];
   }
   return ["systemctl", "--user", "stop", SYSTEMD_TIMER_UNIT];
-}
-
-/**
- * Async, non-blocking equivalent for server contexts (the Health endpoint)
- * where a synchronous subprocess would stall the request-handling thread.
- * Reads the answer with interpretActiveResult(), as askServiceManager() does.
- */
-export async function queryActiveStateAsync(plat: SchedulerPlatform, timeoutMs: number = STATUS_CHECK_TIMEOUT_MS): Promise<boolean | null> {
-  const [cmd, ...args] = activeCheckCommand(plat);
-  return new Promise((resolvePromise) => {
-    let settled = false;
-    let child: ReturnType<typeof spawn>;
-    const finish = (result: boolean | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolvePromise(result);
-    };
-    const timer = setTimeout(() => {
-      try { child?.kill("SIGKILL"); } catch { /* best-effort */ }
-      finish(null);
-    }, timeoutMs);
-    try {
-      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
-    } catch {
-      finish(null);
-      return;
-    }
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.on("data", (d) => { stdout += d.toString("utf-8"); });
-    child.stderr?.on("data", (d) => { stderr += d.toString("utf-8"); });
-    child.on("error", () => finish(null));
-    child.on("close", (code) => finish(interpretActiveResult(plat, code, stdout, stderr)));
-  });
 }
 
 /**

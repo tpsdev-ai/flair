@@ -1,10 +1,8 @@
 /**
- * flair#3629: what `/HealthDetail` and `flair status` say about the REM nightly driver, with a real
- * Harper and a stand-in for `launchctl` and `systemctl` first on PATH, for Harper and for the CLI.
- *
- * flair#3641: Harper starts neither command, so an installed driver reads as unknown there, whatever
- * its state is. These cases record that. A fix of flair#3641 has to change what they expect of
- * `/HealthDetail`, or of `flair status`. `flair rem nightly status` asks the service manager itself.
+ * flair#3629, flair#3641: what `/HealthDetail` and `flair status` say about the REM nightly driver, with
+ * a real Harper and a stand-in for `launchctl` and `systemctl` first on PATH, for Harper and for the CLI.
+ * By default Harper starts only `npm` and `node` for a component, so whether an installed driver is active
+ * is unknown to the server. `flair status` asks itself, for the instance of this machine and not with `--target`.
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -14,12 +12,15 @@ import { dirname, join } from "node:path";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 import { nodeBin } from "../helpers/node-runtime.js";
+import { runNightlyCycle } from "../../src/rem/runner.ts";
 
 const CLI = join(import.meta.dirname, "..", "..", "dist", "cli.js");
 const LINUX = platform() === "linux";
 const QUESTION = LINUX
   ? "systemctl --user is-active flair-rem-nightly.timer"
   : `launchctl print gui/${process.getuid?.() ?? ""}/dev.flair.rem.nightly`;
+
+const UNKNOWN = "Nightly unknown (check on its host: flair rem nightly status)";
 
 let harper: HarperInstance;
 let manager: string;
@@ -50,22 +51,25 @@ async function health(): Promise<{ rem: Record<string, unknown>; warnings: strin
   return { rem: body.rem, warnings: body.warnings.map((w: any) => w.message).filter((m: string) => m.includes("REM nightly")) };
 }
 
-/** The one line that `flair <args>` prints with this label. */
-async function line(label: string, args: string[]): Promise<string> {
+/** The output of `flair status <args>`, and what it says about the nightly driver. */
+async function status(args: string[]): Promise<{ out: string; nightly: string }> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !/^(FLAIR|HDB|HARPER)_/.test(key)) env[key] = value;
   const home = harper.installDir;
-  Object.assign(env, { HOME: home, PATH: `${manager}:${env.PATH}`, FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OUTPUT: "human", NO_COLOR: "1" });
-  const child = spawn(nodeBin({ env, cwd: home }), [CLI, ...args], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+  Object.assign(env, {
+    HOME: home, PATH: `${manager}:${env.PATH}`, NO_COLOR: "1", FLAIR_OUTPUT: "human",
+    FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OPS_PORT: new URL(harper.opsURL).port,
+  });
+  const child = spawn(nodeBin({ env, cwd: home }), [CLI, "status", ...args], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
   let out = "";
   child.stdout.on("data", (d) => { out += d; });
   child.stderr.on("data", (d) => { out += d; });
   await new Promise((done) => child.on("close", done));
-  const lines = out.split("\n").map((l) => l.trim().replace(/\s+/g, " ")).filter((l) => l.startsWith(`${label} `));
+  const lines = out.split("\n").map((l) => l.trim().replace(/\s+/g, " ")).filter((l) => l.startsWith("Nightly "));
   expect(lines, out).toHaveLength(1);
-  return lines[0]!;
+  return { out, nightly: lines[0]! };
 }
-const status = () => line("Nightly", ["status", "--target", harper.httpURL]);
+const here = () => status(["--port", new URL(harper.httpURL).port]);
 
 beforeAll(async () => {
   ensureCliBuild();
@@ -101,25 +105,50 @@ afterAll(async () => {
 }, HARPER_STOP_BUDGET_MS);
 
 test.each([
-  ["gives no answer that can be read", noAnswer, "Active: unknown ("],
-  ["says that the driver is not active", notActive, "Active: no"],
-  ["says that the driver is active", active, "Active: yes"],
-] as const)("the service manager %s: unknown in Harper, and only `flair rem nightly status` has asked", async (_what, answer, told) => {
+  ["gives no answer that can be read", noAnswer, UNKNOWN],
+  ["says that the driver is not active", notActive, "Nightly disabled"],
+  ["says that the driver is active", active, "Nightly enabled"],
+] as const)("the service manager %s: only `flair status` on this machine asks and tells", async (_what, answer, told) => {
   answer();
   const { rem, warnings } = await health();
   expect(rem.nightlyEnabled).toBeNull();
-  expect(warnings).toEqual([expect.stringContaining(`REM nightly driver state unknown: ${files[0]}`)]);
-  expect(await status()).toBe("Nightly unknown (check on its host: flair rem nightly status)");
-  expect(calls()).toEqual([]);
-  expect(await line("Active:", ["rem", "nightly", "status"])).toStartWith(told);
+  expect(warnings).toEqual([]);
+  expect((await status(["--target", harper.httpURL])).nightly).toBe(UNKNOWN);
+  expect(calls()).not.toContain(QUESTION);
+  expect((await here()).nightly).toBe(told);
   expect(calls()).toContain(QUESTION);
 }, 180_000);
 
-test("without its files the driver is not installed, although it can be active", async () => {
+test("a driver that is loaded without its files: the server says no, `flair status` says enabled", async () => {
   active();
   for (const path of files) rmSync(path);
   expect(await health()).toMatchObject({ rem: { nightlyEnabled: false }, warnings: [] });
-  expect(await status()).toBe("Nightly disabled");
-  expect(calls()).toEqual([]);
-  expect(await line("Active:", ["rem", "nightly", "status"])).toBe("Active: yes");
+  expect((await here()).nightly).toBe("Nightly enabled");
+}, 180_000);
+
+test("only the driver's shim is left and no answer can be read: the server says no, `flair status` says unknown", async () => {
+  noAnswer();
+  for (const path of files) rmSync(path);
+  const shim = join(harper.installDir, ".flair", "bin", "flair-rem-nightly");
+  mkdirSync(dirname(shim), { recursive: true });
+  writeFileSync(shim, "placeholder\n");
+  try {
+    expect((await health()).rem.nightlyEnabled).toBe(false);
+    expect((await here()).nightly).toBe(UNKNOWN);
+  } finally {
+    rmSync(shim);
+  }
+}, 180_000);
+
+test("the last run is 3 days ago, in a line that the nightly runner wrote: a warning for an active driver only", async () => {
+  const runAt = new Date(Date.now() - 3 * 24 * 3_600_000);
+  const logPath = join(harper.installDir, ".flair", "logs", "rem-nightly.jsonl");
+  await runNightlyCycle({ agentId: "agent-3641", flairVersion: "0.0.0", apiCall: async () => ({}), envPaused: true, logPath, nowOverride: runAt });
+  expect((await health()).rem.lastNightlyAt).toBe(runAt.toISOString());
+  active();
+  const late = (await here()).out;
+  expect(late).toContain("nightly REM hasn't run in >48h");
+  expect(late).toMatch(/Last nightly\s+3d ago/);
+  notActive();
+  expect((await here()).out).not.toContain("hasn't run in >48h");
 }, 180_000);

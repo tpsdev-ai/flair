@@ -16,8 +16,7 @@ const SERVICE = HOME + "/.config/systemd/user/flair-rem-nightly.service";
 let installed = true;
 let statError: string | null = null;
 let statErrorPath = TIMER;
-let activeState: boolean | null = true;
-let activeError: string | null = null;
+let candidateError = false;
 let readError: string | null = null;
 let serviceText: string | null = null;
 let unitText: string | null = null;
@@ -58,7 +57,7 @@ mock.module("harper", () => ({
     Memory: { search: async function* () { yield* rows; } },
     MemoryHostSource: { search: async function* () {} },
     Agent: { search: async function* () { yield { id: "fixture-agent" }; } },
-    MemoryCandidate: { search: async function* () {} },
+    MemoryCandidate: { search: async function* () { if (candidateError) throw new Error("fixture candidates unreadable"); } },
   } },
   server: {},
   logger: { warn: () => {} },
@@ -108,7 +107,6 @@ mock.module("../../src/lib/instance-identity-row.js", () => ({
   decideInstanceAnswer: () => ({ kind: "absent" }), INSTANCE_ROW_PRUNE_REMEDY: "fixture",
 }));
 mock.module("../../resources/Federation.js", () => ({ readAllInstanceRows: async () => [] }));
-mock.module("../../src/rem/scheduler.js", () => ({ queryActiveStateAsync: async () => { if (activeError) return absent(activeError); return activeState; } }));
 mock.module("../../src/lib/auth-resolve.js", () => ({ ApiHttpError: class ApiHttpError extends Error {}, resolveAdminUser: () => "fixture", envAdminPass: () => process.env.FLAIR_ADMIN_PASS || process.env.HDB_ADMIN_PASSWORD || undefined }));
 // flair#3232: status deep --bootstrap sends through this helper; this test does not run it.
 mock.module("../../src/lib/instance-credential-send.js", () => ({
@@ -133,9 +131,8 @@ beforeEach(() => {
   installed = true;
   statError = null;
   statErrorPath = TIMER;
-  activeState = true;
-  activeError = null;
   readError = null;
+  candidateError = false;
   serviceText = "[Service]\nEnvironment=FLAIR_AGENT_ID=agent-a\n";
   unitText = "Description=Flair REM nightly timer (agent-a)\n";
   rows = [mem("a1", "agent-a", "2000-01-01T00:00:00Z"), mem("a2", "agent-a", "2000-01-01T00:00:00Z")];
@@ -221,8 +218,6 @@ test("installed but unreadable unit: UNKNOWN, never 'no driver'", async () => {
   installed = true;
   statError = null;
   statErrorPath = TIMER;
-  activeState = true;
-  activeError = null;
   readError = null;
   serviceText = "[Service]\nEnvironment=FLAIR_AGENT_ID=agent-a\n";
   readError = "EACCES";
@@ -298,7 +293,6 @@ for (const orphan of ["service", "timer"]) {
     expect(detail.rem.nightlyEnabled).toBe(false);
     expect(JSON.stringify(detail.warnings)).toContain(`orphan ${orphan} file: ${orphan === "service" ? SERVICE : TIMER}`);
     expect(expiryWarning(detail)).not.toContain("NO matching nightly scheduler file");
-    expect(JSON.stringify(detail.warnings)).not.toContain("scheduler files are written");
   });
 }
 
@@ -314,16 +308,14 @@ for (const code of ["EACCES", "EPERM", "ENOTDIR", "ELOOP"]) {
   });
 }
 
-for (const code of ["EACCES", null]) {
-  test(`active-state failure ${code ?? "without code"}: UNKNOWN with scheduler path`, async () => {
-    activeError = code;
-    activeState = null;
+for (const unreadable of [false, true]) {
+  test(`installed driver, candidates unreadable: ${unreadable}: its state is unknown, without a REM driver-state warning (flair#3641)`, async () => {
+    candidateError = unreadable;
     const detail = await new HealthDetail().get();
-    expect(detail.rem.nightlyEnabled).toBeNull();
-    expect(JSON.stringify(detail.warnings)).toContain(`${TIMER} (${code ?? "error code unavailable"})`);
+    expect(detail.rem).toMatchObject({ nightlyEnabled: null, lastNightlyAt: null, pendingCandidates: unreadable ? null : 0 });
+    expect(JSON.stringify(detail.warnings)).not.toContain("REM nightly");
   });
 }
-
 
 for (const [who, caller, redacted] of [
   ["verified non-admin", { kind: "agent", agentId: "agent-x", isAdmin: false }, true],
