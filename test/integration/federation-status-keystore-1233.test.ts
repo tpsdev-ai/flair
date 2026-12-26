@@ -33,6 +33,7 @@ import { describe, expect, test, beforeAll, afterAll, afterEach } from "bun:test
 import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { installFakeServiceManager } from "../helpers/fake-launchctl.ts";
 import { startHarper, stopHarper, HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 
@@ -54,6 +55,8 @@ async function runCli(
     if (v === undefined) delete merged[k];
     else merged[k] = v;
   }
+  // `federation status` asks the service manager about the sync driver (flair#3618).
+  merged.PATH = `${installFakeServiceManager().pathEntry}:${merged.PATH ?? ""}`;
   const proc = Bun.spawn(["bun", cliPath, ...args], { timeout: 20_000, env: merged, stdout: "pipe", stderr: "pipe" });
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();

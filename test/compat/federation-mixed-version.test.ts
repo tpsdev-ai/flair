@@ -103,6 +103,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { installFakeServiceManager } from "../helpers/fake-launchctl.ts";
 import { startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 
 const NODE_BIN = process.env.NODE_BIN ?? "node";
@@ -163,8 +164,10 @@ async function runFlairCli(
   env: Record<string, string>,
   timeoutMs = CLI_TIMEOUT_MS,
 ): Promise<{ stdout: string; stderr: string }> {
+  // `federation status` asks the service manager about the sync driver (flair#3618).
+  const PATH = `${installFakeServiceManager().pathEntry}:${env.PATH ?? ""}`;
   return await new Promise((resolve, reject) => {
-    const proc = spawn(NODE_BIN, [cliPath, ...args], { env });
+    const proc = spawn(NODE_BIN, [cliPath, ...args], { env: { ...env, PATH } });
     let stdout = "";
     let stderr = "";
     proc.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });

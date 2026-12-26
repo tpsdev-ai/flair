@@ -3053,7 +3053,7 @@ program
       const drivers = [
         {
           kind: "federation" as const,
-          status: fedSched.schedulerStatus(),
+          status: fedSched.schedulerStatus({ onlyIfInstalled: true }),
           label: "Federation sync driver",
           enableCommand: "flair federation sync enable",
           statusCommand: "flair federation sync status",
@@ -3063,7 +3063,7 @@ program
         },
         {
           kind: "rem" as const,
-          status: remSched.schedulerStatus(),
+          status: remSched.schedulerStatus({ onlyIfInstalled: true }),
           label: "REM nightly driver",
           enableCommand: "flair rem nightly enable",
           statusCommand: "flair rem nightly status",

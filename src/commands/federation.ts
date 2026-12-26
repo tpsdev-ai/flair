@@ -1894,16 +1894,8 @@ export function register(program: Command): void {
         return;
       }
 
-      if (peers.length === 0) {
-        console.log(`\n${render.icons.info} ${render.wrap(render.c.dim, "No peers configured. Use 'flair federation pair' to connect to a hub.")}`);
-        renderRetrySection();
-        return;
-      }
-
-      // Print the driver line BEFORE the per-peer table: "is anything running
-      // sync at all" is the question that decides how to read everything
-      // below it.
-      if (assessment) {
+      const renderDriver = (): void => {
+        if (!assessment) return;
         const icon = assessment.verdict === "driving" || assessment.verdict === "external-driver"
           ? render.icons.ok
           : assessment.verdict === "unknown"
@@ -1918,7 +1910,20 @@ export function register(program: Command): void {
         console.log(`${icon} ${render.wrap(color, assessment.headline)}`);
         console.log(`  ${render.wrap(render.c.dim, assessment.detail)}`);
         if (assessment.remedy) console.log(`  ${render.wrap(render.c.cyan, assessment.remedy)}`);
+      };
+
+      if (peers.length === 0) {
+        console.log(`\n${render.icons.info} ${render.wrap(render.c.dim, "No peers configured. Use 'flair federation pair' to connect to a hub.")}`);
+        // Without peers a missing driver is no finding. One that runs without its files is (flair#3618).
+        if (assessment?.verdict === "driver-without-files") renderDriver();
+        renderRetrySection();
+        return;
       }
+
+      // Print the driver line BEFORE the per-peer table: "is anything running
+      // sync at all" is the question that decides how to read everything
+      // below it.
+      renderDriver();
 
       const now = Date.now();
       const formatPeerAge = (iso: string | null, refNow: number, staleAfterMs: number): string => {
@@ -2599,22 +2604,11 @@ export function register(program: Command): void {
     .option("--remove-shim", "Also delete the ~/.flair/bin/flair-federation-sync shim")
     .hook("preAction", (_thisCommand, actionCommand) => applyInheritedAdminPass(actionCommand))
     .action(async (opts: any) => {
-      const { disableScheduler } = await import("../federation/scheduler.js");
+      const { disableScheduler, formatDisableReport } = await import("../federation/scheduler.js");
       try {
-        const r = disableScheduler({ removeShim: !!opts.removeShim });
-        if (r.removed.length === 0) {
-          console.log(`(Federation sync driver was not installed on ${r.platform})`);
-          return;
-        }
-        console.log(`✅ Federation sync driver disabled (${r.platform})`);
-        console.log(`   Removed:`);
-        for (const p of r.removed) console.log(`     ${p}`);
-        if (r.unloadResult && r.unloadResult.code !== 0) {
-          console.log(`   Unload:      ${r.unloadCommand.join(" ")} → code ${r.unloadResult.code}`);
-          if (r.unloadResult.stderr) console.log(`     stderr: ${r.unloadResult.stderr.trim()}`);
-        }
-        console.log(`\nPeers, keys and sync history are untouched. Nothing will sync until you`);
-        console.log(`re-enable the driver or run \`flair federation sync\` by hand.`);
+        const { lines, ok } = formatDisableReport(disableScheduler({ removeShim: !!opts.removeShim }));
+        for (const line of lines) console.log(line);
+        if (!ok) process.exit(1);
       } catch (err: any) {
         console.error(`Error: ${err.message}`);
         process.exit(1);

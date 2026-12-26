@@ -52,6 +52,7 @@ import { api } from "../../src/cli.js";
 import { InstanceGuardRefusal } from "../../src/lib/guarded-instance-fetch.ts";
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
+import { installFakeServiceManager } from "../helpers/fake-launchctl.ts";
 
 function makeTmpDir(prefix: string): string {
   const dir = join(tmpdir(), `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -210,6 +211,8 @@ async function runCli(
     if (v === undefined) delete merged[k];
     else merged[k] = v;
   }
+  // `federation status` asks the service manager about the sync driver (flair#3618).
+  merged.PATH = `${installFakeServiceManager().pathEntry}:${merged.PATH ?? ""}`;
   const proc = Bun.spawn(["bun", cliPath, ...args], { env: merged, stdout: "pipe", stderr: "pipe" });
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();

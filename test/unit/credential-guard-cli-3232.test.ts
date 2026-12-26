@@ -24,6 +24,7 @@ import { InstanceGuardRefusal, resetCommandInstanceGuards } from "../../src/lib/
 import { materializeRepairAdminPass, proveAdminPassAgainstInstance, resetCommandOpsFlags, writeInitLaunchdPlist } from "../../src/cli.ts";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
+import { installFakeServiceManager } from "../helpers/fake-launchctl.ts";
 import { freeAdjacentPortPair, startHarperShapedFront, startHarperShapedInstance, type HarperShapedInstance } from "../helpers/harper-shaped-instance.ts";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { tempDir } from "../helpers/temp-dir.ts";
@@ -154,6 +155,8 @@ function runCli(args: string[], env: Record<string, string>): Promise<{ stdout: 
       if (value !== undefined && !STRIPPED.test(key)) childEnv[key] = value;
     }
     Object.assign(childEnv, { NO_COLOR: "1" }, env);
+    // `federation status` asks the service manager about the sync driver (flair#3618).
+    childEnv.PATH = `${installFakeServiceManager().pathEntry}:${childEnv.PATH ?? ""}`;
     const child = spawn(nodeBin({ env: childEnv, cwd: env.HOME }), [CLI_PATH, ...args], {
       cwd: env.HOME,
       env: childEnv,

@@ -20,6 +20,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
+import { installFakeServiceManager } from "../helpers/fake-launchctl.ts";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { startHarper, stopHarper, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle.js";
 
@@ -55,6 +56,8 @@ function cliEnv(extra: Record<string, string | undefined>): Record<string, strin
     if (value !== undefined && !key.startsWith("FLAIR_") && !key.startsWith("HDB_")) env[key] = value;
   }
   env.HOME = home;
+  // `federation sync status` asks the service manager about the sync driver (flair#3618).
+  env.PATH = `${installFakeServiceManager().pathEntry}:${env.PATH ?? ""}`;
   for (const [key, value] of Object.entries(extra)) {
     if (value === undefined) delete env[key];
     else env[key] = value;

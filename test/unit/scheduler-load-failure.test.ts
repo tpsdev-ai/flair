@@ -27,6 +27,12 @@ describe("describeLoadFailure (flair#1107 — do not repeat an applied linger re
     expect(remedy).not.toContain("XDG_RUNTIME_DIR");
   });
 
+  it("knows the wording of systemd 257 and newer", () => {
+    const newer = { code: 1, stderr: "Failed to connect to user scope bus via local transport: No medium found\n" };
+    expect(describeLoadFailure("linux", newer, ENABLE, { lingerEnabled: false })).toContain("loginctl enable-linger");
+    expect(describeLoadFailure("linux", newer, ENABLE, { lingerEnabled: true, env: {} })).toContain("export XDG_RUNTIME_DIR=");
+  });
+
   it("does not repeat the linger remedy after lingering is already on", () => {
     const remedy = describeLoadFailure("linux", NO_BUS, ENABLE, { lingerEnabled: true, env: {} });
     expect(remedy).not.toBeNull();

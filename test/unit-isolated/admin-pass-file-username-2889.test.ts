@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test, beforeEach } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { program } from "../../src/cli.ts";
+import { installFakeServiceManager } from "../helpers/fake-launchctl.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
 
@@ -29,6 +30,8 @@ test.each([
   }
   process.env.FLAIR_ADMIN_PASS = "ambient-password";
   process.env.FLAIR_ADMIN_USER = "ambient-user";
+  // `federation sync status` asks the service manager about the sync driver (flair#3618).
+  process.env.PATH = `${installFakeServiceManager().pathEntry}:${process.env.PATH ?? ""}`;
   const passwordFile = join(tempDir("flair-2889-username-"), "password");
   writeFileSync(passwordFile, "file-password\n", { mode: 0o600 });
   const requests: Request[] = [];

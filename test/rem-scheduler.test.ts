@@ -314,14 +314,14 @@ describe("disableScheduler (linux)", () => {
 describe("schedulerStatus", () => {
   // Status uses default paths, so we verify the function shape only.
   it("returns the platform + paths it would check", () => {
-    const s = schedulerStatus({ platformOverride: "darwin" });
+    const s = schedulerStatus({ platformOverride: "darwin", skipActiveCheck: true });
     expect(s.platform).toBe("darwin");
     expect(s.schedulerPath).toContain("dev.flair.rem.nightly.plist");
     expect(s.shimPath).toContain("flair-rem-nightly");
   });
 
   it("reports linux paths under linux", () => {
-    const s = schedulerStatus({ platformOverride: "linux" });
+    const s = schedulerStatus({ platformOverride: "linux", skipActiveCheck: true });
     expect(s.platform).toBe("linux");
     expect(s.schedulerPath).toContain("flair-rem-nightly.timer");
   });
@@ -336,10 +336,11 @@ describe("schedulerStatus", () => {
       systemdTimerOverride: timerPath,
       systemdServiceOverride: servicePath,
       shimPathOverride: shimPath,
+      skipActiveCheck: true,
     });
     expect(s.installed).toBe(false);
-    // Nothing written — there is nothing to be active either, and we know
-    // that for certain (no need to shell out), so `false`, not `null`.
+    // What the service manager says of a driver without files is in
+    // test/unit/scheduler-disable-3618.test.ts.
     expect(s.active).toBe(false);
   });
 
@@ -385,11 +386,11 @@ describe("interpretActiveResult (flair#850 — genuine active state, not file pr
     expect(interpretActiveResult("linux", 3, "inactive\n", "")).toBe(false);
   });
 
-  it("linux: no session bus (empty stdout, connection-refused stderr) is treated as NOT active — not unknown", () => {
-    // This is the exact traced production failure mode: `systemctl --user`
-    // fails before it ever prints a status word.
+  it("linux: no session bus (empty stdout, connection-refused stderr) is unknown, and never active", () => {
+    // `systemctl --user` fails before it ever prints a status word. With
+    // lingering on, the timer can run all the same (flair#1107, flair#3618).
     const r = interpretActiveResult("linux", 1, "", "Failed to connect to bus: No medium found\n");
-    expect(r).toBe(false);
+    expect(r).toBeNull();
   });
 
   it("linux: total spawn failure with no output at all is inconclusive (null), not a confident false", () => {
