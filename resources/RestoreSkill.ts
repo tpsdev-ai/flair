@@ -2,8 +2,9 @@
  * POST /RestoreSkill — store one archived skill with all its versions, in one transaction (flair#3602).
  *
  * Body: `versions`, the archived Memory rows of the skill; `replace`, whether the archive wins over what is here;
- * `check`, to get the answer without a write. resources/restored-skill.ts says which rows are one skill and which of
- * them are written. A stored version keeps its id and closing time. An ordinary write of a skill keeps its own rules.
+ * `check`, to get the answer without a write; `operatorOwned`, that the archive has no agent for the owner of the skill.
+ * resources/restored-skill.ts says which rows are one skill and which of them are written. A stored version keeps its id
+ * and closing time. An ordinary write of a skill keeps its own rules.
  *
  * A call that writes adds one version record; the archive holds none.
  */
@@ -24,7 +25,7 @@ import { stripServerStampedFields, stripUndeclaredMemoryAttributes } from "./mem
 import { embeddedTextHash } from "./memory-embed-hash.js";
 import { normalizeEmptyEmbedding } from "./memory-embedding-value.js";
 import { refuseContentSuffixId, refuseMemoryAttributeAddress, refuseSupersedesAttributeAddress } from "./memory-id-guard.js";
-import { redactMemoryWrite, redactSkillWrite } from "./memory-redaction.js";
+import { isOperatorSeedPut, redactMemoryWrite, redactSkillWrite } from "./memory-redaction.js";
 import { discardSuppliedVector, suppliedVectorFlags } from "./memory-supplied-vector.js";
 import { PRIVATE_VISIBILITY, SHARED_VISIBILITY, stampCreateVisibility } from "./memory-visibility.js";
 import { memoryLockRefusal, withMemoryWriteLock } from "./memory-write-lock.js";
@@ -45,14 +46,14 @@ type Row = Record<string, any>;
 const memory = (): any => (databases as any).flair.Memory;
 const refusal = (status: number, body: Row): Response => Response.json(body, { status });
 
-/** The version as it is to be stored, or the refusal when it is open and fails a check. */
-async function checked(version: Row, redacted: string[], flagged: string[], now: number): Promise<Row | Response> {
+/** The version as it is to be stored, or the refusal when it is open and fails a check. `seed`: its text is not redacted, as in the `PUT` of `flair init`. */
+async function checked(version: Row, seed: boolean, redacted: string[], flagged: string[], now: number): Promise<Row | Response> {
   const row: Row = { ...version, _safetyFlags: null };
   stripServerStampedFields(row);
   delete row.embeddedContentHash;
   normalizeEmptyEmbedding(row);
   for (const field of MEMORY_AUTHORITY_FIELDS) if (row[field] == null) delete row[field];
-  if (redactMemoryWrite(row).count + redactSkillWrite(row) > 0) redacted.push(row.id);
+  if ((seed ? 0 : redactMemoryWrite(row).count) + redactSkillWrite(row) > 0) redacted.push(row.id);
   const failed = [
     enforceSkillDurability(row), invalidEntitiesResponse(row.entities), refuseUnsafeText(row), skillScanGate(row), refuseSkillWriteSource(row),
   ].filter((denied) => denied !== null);
@@ -147,37 +148,50 @@ export class RestoreSkill extends Resource {
     const auth = await resolveAgentAuth(ctx);
     if (auth.kind !== "agent" || skillWriteSource(ctx, auth) !== "operator") return FORBIDDEN("forbidden: RestoreSkill requires a Basic administrator");
 
-    const wrong = ["replace", "check"].find((field) => !["undefined", "boolean"].includes(typeof data?.[field]));
+    const wrong = ["replace", "check", "operatorOwned"].find((field) => !["undefined", "boolean"].includes(typeof data?.[field]));
     const read = wrong ? { field: wrong } : archivedSkillChain(memory(), data?.versions, now);
     if (!("chain" in read)) return refusal(400, { error: "invalid_archived_skill", ...read });
-    const { chain } = read;
+    const subject = subjectOf(read.chain[0]);
+    // The shipped skill is an operator's (resources/seed-reservation.ts). An operator can have another name than on the
+    // instance of the archive, so it goes to the one who has it here, else to the sender. One with the name of an agent
+    // cannot be told from that agent, so nothing is written then.
+    const shipped = isOperatorSeedPut(ctx, auth, [subject]);
+    if (shipped && !data.operatorOwned) return refusal(409, { error: "skill_id_reserved", id: subject });
+    const shippedTo = async (c: any): Promise<string | false | Response> => {
+      const name: string | false = shipped && ((await memory().get(subject, c))?.agentId || auth.agentId);
+      return name && await (databases as any).flair.Agent.get(name, c) ? refusal(409, { error: "skill_id_taken", id: subject }) : name;
+    };
+    const operator = await shippedTo({});
+    if (operator instanceof Response) return operator;
+    const chain: Row[] = operator ? read.chain.map((version) => ({ ...version, agentId: operator })) : read.chain;
     const ids: string[] = chain.map((version) => version.id);
     const badId = refuseContentSuffixId(ids) ?? refuseMemoryAttributeAddress(ids) ?? refuseSupersedesAttributeAddress(chain);
     if (badId) return badId;
     const { agentId } = chain[0];
-    // The operator can own skills without an Agent row, such as the shipped one.
+    // An operator can own skills without an Agent row. The caller says whether the owner is one: an agent can be missing
+    // here because the restore has not created it yet, or because it was removed.
     const noOwner = async (c: any): Promise<Response | null> =>
-      agentId === auth.agentId || await (databases as any).flair.Agent.get(agentId, c) ? null : refusal(404, { error: "agent_not_found", id: agentId });
+      (data.operatorOwned && agentId === (operator || auth.agentId)) || await (databases as any).flair.Agent.get(agentId, c) ? null : refusal(404, { error: "agent_not_found", id: agentId });
     const denied = await noOwner({});
-    if (denied) return denied;
+    // `flair restore` checks a skill before it creates the agent, so a check goes on, and answers the 404 with the plan.
+    if (denied && data.check !== true) return denied;
 
     const [redacted, flagged, versions]: [string[], string[], Row[]] = [[], [], []];
     for (const version of chain) {
-      const row = await checked(version, redacted, flagged, now);
+      const row = await checked(version, shipped && version.id === subject, redacted, flagged, now);
       if (row instanceof Response) return row;
       versions.push(row);
     }
-    const subject = subjectOf(chain[0]);
     const answer = ({ plan, sameName }: Planned) => {
       const [written, closed]: string[][] = [plan.write.map((row) => row.id), plan.close.map(({ row }) => row.id)];
-      return Response.json({
+      return {
         outcome: plan.outcome, id: plan.id, subjectId: subject, written, closed, sameName,
         redacted: redacted.filter((id) => written.includes(id)), flagged: flagged.filter((id) => [...written, ...closed].includes(id)),
-      });
+      };
     };
     const before = await planned(chain, versions, data.replace === true, auth, {}, now);
     if (before instanceof Response) return before;
-    if (data.check === true) return answer(before);
+    if (data.check === true) return denied ? refusal(404, { ...await denied.json(), plan: answer(before) }) : Response.json(answer(before));
 
     const last = versions.at(-1)!;
     const opens = isOpenLiveRow(last, now);
@@ -193,7 +207,9 @@ export class RestoreSkill extends Resource {
       const recorded = await recordVersion(ctx, {
         subjectType: "skill",
         prepare: async (c: any) => {
-          const again = await noOwner(c) ?? await planned(chain, versions, data.replace === true, auth, c, now);
+          // The versions were checked for this owner: if it is another one now, the caller has to ask again.
+          const again = await shippedTo(c) !== operator ? skillWriteConflict("skill_head_moved")
+            : await noOwner(c) ?? await planned(chain, versions, data.replace === true, auth, c, now);
           keepStartTime(c);
           if (again instanceof Response) return again;
           if ([...again.stored.keys()].some((id) => !locked.includes(id))) return skillWriteConflict("skill_head_moved");
@@ -230,7 +246,7 @@ export class RestoreSkill extends Resource {
         noteWriteStamp(row.embeddingModel, final.stored.get(String(row.id)) ?? null);
         noteMemoryUpsert(row);
       }
-      return answer(final);
+      return Response.json(answer(final));
     }, { phase: "skill-restore" });
     return run.kind === "done" ? run.value : memoryLockRefusal(run, auth.agentId);
   }

@@ -30,7 +30,7 @@ async function use(who: Record<string, unknown>): Promise<[boolean, number]> {
 const version = (n: number, extra: Record<string, unknown> = {}) =>
   ({ id: `v${n}`, agentId: "root", skillSubjectId: "v1", content: `Text ${n}.`, tags: ["skill"], durability: "persistent", metadata: '{"name":"tidy","description":"d"}', ...extra });
 const check = async (...versions: unknown[]) => {
-  const answer = await (new RestoreSkill() as any).post({ versions, check: true });
+  const answer = await (new RestoreSkill() as any).post({ versions, check: true, operatorOwned: true });
   return [answer.status, await answer.json()];
 };
 

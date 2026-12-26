@@ -60,7 +60,9 @@ export function archivedSkillChain(table: unknown, versions: unknown, now: numbe
   // subject, or a version from before the subject was stored; its own id is then the subject.
   if (![first?.id, first?.supersedes].includes(subjectOf(versions[0]))) return { id: (first ?? versions[0]).id, field: "supersedes" };
   const chain = [first];
-  for (const version of chain) chain.push(...versions.filter((next) => next.supersedes === version.id));
+  // By id, so that the order of the list does not decide between two versions that supersede the same one.
+  const byId = [...versions].sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const version of chain) chain.push(...byId.filter((next) => next.supersedes === version.id));
   const left = versions.find((version) => !chain.includes(version));
   if (left) return { id: left.id, field: "supersedes" };
   const open = chain.filter((version) => isOpenLiveRow(version, now));
