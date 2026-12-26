@@ -4,7 +4,8 @@
  * `allowArrayObjects` is enabled.
  */
 import { describe, expect, test } from "bun:test";
-import { BODY_MUST_BE_OBJECT_ERROR, bodyMustBeObject, guardObjectBody } from "../../resources/object-body-guard";
+import { runInNewContext } from "node:vm";
+import { BODY_MUST_BE_OBJECT_ERROR, bodyMustBeObject, guardObjectBody, refuseNonPlainBody } from "../../resources/object-body-guard";
 
 /** The refusal's `error` field, read from its JSON body. */
 async function errorOf(res: Response): Promise<string> {
@@ -55,6 +56,48 @@ describe("guardObjectBody — arrays of records are admitted when allowArrayObje
     expect(guardObjectBody([{ id: "a" }, "b"], { allowArrayObjects: true })!.status).toBe(400);
     expect(guardObjectBody([null], { allowArrayObjects: true })!.status).toBe(400);
     expect(guardObjectBody([["nested"]], { allowArrayObjects: true })!.status).toBe(400);
+  });
+});
+
+describe("refuseNonPlainBody", () => {
+  class Tag { value = { id: "a" }; }
+
+  test("an object with a root prototype, of any realm, or without a prototype passes, and so does a list of them", () => {
+    const bare = Object.assign(Object.create(null), { id: "a" });
+    for (const body of [{}, { id: "a" }, JSON.parse('{"__proto__": 1}'), bare, runInNewContext("({ id: 'a' })")]) {
+      expect(refuseNonPlainBody(body)).toBeNull();
+      expect(refuseNonPlainBody([body, {}])).toBeNull();
+    }
+    expect(refuseNonPlainBody([])).toBeNull();
+    expect(refuseNonPlainBody(runInNewContext("[{ id: 'a' }]"))).toBeNull();
+  });
+
+  test("an object passes when no prototype before the root one has a `constructor` of its own", () => {
+    const one = Object.assign(Object.create({ id: "a" }), { kind: "human" });
+    const two = Object.assign(Object.create(one), { name: "a" });
+    for (const body of [one, two, Object.create(Object.create(null)), runInNewContext("Object.create({ id: 'a' })")]) {
+      expect(refuseNonPlainBody(body)).toBeNull();
+      expect(refuseNonPlainBody([{}, body])).toBeNull();
+    }
+  });
+
+  test("an object is refused when a prototype before the root one has a `constructor` of its own", () => {
+    class SubTag extends Tag {}
+    for (const base of [new Tag(), new SubTag(), Tag.prototype, new Map([["id", "a"]]), [{ id: "a" }], new Date(), Buffer.from("a"), new Error("a")]) {
+      const one = Object.assign(Object.create(base), { id: "a" });
+      for (const body of [one, Object.create(one), [one]]) expect(refuseNonPlainBody(body)?.status, String(base)).toBe(400);
+    }
+  });
+
+  test("a primitive value, a list in a list and an instance of a class are refused, also as an element of a list", async () => {
+    const others = [undefined, null, "text", 7, 7n, true, new Map([["id", "a"]]), new Set(), new Date(), /a/, new Error("a"), Buffer.from("a"), new Float32Array(1), new Tag(), [{}], runInNewContext("new Map()")];
+    for (const other of others) {
+      for (const body of Array.isArray(other) ? [[other]] : [other, [other], [{}, other]]) {
+        const refusal = refuseNonPlainBody(body);
+        expect(refusal?.status, String(other)).toBe(400);
+        expect(await errorOf(refusal!)).toBe(BODY_MUST_BE_OBJECT_ERROR);
+      }
+    }
   });
 });
 

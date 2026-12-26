@@ -705,6 +705,27 @@ for (const config of HARPERS) {
       }, 60_000);
     }
 
+    // A payload that is not one record is refused by a throw, so it is answered PUBACK 0x80 and not acknowledged as a
+    // success, and the row stays. Without the type, Harper reads each of these as an object with `contentType` and `data`.
+    test("mqtt-agent-put:reject-payload-that-is-no-record", async () => {
+      const id = `tmq-${tag}-payload-${randomUUID().slice(0, 8)}`;
+      const record = { id, name: id, role: "agent", status: "active", displayName: "retained", publicKey: `pk-${id}`, createdAt: now() };
+      await adminInsert("Agent", { ...record, displayName: "stored" });
+      const { client: admin, opened: ok } = await MqttClient.open(`${wsBase()}/`, { Authorization: basicAuth(harper), "Content-Type": "application/json" });
+      opened.push(admin);
+      expect(ok).toBe(true);
+      await admin.connect({ clientId: `tmq-${tag}-${randomUUID()}` });
+      const publish = async (payload: string) => {
+        const outcome = await admin.publishDetailed(`Agent/${id}`, payload, { retain: true });
+        const res = await adminOp({ operation: "search_by_value", database: "flair", table: "Agent", search_attribute: "id", search_value: id, get_attributes: ["*"] });
+        return [outcome.kind === "answered" ? outcome.value.code : outcome.kind, (await res.json())[0].displayName];
+      };
+      for (const payload of ['"text"', "7", "null", "[7]", JSON.stringify([record]), JSON.stringify([[record]])]) {
+        expect(await publish(payload), payload).toEqual([MQTT_REASON.UNSPECIFIED_ERROR, "stored"]);
+      }
+      expect(await publish(JSON.stringify(record))).toEqual([MQTT_REASON.SUCCESS, "retained"]);
+    }, 60_000);
+
     // When the stored-row read finds no row, a supplied kind that may not act
     // is still refused (MQTT 5, QoS 1: PUBACK 0x80) rather than answered with
     // the PUT's ordinary 404, which a retained PUBLISH would acknowledge as a

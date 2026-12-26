@@ -597,6 +597,7 @@ async function run(fn) {
     }
     return { ok: true, value: value ?? null };
   } catch (err) {
+    if (err instanceof Response) return { ok: false, thrown: true, status: err.status, body: await err.text().catch(() => "") };
     // Surfaced rather than thrown so a failing assertion in the test reads as
     // the real cause instead of an opaque 500.
     return { ok: false, error: String(err?.message ?? err), errorName: err?.name, code: err?.code ?? null, statusCode: err?.statusCode ?? null };
@@ -651,6 +652,15 @@ export class AgentFleet extends Resource {
           if (body.after) Object.assign(record, body.after);
           return await pending;
         });
+      case "writeStoredRow":
+        // The row that `Agent.get` returns, written by `verb`: as it is, or,
+        // with `fields`, a copy of it that has them.
+        return run(async () => {
+          const Agent = flair("Agent");
+          const row = await Agent.get(body.id, internalContext());
+          const h = body.verb === "patch" ? await Agent.getResource({ id: body.id }, internalContext(), {}) : await collectionResource(Agent, internalContext());
+          return h[body.verb](body.fields ? { ...row, ...body.fields } : row);
+        });
       case "seedAgent":
         // flair#2696 — AgentSeed called in-process through a collection
         // resource. `marker: true` uses internalContext() (the deliberate
@@ -660,6 +670,15 @@ export class AgentFleet extends Resource {
           const ctx = body.marker === true ? internalContext() : { request: {} };
           const h = await collectionResource(flair("AgentSeed"), ctx);
           return h.post(body.seed);
+        });
+      case "patchMemoryNamingOwner":
+        // A trusted internal PATCH of a memory whose `agentId` is an own, an
+        // inherited or a non-enumerable property of the body.
+        return run(async () => {
+          const record = body.as === "inherited" ? Object.create({ agentId: body.agentId }) : {};
+          if (body.as !== "inherited") Object.defineProperty(record, "agentId", { value: body.agentId, enumerable: body.as === "own", writable: true, configurable: true });
+          const h = await flair("Memory").getResource({ id: body.id }, internalContext(), {});
+          return h.patch(Object.assign(record, { content: body.content }));
         });
       case "postMemory":
         return run(async () => {

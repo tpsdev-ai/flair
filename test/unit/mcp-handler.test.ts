@@ -123,6 +123,9 @@ const LEGACY_ROW_ID = "mock-legacy-row";
 const SKILL_ROW_ID = "mock-skill-row";
 const CHANGED_ROW_ID = "mock-changed-row";
 const REFUSED_ROW_ID = "mock-refused-row";
+// Two rows whose PATCH throws: one was deleted after the read, one fails.
+const DELETED_ROW_ID = "mock-deleted-row";
+const FAILING_ROW_ID = "mock-failing-row";
 const conflict = (error: string) => new Response(JSON.stringify({ error, message: "the row's own message" }), { status: 409 });
 
 class MemoryMock extends HarperShapedBase {
@@ -140,6 +143,8 @@ class MemoryMock extends HarperShapedBase {
     lastCall = { resource: "Memory.patch", ctx, args: { id, data } };
     if (id === CHANGED_ROW_ID) return conflict("stored_row_changed");
     if (id === REFUSED_ROW_ID) return conflict("another_reason");
+    if (id === DELETED_ROW_ID) throw Object.assign(new Error("not found: the table's own text"), { statusCode: 404 });
+    if (id === FAILING_ROW_ID) throw Object.assign(new Error("the store failed"), { statusCode: 500 });
     const redacted = redactedWriteResponse(data);
     return "redactedValues" in redacted ? redacted : undefined;
   }
@@ -1030,6 +1035,16 @@ describe("tools/call — scopes to the resolved agent (no forging)", () => {
     expect(lastCall?.resource).toBe("Memory.get");
     expect(body.result.isError).toBe(true);
     expect(body.result.structuredContent.status).toBe(404);
+  });
+
+  it("memory_update of a memory that is deleted after the read answers the same 404; another failure is not a 404", async () => {
+    const run = async (id: string) => parse(await mcpHandler(post(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "memory_update", arguments: { id, content: "x" } } },
+      { sub: "sub-bob" },
+    )));
+    expect((await run(DELETED_ROW_ID)).result).toMatchObject({ isError: true, structuredContent: { error: "memory not found", status: 404 } });
+    expect(lastCall?.resource).toBe("Memory.patch");
+    expect((await run(FAILING_ROW_ID)).error.message).toContain("the store failed");
   });
 
   // ─── flair#1181 — by-id reads use the STATIC Cls.get/delete, not an

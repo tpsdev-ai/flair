@@ -1537,11 +1537,13 @@ export default {
             if (supersedes && supersedePath) {
               try {
                 const old = await client.memory.get(supersedes);
-                if (old) {
-                  // flair#3524: only what the close changes; a change made since the read stays. `updatedAt` is for
-                  // a server up to v0.64.0, which does not stamp it on this PATCH; federation compares it.
-                  const now = new Date().toISOString();
-                  await client.request("PATCH", supersedePath, { archived: true, archivedAt: now, updatedAt: now });
+                // flair#3524: only what the close changes; unrelated changes since the read stay. `updatedAt` is for
+                // a server up to v0.64.0, which does not stamp it on this PATCH; federation compares it.
+                const now = new Date().toISOString();
+                // A 404 here: the close found no memory.
+                const closed = old && await client.request("PATCH", supersedePath, { archived: true, archivedAt: now, updatedAt: now })
+                  .then(() => true, (err: any) => { if (err?.status !== 404) throw err; return false; });
+                if (closed) {
                   supersedeClosed = true;
                 } else {
                   supersedeClosed = "not-found";

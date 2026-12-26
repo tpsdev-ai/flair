@@ -194,6 +194,58 @@ describe("federation-edge-hardening slice 1 / flair#1965 — Agent.put() keeps t
     await a.patch({ originatorInstanceId: "instance-attacker" });
     expect(agentStore.get("agent-1").originatorInstanceId).toBe("instance-B");
   });
+
+  /** Harper returns a stored row as an instance of a class of its own. */
+  class Row { id = "agent-1"; name = "Agent One"; displayName = "Two"; }
+  const bound = (caller: any): any => Object.assign(makeAgent(caller), { _targetId: "agent-1" });
+
+  for (const verb of ["post", "put", "patch"] as const) {
+    it(`${verb.toUpperCase()} refuses a body that is not one plain object with 400 body_must_be_object, and the row stays`, async () => {
+      const row = { id: "agent-1", name: "Agent One", displayName: "One" };
+      agentStore.set("agent-1", row);
+      for (const body of [new Map([["displayName", "Two"]]), new Set(["a"]), new Date(), Buffer.from("text"), new Row(), "text", null, undefined, [], [{ ...row }], [new Map()]]) {
+        const answer = bound(agentCtx("agent-admin", true))[verb](body, undefined);
+        // A PUT throws it: Harper takes a returned answer of a retained MQTT publish or of an element of a collection PUT for a success.
+        const res: Response = verb === "put" ? await answer.then(() => expect.unreachable("returned, not thrown"), (thrown: Response) => thrown) : await answer;
+        expect([res.status, await res.json()], String(body)).toEqual([400, { error: "body_must_be_object", message: "the write body must be a JSON object" }]);
+      }
+      expect([...agentStore.values()]).toEqual([row]);
+      expect(agentStore.get("agent-1")).toBe(row);
+    });
+
+    it(`${verb.toUpperCase()} writes a copy of a row object, and a body that inherits its id and kind from a plain object`, async () => {
+      for (const body of [{ ...new Row(), kind: "human" }, Object.assign(Object.create({ id: "agent-1", kind: "human" }), { name: "Agent One", displayName: "Two" })]) {
+        agentStore.clear();
+        if (verb !== "post") agentStore.set("agent-1", { id: "agent-1", name: "Agent One", displayName: "One" });
+        await bound(agentCtx("agent-admin", true))[verb](body, undefined);
+        expect(agentStore.get("agent-1")).toMatchObject({ kind: "human", displayName: "Two" });
+      }
+    });
+  }
+
+  it("POST, PUT and PATCH look at the shape of the body before they look at the id", async () => {
+    for (const verb of ["post", "put", "patch"]) {
+      const answer = async (body: unknown) => {
+        const a: any = Object.assign(makeAgent(agentCtx("agent-admin", true)), { _targetId: "bad id" });
+        return (await ((await a[verb](body).catch((thrown: Response) => thrown)) as Response).json()).error;
+      };
+      expect(await answer({ id: "bad id", name: "Agent" }), verb).toBe("invalid_agent_id");
+      expect(await answer(new Map([["id", "bad id"]])), verb).toBe("body_must_be_object");
+    }
+  });
+
+  it("PUT and PATCH look at the shape of the body before they look at the caller", async () => {
+    agentStore.set("agent-2", { id: "agent-2", name: "Agent Two" });
+    for (const verb of ["put", "patch"]) {
+      const answer = async (body: unknown) => {
+        const a: any = makeAgent(agentCtx("agent-1"));
+        a._targetId = "agent-2";
+        return ((await a[verb](body).catch((thrown: Response) => thrown)) as Response).status;
+      };
+      expect(await answer({ displayName: "Two" }), verb).toBe(403);
+      expect(await answer(new Map([["displayName", "Two"]])), verb).toBe(400);
+    }
+  });
 });
 
 describe("federation-edge-hardening slice 1 — migration-equivalence (no-originatorInstanceId-field Agent rows)", () => {
