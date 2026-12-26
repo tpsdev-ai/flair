@@ -54,7 +54,7 @@ import { FLAIR_MCP_PACKAGE, flairCliVersion, mcpServerSpec, unpinnedSpecWarning 
 import { discriminateMcpOAuthDiscovery, reportMcpOAuthDiscovery, type McpOAuthDiscoverySeverity } from "../lib/mcp-enable.js";
 import { mcpClientPinFindings, refreshOwnedPins, repinSessionStartHookGuarded, sessionStartHookPinFindings } from "../lib/owned-pins.js";
 import * as render from "../render.js";
-import { escapeTerminalText } from "../lib/terminal-text.js";
+import { escapeMessageLines, escapeTerminalText } from "../lib/terminal-text.js";
 import { checkVersion, formatVersionNudge, probeInstanceVersion, FLAIR_PKG_NAME } from "../version-check.js";
 import { resolveRegistryNotice } from "../lib/npm-registry.js";
 import { formatServingTreeLine, formatTreeAssessmentLines, type TreeAssessment } from "../lib/tree-divergence.js";
@@ -597,11 +597,6 @@ export async function runInstallTreeDoctorSection(
 
 // ─── flair doctor ─────────────────────────────────────────────────────────────
 
-
-/** Escape each line of a message and keep the line breaks between its lines. A line break inside a path the message names is not escaped. */
-function escapeMessageLines(message: string): string {
-  return message.split("\n").map((line) => escapeTerminalText(line)).join("\n");
-}
 
 /** Read a pi settings file's raw text; null when absent or unreadable. */
 function readPiSettingsText(path: string): string | null {

@@ -30,3 +30,8 @@ export function escapeTerminalText(value: string): string {
   }
   return out;
 }
+
+/** Escape each line of a message and keep the line feeds between its lines. A line feed inside a value the message names is not escaped. */
+export function escapeMessageLines(message: string): string {
+  return message.split("\n").map((line) => escapeTerminalText(line)).join("\n");
+}

@@ -30,7 +30,7 @@ import {
   type SourceMemoryFetch,
 } from "../rem/promote-policy.js";
 import { resolveHome } from "../lib/home.js";
-import { escapeTerminalText } from "../lib/terminal-text.js";
+import { escapeMessageLines, escapeTerminalText } from "../lib/terminal-text.js";
 
 export {
   validatePromoteOpts,
@@ -465,7 +465,7 @@ function refuseOtherOpsTarget(opsTargetEnv: string | undefined, target: RestoreT
 export function formatCandidateLine(candidate: { id?: string; claim?: string }, maxClaimLen = 80): string {
   const claim = candidate.claim ?? "";
   const truncated = claim.length > maxClaimLen ? `${claim.slice(0, maxClaimLen)}…` : claim;
-  return `  [${candidate.id ?? "?"}] ${truncated}`;
+  return escapeTerminalText(`  [${candidate.id ?? "?"}] ${truncated}`);
 }
 
 /**
@@ -558,7 +558,7 @@ export function summarizeNightlyOutcome(row: { errors: string[]; skips: string[]
   // `memory compare-nodes` use 3 for "unknown": distinct from the 1 an
   // ordinary failure exits with.
   const exitCode = (row.outcomeUnknown?.length ?? 0) > 0 ? 3 : row.errors.length > 0 ? 1 : 0;
-  return { lines, exitCode };
+  return { lines: lines.map((line) => escapeMessageLines(line)), exitCode };
 }
 
 const REM_PAUSE_FLAG = resolve(resolveHome(), ".flair", "rem.paused");
@@ -609,7 +609,7 @@ export function register(program: Command): void {
         }, longRemRequestDeadline("POST", "/MemoryMaintenance"));
 
         if (maint.error) {
-          console.error(`Maintenance error: ${maint.error}`);
+          console.error(escapeTerminalText(`Maintenance error: ${maint.error}`));
           process.exit(1);
         }
 
@@ -632,7 +632,7 @@ export function register(program: Command): void {
         });
 
         if (consol.error) {
-          console.error(`Consolidation error: ${consol.error}`);
+          console.error(escapeTerminalText(`Consolidation error: ${consol.error}`));
           process.exit(1);
         }
 
@@ -647,20 +647,20 @@ export function register(program: Command): void {
         if (promote.length > 0) {
           console.log("\n  Promote:");
           for (const c of promote) {
-            console.log(`    [${c.memory?.id ?? "?"}] ${c.reason}`);
+            console.log(escapeTerminalText(`    [${c.memory?.id ?? "?"}] ${c.reason}`));
           }
         }
         if (archive.length > 0) {
           console.log("\n  Archive:");
           for (const c of archive) {
-            console.log(`    [${c.memory?.id ?? "?"}] ${c.reason}`);
+            console.log(escapeTerminalText(`    [${c.memory?.id ?? "?"}] ${c.reason}`));
           }
         }
 
         console.log(`\nDone.${dryRun ? " No changes applied (dry run)." : ""}`);
       } catch (err: any) {
         if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
-        console.error(`Error: ${err.message}`);
+        console.error(escapeMessageLines(`Error: ${err.message}`));
         process.exit(1);
       }
     });
@@ -700,13 +700,13 @@ export function register(program: Command): void {
           const result = await api("POST", "/ReflectMemories", body, longRemRequestDeadline("POST", "/ReflectMemories"));
 
           if (result.error) {
-            console.error(`Reflection error: ${result.error}`);
+            console.error(escapeTerminalText(`Reflection error: ${result.error}`));
             process.exit(1);
           }
 
           console.log(`\nSource memories: ${result.count ?? 0}`);
           if (result.suggestedTags?.length) {
-            console.log(`Tags: ${result.suggestedTags.join(", ")}`);
+            console.log(escapeTerminalText(`Tags: ${result.suggestedTags.join(", ")}`));
           }
 
           console.log("\n--- Reflection Prompt ---");
@@ -716,7 +716,7 @@ export function register(program: Command): void {
           console.log("  flair memory add --agent <id> --content <insight> --durability persistent --derived-from <source-ids>");
         } catch (err: any) {
           if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
-          console.error(`Error: ${err.message}`);
+          console.error(escapeMessageLines(`Error: ${err.message}`));
           process.exit(1);
         }
         return;
@@ -727,7 +727,7 @@ export function register(program: Command): void {
         const result = await api("POST", "/ReflectMemories", { ...body, execute: true }, longRemRequestDeadline("POST", "/ReflectMemories"));
         const candidates: any[] = Array.isArray(result.candidates) ? result.candidates : [];
 
-        console.log(`\nModel:      ${result.model ?? "?"}`);
+        console.log(`\nModel:      ${escapeTerminalText(String(result.model ?? "?"))}`);
         console.log(`Candidates: ${result.count ?? candidates.length}`);
         if (candidates.length > 0) {
           console.log();
@@ -737,14 +737,15 @@ export function register(program: Command): void {
       } catch (err: any) {
         if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
         const desc = describeReflectError(err);
+        const text = escapeMessageLines(desc.text);
         if (desc.kind === "no-backend") {
-          console.error(`Reflection error: ${desc.text}`);
+          console.error(`Reflection error: ${text}`);
           console.error(`See docs/rem.md#configuration for how to point Flair at a models: backend.`);
         } else if (desc.kind === "distillation-failed") {
-          console.error(`Reflection error: distillation failed — ${desc.text}`);
+          console.error(`Reflection error: distillation failed — ${text}`);
           console.error(`Retry, or run with --prompt-only for the manual handoff.`);
         } else {
-          console.error(`Error: ${desc.text}`);
+          console.error(`Error: ${text}`);
         }
         process.exit(1);
       }
@@ -772,7 +773,7 @@ export function register(program: Command): void {
         }, longRemRequestDeadline("POST", "/MemoryMaintenance"));
 
         if (maint.error) {
-          console.error(`Maintenance error: ${maint.error}`);
+          console.error(escapeTerminalText(`Maintenance error: ${maint.error}`));
           process.exit(1);
         }
 
@@ -789,7 +790,7 @@ export function register(program: Command): void {
           });
 
           if (consol.error) {
-            console.error(`Consolidation error: ${consol.error}`);
+            console.error(escapeTerminalText(`Consolidation error: ${consol.error}`));
             process.exit(1);
           }
 
@@ -799,10 +800,10 @@ export function register(program: Command): void {
 
           console.log(`  Promote candidates: ${promote.length}  Archive candidates: ${archive.length}`);
           for (const c of promote) {
-            console.log(`    promote [${c.memory?.id ?? "?"}] ${c.reason}`);
+            console.log(escapeTerminalText(`    promote [${c.memory?.id ?? "?"}] ${c.reason}`));
           }
           for (const c of archive) {
-            console.log(`    archive [${c.memory?.id ?? "?"}] ${c.reason}`);
+            console.log(escapeTerminalText(`    archive [${c.memory?.id ?? "?"}] ${c.reason}`));
           }
         } else {
           console.log("\n[2/3] Consolidation skipped — no agent ID");
@@ -817,13 +818,13 @@ export function register(program: Command): void {
           }, longRemRequestDeadline("POST", "/ReflectMemories"));
 
           if (reflect.error) {
-            console.error(`Reflection error: ${reflect.error}`);
+            console.error(escapeTerminalText(`Reflection error: ${reflect.error}`));
             process.exit(1);
           }
 
           console.log(`  Source memories: ${reflect.count ?? 0}`);
           if (reflect.suggestedTags?.length) {
-            console.log(`  Tags: ${reflect.suggestedTags.join(", ")}`);
+            console.log(escapeTerminalText(`  Tags: ${reflect.suggestedTags.join(", ")}`));
           }
 
           console.log("\n--- Reflection Prompt ---");
@@ -836,7 +837,7 @@ export function register(program: Command): void {
         console.log(`\nRestorative cycle complete.${dryRun ? " No changes applied (dry run)." : ""}`);
       } catch (err: any) {
         if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
-        console.error(`Error: ${err.message}`);
+        console.error(escapeMessageLines(`Error: ${err.message}`));
         process.exit(1);
       }
     });
@@ -899,7 +900,7 @@ export function register(program: Command): void {
         });
         if (!res.ok) {
           const text = await res.text().catch(() => "");
-          console.error(`${render.icons.error} ${res.status} ${text}`);
+          console.error(`${render.icons.error} ${res.status} ${escapeTerminalText(text)}`);
           process.exit(1);
         }
         const candidates = await res.json() as any[];
@@ -932,20 +933,20 @@ export function register(program: Command): void {
         for (const c of candidates) {
           let tag: string;
           if (c.status === "promoted") {
-            tag = `${render.wrap(render.c.green, "✓ promoted")} ${render.wrap(render.c.dim, "→")} ${render.wrap(render.c.bold, c.target ?? "?")} ${render.wrap(render.c.dim, `by ${c.reviewerId ?? "?"} ${render.relativeTime(c.decidedAt)}`)}`;
+            tag = `${render.wrap(render.c.green, "✓ promoted")} ${render.wrap(render.c.dim, "→")} ${render.wrap(render.c.bold, escapeTerminalText(String(c.target ?? "?")))} ${render.wrap(render.c.dim, escapeTerminalText(`by ${c.reviewerId ?? "?"} ${render.relativeTime(c.decidedAt)}`))}`;
           } else if (c.status === "rejected") {
-            tag = `${render.wrap(render.c.red, "✗ rejected")} ${render.wrap(render.c.dim, `by ${c.reviewerId ?? "?"} ${render.relativeTime(c.decidedAt)}`)}`;
+            tag = `${render.wrap(render.c.red, "✗ rejected")} ${render.wrap(render.c.dim, escapeTerminalText(`by ${c.reviewerId ?? "?"} ${render.relativeTime(c.decidedAt)}`))}`;
           } else {
-            tag = `${render.wrap(render.c.yellow, "○ pending")} ${render.wrap(render.c.dim, `— ${c.generatedBy ?? "?"} ${render.relativeTime(c.generatedAt)}`)}`;
+            tag = `${render.wrap(render.c.yellow, "○ pending")} ${render.wrap(render.c.dim, escapeTerminalText(`— ${c.generatedBy ?? "?"} ${render.relativeTime(c.generatedAt)}`))}`;
           }
-          console.log(`  ${render.wrap(render.c.dim, c.id)}  ${tag}`);
-          console.log(`    ${c.claim}`);
+          console.log(`  ${render.wrap(render.c.dim, escapeTerminalText(String(c.id)))}  ${tag}`);
+          for (const line of String(c.claim).split("\n")) console.log(`    ${escapeTerminalText(line)}`);
           const incompleteFlag = candidateIncompleteFlag(c.claim);
           if (incompleteFlag) {
             console.log(`    ${render.wrap(render.c.yellow, "⚠ possible incomplete claim")} ${render.wrap(render.c.dim, `— ${incompleteFlag}`)}`);
           }
           if (c.supersedes) {
-            console.log(`    ${render.wrap(render.c.dim, `(supersedes ${c.supersedes} — recurring proposal)`)}`);
+            console.log(`    ${render.wrap(render.c.dim, escapeTerminalText(`(supersedes ${c.supersedes} — recurring proposal)`))}`);
           }
           console.log("");
         }
@@ -958,7 +959,7 @@ export function register(program: Command): void {
           console.log(`${render.wrap(render.c.dim, "Reject: ")} flair rem reject <id> --reason "<why>"`);
         }
       } catch (err: any) {
-        console.error(`${render.icons.error} ${err.message}`);
+        console.error(`${render.icons.error} ${escapeTerminalText(err.message)}`);
         process.exit(1);
       }
     });
@@ -1009,8 +1010,8 @@ export function register(program: Command): void {
             ...(opts.reviewer ? { reviewerId: opts.reviewer } : {}),
           }).catch(rethrowForTerminal);
           if (promoted?.error) throw new Error(promoted.error);
-          console.log(`✅ Wrote Memory ${promoted.memoryId} (durability=persistent)`);
-          console.log(`✅ Candidate ${candidateId} marked promoted → memory, reviewer=${promoted.reviewerId}`);
+          console.log(escapeTerminalText(`✅ Wrote Memory ${promoted.memoryId} (durability=persistent)`));
+          console.log(escapeTerminalText(`✅ Candidate ${candidateId} marked promoted → memory, reviewer=${promoted.reviewerId}`));
           return;
         }
         // Fetch the candidate
@@ -1019,7 +1020,7 @@ export function register(program: Command): void {
         const decision = decideCandidateAction(candidateData, "promote");
         if (!decision.ok) {
           const msg: string = (decision as { ok: false; message: string }).message;
-          console.error(`Error: candidate ${candidateId} ${msg}`);
+          console.error(`Error: candidate ${candidateId} ${escapeTerminalText(msg)}`);
           process.exit(1);
         }
 
@@ -1054,7 +1055,7 @@ export function register(program: Command): void {
         }
         const tagDecision = derivePromotedTags(candidateId, sourceFetches, stampedScopeTag);
         if (!tagDecision.ok) {
-          console.error(`Error: candidate ${candidateId} — ${(tagDecision as { ok: false; reason: string }).reason}`);
+          console.error(escapeTerminalText(`Error: candidate ${candidateId} — ${(tagDecision as { ok: false; reason: string }).reason}`));
           process.exit(1);
         }
         // Soul entries are agentId-scoped and cannot carry a per-user scope tag,
@@ -1063,7 +1064,7 @@ export function register(program: Command): void {
         // scripted PUT /Soul cannot bypass the CLI.
         if (opts.to === "soul" && (tagDecision as { adkSourced?: boolean }).adkSourced) {
           console.error(
-            `Error: candidate ${candidateId} is ADK-sourced (scope tag ${tagDecision.tags[0]}); Soul is agentId-scoped and cannot carry a per-user scope tag — refusing to promote to Soul (would leak across users). Promote ADK-sourced candidates to memory.`,
+            escapeTerminalText(`Error: candidate ${candidateId} is ADK-sourced (scope tag ${tagDecision.tags[0]}); Soul is agentId-scoped and cannot carry a per-user scope tag — refusing to promote to Soul (would leak across users). Promote ADK-sourced candidates to memory.`),
           );
           process.exit(1);
         }
@@ -1084,17 +1085,17 @@ export function register(program: Command): void {
           updatedAt: decidedAt,
         });
         if (soulWrite?.error) {
-          console.error(`Error writing Soul: ${soulWrite.error}`);
+          console.error(escapeTerminalText(`Error writing Soul: ${soulWrite.error}`));
           process.exit(1);
         }
-        console.log(`✅ Wrote Soul ${soulId} (key=${opts.key})`);
+        console.log(escapeTerminalText(`✅ Wrote Soul ${soulId} (key=${opts.key})`));
         // Update the candidate row
         await storeDecision(candidateId, { status: "promoted", target: opts.to, reviewerId, reviewRationale: opts.rationale, decidedAt })
-          .catch((err) => { console.error(`The Soul entry ${soulId} was written and stays.`); throw err; });
+          .catch((err) => { console.error(escapeTerminalText(`The Soul entry ${soulId} was written and stays.`)); throw err; });
         console.log(`✅ Candidate ${candidateId} marked promoted → ${opts.to}, reviewer=${reviewerId}`);
       } catch (err: any) {
         if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
-        console.error(`Error: ${err.message}`);
+        console.error(escapeMessageLines(`Error: ${err.message}`));
         process.exit(1);
       }
     });
@@ -1126,7 +1127,7 @@ export function register(program: Command): void {
         if (!decision.ok) {
           const _d = decision as { ok: false; severity: "error" | "info"; message: string };
           if (_d.severity === "info") {
-            console.log(`(candidate ${candidateId} ${_d.message})`);
+            console.log(`(candidate ${candidateId} ${escapeTerminalText(_d.message)})`);
             return;
           }
           console.error(`Error: candidate ${candidateId} ${_d.message}`);
@@ -1139,7 +1140,7 @@ export function register(program: Command): void {
         console.log(`   Reason: ${opts.reason}`);
       } catch (err: any) {
         if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
-        console.error(`Error: ${err.message}`);
+        console.error(escapeMessageLines(`Error: ${err.message}`));
         process.exit(1);
       }
     });
@@ -1365,7 +1366,7 @@ export function register(program: Command): void {
         const dedupRow = row.dedup;
         if (dedupRow) {
           if ("embeddingSpace" in dedupRow) {
-            console.log(`Dedup:      not computed — embedding space ${dedupRow.embeddingSpace.state} (no new counts were written)`);
+            console.log(`Dedup:      not computed — embedding space ${escapeTerminalText(dedupRow.embeddingSpace.state)} (no new counts were written)`);
           } else {
             console.log(`Dedup:      ${dedupRow.clusterCount} cluster${dedupRow.clusterCount === 1 ? "" : "s"} (${dedupRow.totalMemoriesInClusters} memories, largest ${dedupRow.largestClusterSize})`);
           }
@@ -1561,7 +1562,7 @@ export function register(program: Command): void {
           console.log(`  Deleted:      ${result.deleted.memories} memories, ${result.deleted.souls} souls, ${result.deleted.candidates} candidates`);
           console.log(`  Restored:     ${result.restored.memories} memories, ${result.restored.souls} souls`);
           if (result.retried.memories.length > 0) {
-            console.log(`  Retried:      ${result.retried.memories.length} memories (${result.retried.memories.join(", ")})`);
+            console.log(escapeTerminalText(`  Retried:      ${result.retried.memories.length} memories (${result.retried.memories.join(", ")})`));
           }
           const unknownCount =
             result.unknown.memories.length + result.unknown.souls.length + result.unknown.candidates.length;
@@ -1569,18 +1570,18 @@ export function register(program: Command): void {
             console.log(`  Unknown:      ${unknownCount} ids ended at the request deadline; their write may or may not have taken effect, and no later write to the same table and record id was sent`);
             for (const id of result.unknown.memories) {
               const state = result.verified?.unknownStates.find((s) => s.entity === "memory" && s.id === id);
-              console.log(`    - ${state ? formatUnknownState(state) : `memory ${id}: post-restore verification did not complete; its state is unverified`}`);
+              console.log(escapeTerminalText(`    - ${state ? formatUnknownState(state) : `memory ${id}: post-restore verification did not complete; its state is unverified`}`));
             }
             for (const id of result.unknown.souls) {
               const state = result.verified?.unknownStates.find((s) => s.entity === "soul" && s.id === id);
-              console.log(`    - ${state ? formatUnknownState(state) : `soul ${id}: post-restore verification did not complete; its state is unverified`}`);
+              console.log(escapeTerminalText(`    - ${state ? formatUnknownState(state) : `soul ${id}: post-restore verification did not complete; its state is unverified`}`));
             }
             for (const id of result.unknown.candidates) {
-              console.log(`    - MemoryCandidate ${id}: verification does not read candidates back; its state is unverified`);
+              console.log(escapeTerminalText(`    - MemoryCandidate ${id}: verification does not read candidates back; its state is unverified`));
             }
             if (result.skippedAfterUnknownDelete.memories.length + result.skippedAfterUnknownDelete.souls.length > 0) {
               const ids = [...result.skippedAfterUnknownDelete.memories, ...result.skippedAfterUnknownDelete.souls];
-              console.log(`    - not written again after an unknown write to the same table and record id: ${ids.join(", ")} (a late write could still change the row)`);
+              console.log(escapeTerminalText(`    - not written again after an unknown write to the same table and record id: ${ids.join(", ")} (a late write could still change the row)`));
             }
             if (!result.verified) {
               console.log(`    - memory and soul state not checked: post-restore verification did not complete`);
@@ -1589,7 +1590,7 @@ export function register(program: Command): void {
           }
           if (result.errors.length > 0) {
             console.log(`  Errors:`);
-            for (const e of result.errors) console.log(`    - ${e}`);
+            for (const e of result.errors) console.log(escapeMessageLines(`    - ${e}`));
           }
           if (result.status === "failed") process.exit(1);
           // Exit 3 for an unknown write outcome, as `flair memory verify` and
@@ -1613,19 +1614,19 @@ export function register(program: Command): void {
         if (opts.dryRun) {
           console.log(`(dry-run) snapshot: ${match.path}`);
           for (const e of result.entries) {
-            console.log(`  ${e.path}  (${humanBytes(e.size)})`);
+            console.log(escapeTerminalText(`  ${e.path}  (${humanBytes(e.size)})`));
           }
           return;
         }
         console.log(`✅ Extracted: ${match.path}`);
         console.log(`   To:        ${result.targetDir}`);
         for (const e of result.entries) {
-          console.log(`     ${e.path}  (${humanBytes(e.size)})`);
+          console.log(escapeTerminalText(`     ${e.path}  (${humanBytes(e.size)})`));
         }
         console.log(`\nNote: this is a filesystem extract — Harper state is unchanged.`);
         console.log(`To actually rewind state, re-run with --apply.`);
       } catch (err: any) {
-        console.error(`Error: ${err.message}`);
+        console.error(escapeMessageLines(`Error: ${err.message}`));
         process.exit(1);
       }
     });
