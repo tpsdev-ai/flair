@@ -17,7 +17,7 @@ import { decodeAgentPublicKey, storedAgentKeyMatches } from "../lib/agent-public
 import { invalidAgentKindMessage, isAgentKindInput, storedAgentKindRefusal } from "../lib/principal-kind.js";
 import { isPrincipalDeactivated } from "../lib/principal-status.js";
 import { escapeTerminalText } from "../lib/terminal-text.js";
-import { comparePreservedFields } from "../lib/restore-verify.js";
+import { comparePreservedFields, redactedMemory } from "../lib/restore-verify.js";
 import { refuseSkillAssignmentWrite, skillSourceIsFilesystemPath } from "../lib/skill-assignment-preflight.js";
 import { decodeMemoryIdSegment } from "../lib/memory-id-policy.js";
 import { isOpenLiveRow } from "../lib/open-live-row.js";
@@ -544,6 +544,10 @@ addAdminPassOptions(
       return;
     }
 
+    // flair#3600 — Memories that were read back with the redacted text that their write reported. That is no failure.
+    const redacted: any[] = [];
+    const sayRedacted = (): void => say("Memories stored with redacted text, since the server replaces what looks like a secret", redacted);
+
     if (mode === "replace") {
       console.log("\nDeleting existing data (replace mode)...");
       // Memory rows go first: the learned-content check above assumes the
@@ -570,7 +574,8 @@ addAdminPassOptions(
         // Attempt the archived Memory write-backs, verify each successful PUT,
         // and report any PUT or verification failure by id.
         for (const row of memoriesToRestore) {
-          const { status, redirected } = await adminWrite("PUT", `/Memory/${encodeRecordId(row.id)}`, memoryRow(row));
+          const { status, answer, redirected } = await adminWrite("PUT", `/Memory/${encodeRecordId(row.id)}`, memoryRow(row));
+          const stored = redactedMemory(row, answer);
           if (redirected || status === undefined || status < 200 || status >= 300) {
             failures.push(
               `${label("Memory", row)}: could not be restored after a later DELETE failed (`
@@ -590,7 +595,7 @@ addAdminPassOptions(
               problem = `GET verification failed (HTTP ${res.status})`;
             } else {
               const restored = await res.json();
-              const mismatched = comparePreservedFields("Memory", row, restored);
+              const mismatched = comparePreservedFields("Memory", stored ?? row, restored);
               if (!restored || typeof restored !== "object" || Array.isArray(restored)) {
                 problem = "GET verification returned a row that is not an object";
               } else if (restored.id !== row.id) {
@@ -604,8 +609,9 @@ addAdminPassOptions(
           }
           if (problem !== undefined) {
             failures.push(`${label("Memory", row)}: could not be restored after a later DELETE failed: ${problem}`);
-          }
+          } else if (stored) redacted.push(row);
         }
+        sayRedacted();
         fail();
         return;
       }
@@ -625,7 +631,10 @@ addAdminPassOptions(
       { name: "Memory", rows: memories.filter((row) => !overSkill(row)) },
     ];
     const sourceInstanceId = (typeof archive.instanceId === "string" && archive.instanceId) || null;
-    const failedAgents = new Set<string>();
+    // Agents that were not written or whose write failed, and Souls and Memories whose write was refused.
+    const notReadBack = new Set<any>();
+    // Each row whose write succeeded, with what a Memory is stored as if its text was redacted.
+    const storedAs = new Map<any, any>();
     for (const { name, rows } of collections) {
       console.log(`Restoring ${name} records...`);
       for (const row of rows) {
@@ -635,7 +644,7 @@ addAdminPassOptions(
           // The PUT replaces the whole row, so a change since the first read would be lost. A row that is gone answers 404 to the PUT too.
           const now = await adminWrite("GET", `/Agent/${encodeRecordId(row.id)}`);
           if (now.status !== 404 && comparePreservedFields("Agent", live.get(row.id), { ...(now.status === 200 && now.answer) }).length > 0) {
-            failedAgents.add(row.id);
+            notReadBack.add(row);
             failures.push(`${label(name, row)}: not written, since the agent changed or could not be read again while the restore ran; run the restore again`);
             continue;
           }
@@ -646,6 +655,7 @@ addAdminPassOptions(
           : await adminWrite(method, `/${name}/${encodeRecordId(row.id)}`, name === "Agent" ? agentRow(row) : name === "Memory" ? memoryRow(row) : row);
         if (!redirected && status !== undefined && status >= 200 && status < 300) {
           if (creates && answer?.configured_admin === true) say("Administrator by the server's FLAIR_ADMIN_AGENTS, whatever its row says", [row]);
+          storedAs.set(row, redactedMemory(row, answer));
           continue;
         }
         let failure = redirected ? redirectFailure(name, row, method, status!) : diagnostic(name, row, method, status);
@@ -653,8 +663,10 @@ addAdminPassOptions(
         // if it has one, so a learned-content 403, a 409 or a 404 is named
         // rather than read as an auth failure (flair#2931, #2941, #3489).
         if (name !== "Memory" && typeof answer?.error === "string") failure += escapeTerminalText(`: ${answer.error}${typeof answer.field === "string" ? ` (${answer.field})` : ""}`);
+        if (answer?.error === "skill_source_not_durable") failure += "; the server does not accept a source in a temporary directory: assign the skill again from a durable source";
+        // After a redirect, a 409, a 5xx or no answer it is not known what is stored: a 409 can follow a write that was stored.
+        if (name === "Agent" || (status! >= 400 && status! < 500 && status !== 409)) notReadBack.add(row);
         if (name === "Agent") {
-          failedAgents.add(row.id);
           if (status === 404 || status === 409 || answer?.error === "agent_write_unavailable") failure += "; the agent may have changed while the restore ran, run the restore again";
           else if (answer?.error === "write_outcome_unknown") failure += "; whether it was written is not known, run the restore again; if it says the same, restart the server first";
           if (mode === "merge" && (creates || status === 400 || status === 403 || status === 404)) {
@@ -702,7 +714,7 @@ addAdminPassOptions(
 
     for (const { name, rows } of collections) {
       for (const row of rows) {
-        if (name === "Agent" ? failedAgents.has(row.id) : refusedPrincipals.has(String(row.agentId))) continue;
+        if (notReadBack.has(row) || (name !== "Agent" && refusedPrincipals.has(String(row.agentId)))) continue;
         const path = `/${name}/${encodeRecordId(row.id)}`;
         let status: number | undefined;
         let restored: any;
@@ -731,12 +743,13 @@ addAdminPassOptions(
           continue;
         }
         // Report mismatched field names without mismatched content values.
-        const mismatched = comparePreservedFields(name, name === "Agent" ? agentRow(row) : row, restored);
+        const mismatched = comparePreservedFields(name, name === "Agent" ? agentRow(row) : storedAs.get(row) ?? row, restored);
         if (mismatched.length > 0) {
           failures.push(`${label(name, row)}: GET verification failed (field mismatch: ${mismatched.join(", ")})`);
-        }
+        } else if (storedAs.get(row)) redacted.push(row);
       }
     }
+    sayRedacted();
     if (failures.length + leftOut.length > 0) { fail(); return; }
     const agentCount = agents.length - otherKey.length;
     const memoryCount = memories.length;

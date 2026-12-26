@@ -308,10 +308,7 @@ describe("an archive without a sidecar restores through legacy admission (#2664)
     const restored = await runCli(["restore", archive, "--url", harper.httpURL], home, { FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OPS_PORT: opsPort });
     expect(restored.code).toBe(1);
     expect(restored.stdout).not.toContain("Restore complete");
-    expect(restored.stderr.trimEnd().split("\n").sort()).toEqual([
-      `Error: Memory ${PROMOTED_ID} (agent ${AGENT_ID}): GET failed (HTTP 404): verification failed`,
-      `Error: Memory ${PROMOTED_ID} (agent ${AGENT_ID}): PUT failed (HTTP 403)`,
-    ].sort());
+    expect(restored.stderr.trimEnd().split("\n")).toEqual([`Error: Memory ${PROMOTED_ID} (agent ${AGENT_ID}): PUT failed (HTTP 403)`]);
     expect(await row("Memory", PROMOTED_ID)).toBeUndefined();
     expect(await row("Memory", MEMORY_ID)).toMatchObject({ content: "An ordinary note kept across backup and restore" });
     expect(await row("Soul", SOUL_ID)).toMatchObject({ value: "The agent that the restore round trip brings back" });
