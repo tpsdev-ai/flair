@@ -376,8 +376,8 @@ Then ask the service manager.
 `launchctl print gui/$(id -u)/dev.flair.federation.sync` on macOS answers
 `Could not find service` when the driver is gone, and
 `systemctl --user is-active flair-federation-sync.timer` on Linux answers `inactive`
-or `failed`. Go on only then. Leave the driver of another Flair installation running
-only if it does not sync this instance.
+or `failed`. Go on only then, with one exception: leave the driver of another Flair
+installation running if it does not sync this instance.
 
 To start the driver again, give `flair federation sync enable` the options you
 noted: `--interval`, `--target` and `--admin-pass-file`. Leave out an empty target,
