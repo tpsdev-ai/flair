@@ -349,7 +349,8 @@ describe.skipIf(NPM_ABSENT)(
         expect(problems).toContain(BUNDLE_A);
         expect(problems).toContain("installed version 1.0.0");
         expect(problems).toContain("reviewed at 1.0.1");
-        expect(check(listed, "bundle-a", BUNDLE_A, "1.0.0", { version: ["1.0.0", "2.0.0"] })).toEqual([]);
+        const spare = check(listed, "bundle-a", BUNDLE_A, "1.0.0", { version: ["1.0.0", "2.0.0"] }).join("\n");
+        expect(spare).toContain("lists version 2.0.0, but the copies npm audit reports are at 1.0.0");
         const arrayProblems = check(listed, "bundle-a", BUNDLE_A, "1.0.0", { version: ["1.0.1", "2.0.0"] }).join("\n");
         expect(arrayProblems).toContain("reviewed at 1.0.1 or 2.0.0");
       },

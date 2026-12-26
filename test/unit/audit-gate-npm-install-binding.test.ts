@@ -909,6 +909,13 @@ describe("the npm-install binding predicate is deny-by-default", () => {
     });
     expect(oneElementArray).toContain("at least two distinct exact versions");
 
+    const rangeInArray = problemsFor({
+      ...npmEntry(SUBJECTS[0]!),
+      class: "vendor-pinned",
+      version: ["7.5.24", "^7.5.25"],
+    });
+    expect(rangeInArray).toContain("must declare exact versions");
+
     const dupArray = problemsFor({
       ...npmEntry(SUBJECTS[0]!),
       class: "vendor-pinned",

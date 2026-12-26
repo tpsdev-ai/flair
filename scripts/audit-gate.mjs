@@ -1658,6 +1658,7 @@ function harperHoistedVersion(npmPrefix, pkg, node) {
  * shrinkwrap pin or bundle evidence. A hoisted top-level node requires the
  * entry's `hoistedNode` and the exact-pin evidence in `harperHoistedVersion`.
  * Other node paths and empty node lists block the gate.
+ * When the entry has a `version`, the reported copies must be at exactly the versions it lists.
  */
 export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
   const nodes = adv.nodes;
@@ -1744,6 +1745,17 @@ export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
         : "Without npm-shrinkwrap.json in harper, restore a readable installed package.json, a consumer package-lock that marks the node inBundle, and a harper package.json whose bundleDependencies (true for all of its dependencies) names the node's top-level package or a package whose dependency closure contains it, then rerun the gate.";
       problems.push(
         `${adv.ghsa} (${adv.package}): cannot verify node ${JSON.stringify(node)} against harper's npm-shrinkwrap.json or its bundleDependencies listing: ${e.message}. ${remedy}`,
+      );
+    }
+  }
+  // The list must match in both directions: a version no reported copy has was not reviewed here.
+  if (reviewed !== null && problems.length === 0) {
+    const installed = new Set(nodes.map((node) => JSON.parse(readFileSync(join(npmPrefix, node, "package.json"), "utf8")).version));
+    const absent = reviewed.filter((version) => !installed.has(version));
+    if (absent.length > 0) {
+      problems.push(
+        `${adv.ghsa} (${adv.package}): the allowlist entry lists version ${absent.join(", ")}, but the copies npm audit reports are at ${[...installed].join(", ")}. ` +
+          `List in "version" exactly the versions of the reported copies the entry was reviewed at.`,
       );
     }
   }

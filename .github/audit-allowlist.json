@@ -108,7 +108,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "3.1.0",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 3.1.0 is in this advisory's affected range (>=3.0.0 <=3.1.3). Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-09-03",
       "expires": "2027-01-16",
@@ -130,7 +133,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "3.1.0",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 3.1.0 is in this advisory's affected range (>=3.0.0 <3.1.5). Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-09-03",
       "expires": "2027-01-16",
@@ -152,7 +158,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "3.1.0",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 3.1.0 is in this advisory's affected range (>=3.0.0 <=3.1.0). Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-09-03",
       "expires": "2027-01-16",
@@ -174,7 +183,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "3.1.0",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 3.1.0 is in this advisory's affected range (>=3.0.0 <3.1.3). Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-09-03",
       "expires": "2027-01-16",
@@ -196,7 +208,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "3.1.0",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 3.1.0 is in this advisory's affected range (>=3.0.0 <=3.1.1). Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-09-03",
       "expires": "2027-01-16",
@@ -218,7 +233,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "3.1.0",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 3.1.0 is in this advisory's affected range (>=3.0.0 <3.1.6). Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-09-03",
       "expires": "2027-01-16",
@@ -240,7 +258,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "3.1.0",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 3.1.0 is in this advisory's affected range (>=3.0.0 <3.1.6). Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-09-03",
       "expires": "2027-01-16",
@@ -262,7 +283,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "3.1.0",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 3.1.0 is in this advisory's affected range (>=3.0.0 <3.1.7). Re-checked 2026-11-17: the npm-install observation still resolves fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri, and harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-09-28",
       "expires": "2027-01-16",
@@ -284,7 +308,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "3.1.0",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 3.1.0 is in this advisory's affected range (>=3.0.0 <3.1.8). Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-09-30",
       "expires": "2027-01-16",
@@ -702,7 +729,10 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> fast-uri",
-      "version": "4.2.1",
+      "version": [
+        "3.1.0",
+        "4.2.1"
+      ],
       "reason": "Renewed 2026-11-01 after re-reading against harper 5.3.1, the version flair pinned (package.json:69), and harper 5.3.5, npm's latest harper on 2026-11-01. harper 5.3.1's npm-shrinkwrap pins fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair, and npm honours those pins over root overrides; harper 5.3.5 ships no npm-shrinkwrap.json, but its bundled tree carries the same 3.1.0 and 4.2.1. Fixed releases (3.1.9 on 3.x, 4.2.3 on 4.x) are inside the ranges the packages that pull each copy declare (^3.0.0 and ^3.0.1 for the 3.x copy, ^4.0.0 for the 4.x copy), but npm installs carry harper's pins. flair's own lockfile resolves a single fixed copy (the root override fast-uri 4.2.3). flair does not import fast-uri. Of harper's two copies, only 4.2.1 is in this advisory's affected range (>=4.0.1 <4.2.3). Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles fast-uri 3.1.0 and 4.2.1. Re-read 2026-11-18: flair now pins harper 5.3.6 (package.json:69), which ships no npm-shrinkwrap.json; its bundled tree carries fast-uri 3.1.0 at node_modules/harper/node_modules/fast-uri and 4.2.1 at node_modules/harper/node_modules/fastify/node_modules/fast-json-stringify/node_modules/fast-uri in an npm install of flair.",
       "added": "2026-10-24",
       "expires": "2027-01-16",
@@ -1061,7 +1091,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> ws",
       "version": "8.22.1",
-      "reason": "An npm install of flair resolves ws 8.21.3 at node_modules/ws, pulled by harper 5.3.6's exact dependency on ws 8.21.3. 8.21.3 is in this advisory's affected range (>=8.0.0 <8.23.0).",
+      "reason": "An npm install of flair resolves ws 8.22.1 at node_modules/ws, pulled by harper 5.4.6's exact dependency on ws 8.22.1. 8.22.1 is in this advisory's affected range (>=8.0.0 <8.23.0).",
       "added": "2026-12-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves ws outside this advisory's affected range (>=8.0.0 <8.23.0), or flair stops depending on harper.",
