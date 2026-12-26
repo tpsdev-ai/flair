@@ -895,6 +895,14 @@ describe("the npm-install binding predicate is deny-by-default", () => {
     expect(withoutVersion).toContain('must declare the exact "version"');
     expect(withoutVersion).not.toContain("exactly one dependency chain");
 
+    const twoSourcesWithoutVersion = problemsFor({
+      ...npmEntry(SUBJECTS[0]!),
+      class: "vendor-pinned",
+      sources: ["npm-install", "npm-install-mcp"],
+      version: undefined,
+    });
+    expect(twoSourcesWithoutVersion).toContain('must declare the exact "version"');
+
     const rangeVersion = problemsFor({
       ...npmEntry(SUBJECTS[0]!),
       class: "vendor-pinned",

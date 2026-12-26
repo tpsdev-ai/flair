@@ -66,6 +66,10 @@
  *      audit reports must be the node it resolves to, and the resolved advisory
  *      node's package-lock row and installed package.json must both state that
  *      version. Any disagreement blocks.
+ *   6e. NPM-INSTALL VERSION — a vendor-pinned npm-install exception states in
+ *      `version` the exact version it was reviewed at, or a list of at least
+ *      two. Every copy npm audit reports must be at a stated version, and every
+ *      stated version must occur on a reported copy. Any disagreement blocks.
  *   7. FIXABILITY DRIFT — entries claiming `no-patch-published` are re-checked
  *      against the registry. If a patched version has since shipped, the stated
  *      justification is false and the entry BLOCKS.
@@ -1748,7 +1752,7 @@ export function vendorPinnedNodeProblems(adv, npmPrefix, entry = undefined) {
       );
     }
   }
-  // The list must match in both directions: a version no reported copy has was not reviewed here.
+  // Every listed version must occur on at least one reported copy.
   if (reviewed !== null && problems.length === 0) {
     const installed = new Set(nodes.map((node) => JSON.parse(readFileSync(join(npmPrefix, node, "package.json"), "utf8")).version));
     const absent = reviewed.filter((version) => !installed.has(version));

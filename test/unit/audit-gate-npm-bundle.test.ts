@@ -366,6 +366,8 @@ describe.skipIf(NPM_ABSENT)(
         expect(problems).toContain(DEP_H);
         expect(problems).toContain("resolves version 1.0.0");
         expect(problems).toContain("reviewed at 1.0.1");
+        const spare = check(hoisted, "dep-h", DEP_H, "1.0.0", { hoistedNode: DEP_H, version: ["1.0.0", "2.0.0"] }).join("\n");
+        expect(spare).toContain("lists version 2.0.0, but the copies npm audit reports are at 1.0.0");
       },
       CASE_BUDGET_MS,
     );

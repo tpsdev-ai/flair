@@ -328,10 +328,10 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> brace-expansion",
       "version": "5.0.4",
-      "reason": "Resolved inside harper's pinned npm-shrinkwrap, which npm honours over root overrides. The bun override (brace-expansion ^5.0.12) fixes it in bun.lock, but npm installs carry harper's pin. Retired when harper ships a shrinkwrap resolving brace-expansion >=5.0.9.",
+      "reason": "An npm install of flair resolves brace-expansion 5.0.4 at node_modules/harper/node_modules/brace-expansion, bundled by harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), which ships no npm-shrinkwrap.json; minimatch 10.2.4 (^5.0.2) pulls it. npm does not apply flair's overrides to a consumer's install. The root override (brace-expansion ^5.0.12) keeps bun.lock on the fixed 5.0.12. flair does not import brace-expansion.",
       "added": "2026-09-03",
       "expires": "2027-03-02",
-      "removeWhen": "harper ships a shrinkwrap resolving brace-expansion >=5.0.9"
+      "removeWhen": "flair moves to a harper release whose installed tree resolves brace-expansion outside this advisory's affected range (>=4.0.0 <5.0.5), whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper."
     },
     {
       "ghsa": "GHSA-jxxr-4gwj-5jf2",
@@ -344,10 +344,10 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> brace-expansion",
       "version": "5.0.4",
-      "reason": "Resolved inside harper's pinned npm-shrinkwrap, which npm honours over root overrides. The bun override (brace-expansion ^5.0.12) fixes it in bun.lock, but npm installs carry harper's pin. Retired when harper ships a shrinkwrap resolving brace-expansion >=5.0.9.",
+      "reason": "An npm install of flair resolves brace-expansion 5.0.4 at node_modules/harper/node_modules/brace-expansion, bundled by harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), which ships no npm-shrinkwrap.json; minimatch 10.2.4 (^5.0.2) pulls it. npm does not apply flair's overrides to a consumer's install. The root override (brace-expansion ^5.0.12) keeps bun.lock on the fixed 5.0.12. flair does not import brace-expansion.",
       "added": "2026-09-03",
       "expires": "2027-03-02",
-      "removeWhen": "harper ships a shrinkwrap resolving brace-expansion >=5.0.9"
+      "removeWhen": "flair moves to a harper release whose installed tree resolves brace-expansion outside this advisory's affected range (>=5.0.0 <5.0.6), whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper."
     },
     {
       "ghsa": "GHSA-3jxr-9vmj-r5cp",
@@ -470,10 +470,10 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> brace-expansion",
       "version": "5.0.4",
-      "reason": "Published 2026-09-29. Resolved inside harper's pinned npm-shrinkwrap (brace-expansion 5.0.4; harper 5.2.8, the version flair pins, through 5.3.0, the latest, all pin 5.0.4), which npm honours over root overrides. The bun override (brace-expansion ^5.0.12, raised for this advisory and GHSA-6j4f-fj2g-mc7p / GHSA-qhr7-859c-m2p7) keeps bun.lock on the fixed 5.0.12, but npm installs carry harper's pin. flair does not import brace-expansion; in an npm install of the flair package the only copy is harper's, reached through its @fastify/static -> glob -> minimatch. Same edge and same retirement path as the other brace-expansion entries, so it shares the expiry of the moderate ones.",
+      "reason": "Published 2026-09-29. An npm install of flair resolves brace-expansion 5.0.4 at node_modules/harper/node_modules/brace-expansion, bundled by harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), which ships no npm-shrinkwrap.json; minimatch 10.2.4 (^5.0.2) pulls it. npm does not apply flair's overrides to a consumer's install. The root override (brace-expansion ^5.0.12) keeps bun.lock on the fixed 5.0.12. flair does not import brace-expansion. Same edge and same retirement path as the other brace-expansion entries, so it shares the expiry of the moderate ones.",
       "added": "2026-09-30",
       "expires": "2027-03-02",
-      "removeWhen": "flair moves to a harper release whose shrinkwrap resolves brace-expansion >=5.0.12; no release through harper 5.3.0 does"
+      "removeWhen": "flair moves to a harper release whose installed tree resolves brace-expansion >=5.0.12, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper."
     },
     {
       "ghsa": "GHSA-c96f-x56v-gq3h",
@@ -508,10 +508,10 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> picomatch",
       "version": "2.3.1",
-      "reason": "Resolved inside harper's pinned npm-shrinkwrap (picomatch <2.3.2), which npm honours over root overrides. bun.lock resolves a fixed version, but npm installs carry harper's pin. Retired when harper ships a shrinkwrap resolving picomatch >=2.3.2.",
+      "reason": "An npm install of flair resolves picomatch 2.3.1 at node_modules/harper/node_modules/picomatch, bundled by harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), which ships no npm-shrinkwrap.json; micromatch 4.0.8 (^2.3.1) pulls it. npm does not apply flair's overrides to a consumer's install. bun.lock resolves harper's copy to the fixed 2.3.2.",
       "added": "2026-09-03",
       "expires": "2027-03-02",
-      "removeWhen": "harper ships a shrinkwrap resolving picomatch >=2.3.2"
+      "removeWhen": "flair moves to a harper release whose installed tree resolves picomatch >=2.3.2, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper."
     },
     {
       "ghsa": "GHSA-c2c7-rcm5-vvqj",
@@ -657,7 +657,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "Replaces GHSA-86w9-cpqp-85rv, which GitHub withdrew on 2026-12-01 as a duplicate of this advisory (affected <=1.4.0, first patched 1.4.1); added and overCapApproval carry over from that entry. harper 5.3.6, the version flair pins (package.json:69), bundles node-forge at node_modules/harper/node_modules/node-forge in an npm install of flair. bun.lock resolves node-forge 1.4.4 through the root override. flair does not import node-forge.",
+      "reason": "Replaces GHSA-86w9-cpqp-85rv, which GitHub withdrew on 2026-12-01 as a duplicate of this advisory (affected <=1.4.0, first patched 1.4.1); added and overCapApproval carry over from that entry. harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), bundles node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. bun.lock resolves node-forge 1.4.4 through the root override. flair does not import node-forge.",
       "added": "2026-10-02",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
@@ -787,7 +787,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -809,7 +809,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -831,7 +831,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -853,7 +853,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -875,7 +875,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -897,7 +897,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -913,7 +913,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -929,7 +929,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -945,7 +945,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -961,7 +961,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -977,7 +977,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1059,7 +1059,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
-      "reason": "Added 2026-12-01. bun.lock resolves glob 13.0.6, pulled by harper's @fastify/static 9.3.0 (^13.0.0) and by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair. 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5), and so is 13.0.7, the newest 13.x release on 2026-12-01, so no newer 13.x release available on 2026-12-01 clears it. Patched releases exist (14.0.6 and later), and a root override could move bun.lock's copy to one, but those are outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob.",
+      "reason": "Added 2026-12-01, re-read 2026-12-26. bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static (10.1.12 in bun.lock, ^14.0.0). 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5); 14.0.9 is not. 13.0.7, the newest 13.x release on 2026-12-01, is in the range too. Patched releases exist (14.0.6 and later), and a root override could move the 13.0.6 copy to one, but those are outside pi-coding-agent's exact pin. Deferred to a separate, test-gated dependency PR. flair does not import glob.",
       "added": "2026-12-01",
       "expires": "2027-01-16",
       "removeWhen": "A dependency PR moves bun.lock's glob to a release outside this advisory's affected range (>=13.0.5 <=14.0.5) with its dependents tested, or every bun.lock dependent declares a patched glob range."
@@ -1075,7 +1075,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob",
       "version": "13.0.6",
-      "reason": "Added 2026-12-01. harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries glob 13.0.6 at node_modules/harper/node_modules/glob in an npm install of flair (pulled by @fastify/static 9.3.0, ^13.0.0). 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5); the patched releases (14.0.6 and later) are outside @fastify/static's ^13.0.0. harper 5.4.2 and 5.4.3 also bundle glob 13.0.6. flair does not import glob.",
+      "reason": "Added 2026-12-01. harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries glob 13.0.6 at node_modules/harper/node_modules/glob in an npm install of flair (pulled by @fastify/static 10.1.7, ^13.0.0). 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5); the patched releases (14.0.6 and later) are outside @fastify/static's ^13.0.0. harper 5.4.2 and 5.4.3 also bundle glob 13.0.6. flair does not import glob.",
       "added": "2026-12-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves glob outside this advisory's affected range (>=13.0.5 <=14.0.5), whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper."
@@ -1206,7 +1206,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob -> minimatch",
       "version": "10.2.4",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), bundles minimatch 10.2.4 at node_modules/harper/node_modules/minimatch in an npm install of flair, pulled by glob 13.0.6 (^10.2.2). 10.2.4 is in this advisory's affected range (>=7.4.0 <=11.0.7).",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), bundles minimatch 10.2.4 at node_modules/harper/node_modules/minimatch in an npm install of flair, pulled by glob 13.0.6 (^10.2.2). 10.2.4 is in this advisory's affected range (>=7.4.0 <=11.0.7).",
       "added": "2026-12-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves minimatch outside this advisory's affected range (>=7.4.0 <=11.0.7), or flair stops depending on harper."
@@ -1238,7 +1238,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -1260,7 +1260,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
@@ -1282,7 +1282,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.3, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1298,7 +1298,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.3, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1314,7 +1314,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.3, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1330,7 +1330,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1346,7 +1346,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.3. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.3, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1362,7 +1362,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1378,7 +1378,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), ships no npm-shrinkwrap.json; its bundled tree carries node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. harper 5.3.1, which flair pinned before 5.3.6, pinned the same 1.4.0 in its npm-shrinkwrap. flair's own lockfile resolves the fixed release (the root override node-forge 1.4.4, inside harper's declared ^1.3.1, resolves 1.4.4 in bun.lock). harper 5.3.5, npm's latest harper on 2026-11-01, ships no npm-shrinkwrap.json, but its bundled tree carries the same node-forge 1.4.0. flair does not import node-forge. Fixed in 1.4.1. Re-checked 2026-11-17: harper 5.4.1, npm's latest on that date, still bundles node-forge 1.4.0.",
       "added": "2026-11-11",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0."
@@ -1394,7 +1394,7 @@
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> node-forge",
       "version": "1.4.0",
-      "reason": "harper 5.3.6, the version flair pins (package.json:69), bundles node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. 1.4.0 is in this advisory's affected range (<=1.4.3).",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69; re-read 2026-12-26), bundles node-forge 1.4.0 at node_modules/harper/node_modules/node-forge in an npm install of flair. 1.4.0 is in this advisory's affected range (<=1.4.3).",
       "added": "2026-12-01",
       "expires": "2027-01-16",
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge outside this advisory's affected range (<=1.4.3), or flair stops depending on harper."

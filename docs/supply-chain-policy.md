@@ -101,6 +101,7 @@ Both mechanisms independently forced a pass (`|| echo` made the shell exit 0, so
 | `package`, `severity` | re-verified against `bun audit` on every run; drift fails the gate |
 | `class` | `no-patch-published`, `vendor-pinned`, or `remediation-available` |
 | `introducedBy` | the dependency edge that pulls it in |
+| `version` | the exact version the entry was reviewed at; required on an entry for `npm-install` and on a `vendor-pinned` entry for another consumer install. For those entries, a reported copy at an unlisted version fails the gate. A `vendor-pinned` entry for `npm-install` may list several versions, and each must occur on a reported copy |
 | `reason` | why it cannot be fixed here, specifically |
 | `added`, `expires` | each must be a real calendar date. Lifetime is `expires − added`; `added` must be on or before its id's first history day: the earliest UTC day of a commit containing it with no prior occurrence in ancestry within the pinned lineage. Ids compare case-insensitively |
 | `overCapApproval` | an over-cap entry's approval: `approvedBy`, `reason`, `approvedOn` and `expires`. `approvedBy` records a name; the gate does not verify that name. Approval is reviewed in the PR |
