@@ -719,12 +719,12 @@ describe("formatEnableReport (flair#850 — no success headline before activatio
       const { lines, ok } = formatEnableReport(r, { probeLinger: () => { throw new Error("asked about lingering"); } });
       expect(ok).toBe(false);
       expect(lines[0]).toBe(`⚠️  Federation sync driver files written, but activation is not confirmed (${name})`);
+      expect(lines).toContain("   Check with: flair federation sync status");
       expect(lines).toContain("   The first run was not checked.");
       const text = lines.join("\n");
       for (const part of [
         "every 300s — not confirmed as scheduled (see below)",
         `Activation:  ${r.loadCommand.join(" ")} did not return within 30s`,
-        "The service manager can still finish the request. Check with: flair federation sync status",
         "FLAIR_BIN is /home/me/flair/dist/cli.js",
       ]) expect(text).toContain(part);
       expect(text.includes("stderr: Failed to connect to bus")).toBe(stderr !== "");

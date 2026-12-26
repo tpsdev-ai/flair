@@ -326,12 +326,13 @@ describe("verifyFirstRun (linux)", () => {
 
 describe("spawnReport: timedOut", () => {
   it.each([
-    ["prints before its time limit", "echo partial >&2\nexec /bin/sleep 5\n", 600, "partial\n", true],
+    ["prints before its time limit", "echo partial >&2\nexec /bin/sleep 5\n", 2_000, "partial\n", true],
     ["ends itself by a signal", "kill -TERM $$\n", 10_000, "", undefined],
   ] as const)("a real command that %s", (_state, script, limitMs, stderr, timedOut) => {
     const command = join(testRoot, "command");
-    writeFileSync(command, `#!/bin/sh\n${script}`, { mode: 0o755 });
-    const r = spawnReport([command], limitMs);
+    writeFileSync(command, script);
+    // Through /bin/sh: macOS can take longer than 0.6 s to start a script file directly.
+    const r = spawnReport(["/bin/sh", command], limitMs);
     expect(r.code).toBeNull();
     expect(r.stderr).toBe(stderr);
     expect(r.timedOut).toBe(timedOut);

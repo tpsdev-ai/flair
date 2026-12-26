@@ -886,7 +886,7 @@ export function formatEnableReport(
     lines.push(`   Activation:  ${r.loadCommand.join(" ")} ${lr.timedOut ? `did not return within ${SPAWN_TIMEOUT_MS / 1000}s` : `→ code ${lr.code}`}`);
     if (lr.stderr) lines.push(`     stderr: ${lr.stderr.trim()}`);
     if (lr.timedOut) {
-      lines.push("", `   The service manager can still finish the request. Check with: flair federation sync status`, `   The first run was not checked.`);
+      lines.push("", `   Check with: flair federation sync status`, `   The first run was not checked.`);
       appendFlairBinWarning(lines, r);
       return { lines, ok: false };
     }

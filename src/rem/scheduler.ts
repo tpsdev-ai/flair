@@ -414,7 +414,7 @@ export function formatEnableReport(r: EnableResult, input: EnableReportInput): F
     ];
     if (lr.stderr) lines.push(`     stderr: ${lr.stderr.trim()}`);
     if (lr.timedOut) {
-      lines.push("", `   The service manager can still finish the request. Check with: flair rem nightly status`, `   The first run was not checked.`);
+      lines.push("", `   Check with: flair rem nightly status`, `   The first run was not checked.`);
       appendFlairBinWarning(lines, r);
       return { lines, ok: false };
     }
