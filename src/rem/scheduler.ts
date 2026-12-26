@@ -144,7 +144,7 @@ export interface EnableResult {
   shimPath: string;
   schedulerPath: string;
   loadCommand: string[];
-  loadResult?: { code: number | null; stdout: string; stderr: string };
+  loadResult?: { code: number | null; stdout: string; stderr: string; timedOut?: boolean };
   /**
    * True ONLY when the service manager was observed to run the job once and
    * it exited 0 (#1231). formatEnableReport() refuses the success headline
@@ -404,15 +404,20 @@ export function formatEnableReport(r: EnableResult, input: EnableReportInput): F
   if (activationFailed) {
     const lr = r.loadResult!;
     const lines = [
-      `⚠️  REM nightly scheduler files written but NOT activated (${r.platform})`,
-      `   Schedule:    ${scheduleTime} local time — NOT scheduled (see below)`,
+      `⚠️  REM nightly scheduler files written${lr.timedOut ? ", but activation is not confirmed" : " but NOT activated"} (${r.platform})`,
+      `   Schedule:    ${scheduleTime} local time — ${lr.timedOut ? "not confirmed as scheduled" : "NOT scheduled"} (see below)`,
       `   Scheduler:   ${r.schedulerPath}`,
       `   Shim:        ${r.shimPath}`,
       `   Agent:       ${agentId}`,
       `   Flair URL:   ${flairUrl}`,
-      `   Activation:  ${r.loadCommand.join(" ")} → code ${lr.code}`,
+      `   Activation:  ${r.loadCommand.join(" ")} ${lr.timedOut ? `did not return within ${SPAWN_TIMEOUT_MS / 1000}s` : `→ code ${lr.code}`}`,
     ];
     if (lr.stderr) lines.push(`     stderr: ${lr.stderr.trim()}`);
+    if (lr.timedOut) {
+      lines.push("", `   The service manager can still finish the request. Check with: flair rem nightly status`, `   The first run was not checked.`);
+      appendFlairBinWarning(lines, r);
+      return { lines, ok: false };
+    }
     const lingerEnabled = input.lingerEnabled !== undefined
       ? input.lingerEnabled
       : (r.platform === "linux" ? (input.probeLinger ?? probeUserLingerEnabled)() : undefined);
@@ -452,7 +457,7 @@ export function formatEnableReport(r: EnableResult, input: EnableReportInput): F
         lines.push(`   Log tail (${fr.logPath}):`);
         for (const l of fr.stderrTail.split("\n")) lines.push(`     ${l}`);
       } else if (fr.logEmpty) {
-        lines.push(`   Log file ${fr.logPath} exists but is EMPTY — the run died before writing anything.`);
+        lines.push(`   Log file ${fr.logPath} ${fr.outcome === "timeout" ? "is still empty." : "exists but is EMPTY — the run died before writing anything."}`);
       } else {
         lines.push(`   No log file at ${fr.logPath}.`);
       }

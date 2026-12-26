@@ -49,6 +49,8 @@ export interface SpawnReport {
   stdout: string;
   stderr: string;
   commandMissing?: boolean;
+  /** `spawnSync` reported `ETIMEDOUT`. */
+  timedOut?: boolean;
 }
 
 export function detectPlatform(label: string, override?: SchedulerPlatform): SchedulerPlatform {
@@ -74,6 +76,7 @@ export function spawnReport(cmd: string[], timeoutMs: number = SPAWN_TIMEOUT_MS)
     stdout: r.stdout?.toString("utf-8") ?? "",
     stderr: r.stderr?.toString("utf-8") ?? "",
     ...((r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" ? { commandMissing: true } : {}),
+    ...((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ? { timedOut: true } : {}),
   };
 }
 
@@ -1014,7 +1017,8 @@ export function verifyFirstRun(opts: VerifyFirstRunOpts): FirstRunVerification {
   if (!unit) throw new Error("verifyFirstRun: linuxServiceUnit is required on linux");
   const startCmd = ["systemctl", "--user", "start", unit];
   const start = run(startCmd, budgetMs);
-  if (spawnedNothing(start)) {
+  // Silence at the time limit is not a missing command (flair#3630).
+  if (!start.timedOut && spawnedNothing(start)) {
     return finish("manager-unavailable", null, `systemctl could not be run (${startCmd.join(" ")})`);
   }
   if (NO_USER_BUS.test(start.stderr)) {

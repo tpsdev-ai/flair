@@ -84,6 +84,7 @@ import {
   resolveFlairBin,
   formatFlairBinWarning,
   verifyFirstRun,
+  SPAWN_TIMEOUT_MS,
   probeUserLingerEnabled,
   askServiceManager,
   launchdDomain,
@@ -194,7 +195,7 @@ export interface EnableResult {
   schedulerPath: string;
   intervalSeconds: number;
   loadCommand: string[];
-  loadResult?: { code: number | null; stdout: string; stderr: string };
+  loadResult?: { code: number | null; stdout: string; stderr: string; timedOut?: boolean };
   /**
    * True ONLY when the service manager was observed to run the job once and
    * it exited 0 (#1231). formatEnableReport() refuses the success headline
@@ -875,15 +876,20 @@ export function formatEnableReport(
   if (activationFailed) {
     const lr = r.loadResult!;
     const lines = [
-      `⚠️  Federation sync driver files written but NOT activated (${r.platform})`,
-      `   Interval:    every ${r.intervalSeconds}s — NOT scheduled (see below)`,
+      `⚠️  Federation sync driver files written${lr.timedOut ? ", but activation is not confirmed" : " but NOT activated"} (${r.platform})`,
+      `   Interval:    every ${r.intervalSeconds}s — ${lr.timedOut ? "not confirmed as scheduled" : "NOT scheduled"} (see below)`,
       `   Scheduler:   ${r.schedulerPath}`,
       `   Shim:        ${r.shimPath}`,
       credLine,
     ];
     if (input.target) lines.push(`   Target:      ${input.target}`);
-    lines.push(`   Activation:  ${r.loadCommand.join(" ")} → code ${lr.code}`);
+    lines.push(`   Activation:  ${r.loadCommand.join(" ")} ${lr.timedOut ? `did not return within ${SPAWN_TIMEOUT_MS / 1000}s` : `→ code ${lr.code}`}`);
     if (lr.stderr) lines.push(`     stderr: ${lr.stderr.trim()}`);
+    if (lr.timedOut) {
+      lines.push("", `   The service manager can still finish the request. Check with: flair federation sync status`, `   The first run was not checked.`);
+      appendFlairBinWarning(lines, r);
+      return { lines, ok: false };
+    }
     const lingerEnabled = input.lingerEnabled !== undefined
       ? input.lingerEnabled
       : (r.platform === "linux" ? (input.probeLinger ?? probeUserLingerEnabled)() : undefined);
@@ -926,7 +932,7 @@ export function formatEnableReport(
         lines.push(`   Log tail (${fr.logPath}):`);
         for (const l of fr.stderrTail.split("\n")) lines.push(`     ${l}`);
       } else if (fr.logEmpty) {
-        lines.push(`   Log file ${fr.logPath} exists but is EMPTY — the run died before writing anything.`);
+        lines.push(`   Log file ${fr.logPath} ${fr.outcome === "timeout" ? "is still empty." : "exists but is EMPTY — the run died before writing anything."}`);
       } else {
         lines.push(`   No log file at ${fr.logPath}.`);
       }

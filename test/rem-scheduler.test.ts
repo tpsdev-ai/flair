@@ -455,14 +455,16 @@ describe("formatEnableReport (flair#850 — the core honesty fix)", () => {
     };
   }
 
+  /** As `enable` returns it: after a failed load command there is no first run. */
   function baseEnableResult(overrides: Partial<EnableResult> = {}): EnableResult {
+    const loadFailed = !!overrides.loadResult && overrides.loadResult.code !== 0;
     return {
       platform: "linux",
       shimPath: "/home/test/.flair/bin/flair-rem-nightly",
       schedulerPath: "/home/test/.config/systemd/user/flair-rem-nightly.timer",
       loadCommand: ["systemctl", "--user", "enable", "--now", "flair-rem-nightly.timer"],
-      firstRunVerified: true,
-      firstRun: verifiedRun(),
+      firstRunVerified: !loadFailed,
+      firstRun: loadFailed ? undefined : verifiedRun(),
       ...overrides,
     };
   }
@@ -542,11 +544,41 @@ describe("formatEnableReport (flair#850 — the core honesty fix)", () => {
     expect(text).toContain("Failed to connect to bus");
   });
 
-  it("FAILURE PATH: treats a null exit code (timeout/killed) as failure too", () => {
-    const r = baseEnableResult({ loadResult: { code: null, stdout: "", stderr: "" } });
-    const { ok } = formatEnableReport(r, reportInput);
-    expect(ok).toBe(false);
-  });
+  const PLIST = "/home/test/Library/LaunchAgents/dev.flair.rem.nightly.plist";
+  const onDarwin = { platform: "darwin" as const, schedulerPath: PLIST, loadCommand: ["launchctl", "bootstrap", "gui/501", PLIST] };
+
+  for (const [name, over] of [["linux", {}], ["darwin", onDarwin]] as const) {
+    for (const stderr of ["", "it did not work\n"]) {
+      it.each([null, 1])(`FAILURE PATH: a failed load command (code %p) is reported as NOT scheduled (${name}, stderr ${JSON.stringify(stderr)})`, (code) => {
+        const r = baseEnableResult({ ...over, loadResult: { code, stdout: "", stderr } });
+        const { lines, ok } = formatEnableReport(r, { ...reportInput, lingerEnabled: null });
+        expect(ok).toBe(false);
+        expect(lines[0]).toBe(`⚠️  REM nightly scheduler files written but NOT activated (${name})`);
+        const text = lines.join("\n");
+        for (const part of ["03:00 local time — NOT scheduled (see below)", `→ code ${code}`,
+          "Re-run the activation command above manually", "Nothing is scheduled until activation succeeds."]) expect(text).toContain(part);
+        expect(text.includes("stderr: it did not work")).toBe(stderr !== "");
+        expect(text).not.toMatch(/not confirmed|→ ok|first run/i);
+      });
+    }
+
+    it.each(["", "Failed to connect to bus\n"])(`a load command over its time limit: not confirmed as scheduled, and no remedy for a missing user bus (${name}, stderr %p)`, (stderr) => {
+      const r = baseEnableResult({ ...over, loadResult: { code: null, stdout: "", stderr, timedOut: true }, flairBin: "/home/me/flair/dist/cli.js", flairBinCanonical: false });
+      const { lines, ok } = formatEnableReport(r, { ...reportInput, probeLinger: () => { throw new Error("asked about lingering"); } });
+      expect(ok).toBe(false);
+      expect(lines[0]).toBe(`⚠️  REM nightly scheduler files written, but activation is not confirmed (${name})`);
+      expect(lines).toContain("   The first run was not checked.");
+      const text = lines.join("\n");
+      for (const part of [
+        "03:00 local time — not confirmed as scheduled (see below)",
+        `Activation:  ${r.loadCommand.join(" ")} did not return within 30s`,
+        "The service manager can still finish the request. Check with: flair rem nightly status",
+        "FLAIR_BIN is /home/me/flair/dist/cli.js",
+      ]) expect(text).toContain(part);
+      expect(text.includes("stderr: Failed to connect to bus")).toBe(stderr !== "");
+      expect(text).not.toMatch(/NOT activated|NOT scheduled|Nothing is scheduled|code null|Re-run the activation|user session bus|→ ok|never verified/);
+    });
+  }
 
   it("FAILURE PATH on darwin: no invented remedy, but still reports NOT activated", () => {
     const r = baseEnableResult({
@@ -616,13 +648,16 @@ describe("formatEnableReport (flair#850 — the core honesty fix)", () => {
     const r = baseEnableResult({
       loadResult: { code: 0, stdout: "", stderr: "" },
       firstRunVerified: false,
-      firstRun: failedRun({ outcome: "timeout", exitCode: null }),
+      firstRun: failedRun({ outcome: "timeout", exitCode: null, logEmpty: true }),
     });
     const { lines, ok } = formatEnableReport(r, reportInput);
     const text = lines.join("\n");
     expect(ok).toBe(false);
     expect(text).not.toContain("✅ REM nightly scheduler enabled");
     expect(text).toContain("did not complete within 12s");
+    expect(text).toContain("still be going");
+    expect(text).toContain(`Log file ${LOG_PATH} is still empty.`);
+    expect(text).not.toContain("the run died");
   });
 
   it("#1231: service manager unreachable is its OWN state — remedy points at the manager, not the job", () => {
