@@ -50,6 +50,7 @@ import {
   type LoopbackEndpoint,
 } from "./instance-listener-proof.js";
 import type { AbsoluteToolIo } from "./listener-table.js";
+import { sendFetch } from "./long-request.js";
 
 /** Credential sources the intent rule admits as operator-supplied. */
 export const OPERATOR_SUPPLIED_SOURCES = ["--admin-pass", "--admin-pass-file", "Fabric provisioning"] as const;
@@ -225,7 +226,7 @@ export class InstanceGuardRefusal extends Error {
   }
 }
 
-/** Injectable seams for tests; production uses the global `fetch`, the absolute-path OS readers and `process.env`. */
+/** Injectable seams for tests; production uses `sendFetch` (long-request.ts), the absolute-path OS readers and `process.env`. */
 export interface GuardedInstanceFetchDeps {
   fetchImpl?: typeof fetch;
   io?: Partial<AbsoluteToolIo>;
@@ -301,7 +302,7 @@ export function createGuardedInstanceFetch(
       send.search = url.search;
     }
     // Never followed. "manual" returns the 3xx unfollowed, so a caller that
-    // refuses redirects can name the status (flair#2708); anything else fails on one.
+    // refuses redirects can name the status (flair#2708); so does a long request.
     return fetchImpl(send.href, { ...init, redirect: init?.redirect === "manual" ? "manual" : "error" });
   };
 }
@@ -328,8 +329,8 @@ export function commandInstanceGuard(source: AdminCredentialSource, destination:
   let guard = commandGuards.get(key);
   if (guard === undefined) {
     guard = createGuardedInstanceFetch(source, destination, {
-      // Read at send time, so a fetch a test installs after this guard exists is the one used.
-      fetchImpl: commandGuardDeps.fetchImpl ?? (((input: string | URL, init?: RequestInit) => globalThis.fetch(input, init)) as typeof fetch),
+      // For a short request, a fetch a test installs after this guard exists is the one used.
+      fetchImpl: commandGuardDeps.fetchImpl ?? (sendFetch as typeof fetch),
       io: commandGuardDeps.io,
       env: commandGuardDeps.env,
     });
