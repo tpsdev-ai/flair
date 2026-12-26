@@ -2,7 +2,8 @@
  * Restore compares archived Agent, Memory and Soul fields, excluding the server
  * stamps and derived fields below. This file imports nothing, so that the server
  * (resources/restored-skill.ts) can load it as well as the CLI. The CLI compares
- * through restore-verify.ts, which adds the rule for an Agent's `status`.
+ * through restore-verify.ts, which adds the rules for an Agent's `status` and for
+ * a Memory in which the server redacted text.
  *
  * Memory.put() (resources/Memory.ts):
  *   - excluded: `updatedAt`, `provenance`, and `instanceToken` (new on create,
@@ -42,7 +43,10 @@
  *
  * A Memory or Soul field is compared only when the archived row owns it;
  * conditional write transformations of compared fields still fail closed on a
- * mismatch.
+ * mismatch, except redacted text that the answer to the write reports
+ * (`redactedMemory` in restore-verify.ts): that text is then compared, and
+ * `contentHash`, `embedding` and `embeddingModel` are not if `content` or
+ * `trigger` was replaced.
  * `undefined` and `null` values compare equal; missing nested keys remain distinct;
  * objects compare with sorted keys;
  * arrays compare in order.

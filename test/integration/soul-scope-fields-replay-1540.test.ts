@@ -203,8 +203,6 @@ describe("flair restore refuses an archived Soul row that carries scope fields (
     expect(restored.stderr.trimEnd().split("\n").sort()).toEqual([
       `Error: Soul ${SCOPE_SOUL_ID} (agent ${AGENT}): PUT failed (HTTP 403): ${REFUSAL}`,
       `Error: Soul ${ADK_SOUL_ID} (agent ${AGENT}): PUT failed (HTTP 403): ${REFUSAL}`,
-      `Error: Soul ${SCOPE_SOUL_ID} (agent ${AGENT}): GET failed (HTTP 404): verification failed`,
-      `Error: Soul ${ADK_SOUL_ID} (agent ${AGENT}): GET failed (HTTP 404): verification failed`,
     ].sort());
 
     // The rest of the archive landed; neither refused row exists.

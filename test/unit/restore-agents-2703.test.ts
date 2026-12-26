@@ -318,6 +318,170 @@ describe("a Memory that the server marked with a write-back", () => {
   });
 });
 
+// flair#3600: the PUT and the read-back get canned answers here; what a real server answers is in the integration file.
+describe("a Memory in which the server redacted text", () => {
+  const SECRET = `ghp_${"c".repeat(24)}`;
+  const [plain] = owned("a").memories;
+  const old = { ...plain, id: "old", content: `Use ${SECRET}.`, trigger: "t", summary: null, type: "note", contentHash: "h1", embedding: [0.1], embeddingModel: "m1" };
+  const TEXT = "Use [redacted].";
+  const stored = { ...old, content: TEXT, contentHash: "h2", embedding: [0.2], embeddingModel: "m2" };
+  const LINE = "  Memories stored with redacted text, since the server replaces what looks like a secret (1): old";
+  const says = (more: Record<string, unknown>) => ({ id: "old", written: true, ...more });
+  const run = (put: unknown, back: unknown, flags: string[] = [], more: Answer[] = [], others: Row[] = []) => restore({
+    archived: [agent("a")], top: { memories: [plain, old, ...others] }, flags, answers: [{ on: "PUT /Memory/old", body: put }, { on: "GET /Memory/old", body: back }, ...more],
+  });
+  const named = (result: Awaited<ReturnType<typeof run>>) => result.stdout.split("\n").filter((line) => line.includes("redacted text"));
+  const quiet = (result: Awaited<ReturnType<typeof run>>) => {
+    for (const text of [SECRET, TEXT, "[redacted]", "invented"]) expect(result.stdout + result.errors.join("\n")).not.toContain(text);
+  };
+
+  for (const flags of [[], ["--replace"]]) {
+    test(`is named, and counts as restored: ${flags[0] ?? "merge"}`, async () => {
+      const result = await run(says({ redactedValues: 1, stored: { content: TEXT } }), stored, flags);
+      expect([result.code, result.errors, named(result)]).toEqual([0, [], [LINE]]);
+      expect(result.stdout).toMatch(/Memories restored\s+2\/2/);
+      quiet(result);
+    });
+  }
+
+  for (const [name, put, back, fields] of [
+    ["another field differs too", { redactedValues: 1, stored: { content: TEXT } }, { ...stored, type: "other" }, "type"],
+    ["the text here is not the one that the write reported", { redactedValues: 1, stored: { content: TEXT } }, { ...stored, content: "Use another." }, "content"],
+    ["the archived text is still here", { redactedValues: 1, stored: { content: TEXT } }, { ...stored, content: old.content }, "content"],
+    ["the write reported only a text that did not change", { redactedValues: 1, stored: { trigger: "t" } }, stored, "content, contentHash, embedding, embeddingModel"],
+    ["the write reported no changed text, and the archived text is here", { redactedValues: 1, stored: { trigger: "t" } }, { ...stored, content: old.content }, "contentHash, embedding, embeddingModel"],
+    ["the write reported fields that the archive has no text for", { redactedValues: 1, stored: { content: TEXT, summary: "invented", type: "invented" } }, { ...stored, summary: "invented", type: "invented" }, "type, summary"],
+    ["the write did not report the text", { redactedValues: 1 }, stored, "content, contentHash, embedding, embeddingModel"],
+    ["the write reported no redaction", { stored: { content: TEXT } }, stored, "content, contentHash, embedding, embeddingModel"],
+    ["the write reported zero redacted values", { redactedValues: 0, stored: { content: TEXT } }, stored, "content, contentHash, embedding, embeddingModel"],
+    ["the write reported a negative count", { redactedValues: -1, stored: { content: TEXT } }, stored, "content, contentHash, embedding, embeddingModel"],
+  ] as const) {
+    test(`is a mismatch when ${name}`, async () => {
+      const result = await run(says(put), back);
+      expect([result.code, result.errors, named(result)]).toEqual([1, [`Error: Memory old (agent a): GET verification failed (field mismatch: ${fields})`], []]);
+      quiet(result);
+    });
+  }
+
+  test("its hash and its vector are left out only if content or trigger was replaced", async () => {
+    const same = { contentHash: "h1", embedding: [0.1], embeddingModel: "m1" };
+    const other = { contentHash: "h2", embedding: [0.2], embeddingModel: "m2" };
+    for (const [field, vector, problem] of [["summary", same, ""], ["summary", other, "contentHash, embedding, embeddingModel"], ["trigger", other, ""], ["content", other, ""]] as const) {
+      const archived = { ...old, content: "plain", [field]: `Use ${SECRET}.` };
+      const result = await restore({
+        archived: [agent("a")], top: { memories: [archived] },
+        answers: [{ on: "PUT /Memory/old", body: says({ redactedValues: 1, stored: { content: "plain", trigger: "t", [field]: TEXT } }) }, { on: "GET /Memory/old", body: { ...archived, [field]: TEXT, ...vector } }],
+      });
+      expect([field, result.code, result.errors, named(result)]).toEqual(problem
+        ? [field, 1, [`Error: Memory old (agent a): GET verification failed (field mismatch: ${problem})`], []]
+        : [field, 0, [], [LINE]]);
+      quiet(result);
+    }
+  });
+
+  test("is named when all three texts are redacted, also when another row is refused", async () => {
+    const [secret, text] = [`Use ${SECRET}.`, { content: TEXT, summary: TEXT, trigger: TEXT }];
+    for (const [back, problem, line] of [
+      [{}, [], [LINE]],
+      [{ summary: secret, trigger: secret }, ["Error: Memory old (agent a): GET verification failed (field mismatch: trigger, summary)"], []],
+    ] as const) {
+      const result = await restore({
+        archived: [agent("a")], top: { souls: owned("a").souls, memories: [{ ...old, content: secret, summary: secret, trigger: secret }] },
+        answers: [{ on: "PUT /Soul/a%3Astyle", status: 403 }, { on: "PUT /Memory/old", body: says({ redactedValues: 3, stored: text }) }, { on: "GET /Memory/old", body: { ...stored, ...text, ...back } }],
+      });
+      expect([result.code, result.errors, named(result)]).toEqual([1, ["Error: Soul a:style (agent a): PUT failed (HTTP 403)", ...problem], [...line]]);
+      quiet(result);
+    }
+  });
+
+  test("two of them with different texts share one line", async () => {
+    const [second, text] = [{ ...old, id: "second", content: `Keep ${SECRET}.` }, "Keep [redacted]."];
+    const result = await run(says({ redactedValues: 1, stored: { content: TEXT } }), stored, [], [
+      { on: "PUT /Memory/second", body: { id: "second", written: true, redactedValues: 1, stored: { content: text } } }, { on: "GET /Memory/second", body: { ...stored, id: "second", content: text } },
+    ], [second]);
+    expect([result.code, result.errors, named(result)]).toEqual([0, [], [`${LINE.replace("(1)", "(2)")}, second`]]);
+    expect(result.stdout).toMatch(/Memories restored\s+3\/3/);
+    quiet(result);
+  });
+
+  test("is compared and named in the same way when it is written back after a failed DELETE", async () => {
+    const memories = [old, plain];
+    const redacts = { redactedValues: 1, stored: { content: TEXT } };
+    for (const [put, back, problem, line] of [
+      [redacts, stored, "", [LINE]],
+      [redacts, { ...stored, content: "Use another." }, "content", []],
+      [{ redactedValues: 1, stored: { trigger: "t" } }, { ...stored, content: old.content }, "contentHash, embedding, embeddingModel", []],
+      [redacts, { ...stored, content: old.content, type: "other" }, "content, type", []],
+      [{ redactedValues: 1, stored: { trigger: "t" } }, old, "", []],
+      [{}, stored, "content, contentHash, embedding, embeddingModel", []],
+    ] as const) {
+      const result = await restore({
+        archived: [agent("a")], top: { memories }, flags: ["--replace"],
+        answers: [{ on: "DELETE /Memory/a-m1", status: 500 }, { on: "PUT /Memory/old", body: says(put) }, { on: "GET /Memory/old", body: back }],
+      });
+      expect(result.code).toBe(1);
+      expect(result.errors).toEqual(["Error: a Memory DELETE failed; no Soul row was deleted.", "Error: Memory a-m1 (agent a): DELETE failed (HTTP 500)",
+        ...(problem ? [`Error: Memory old (agent a): could not be restored after a later DELETE failed: GET verification failed (field mismatch: ${problem})`] : [])]);
+      expect(named(result)).toEqual([...line]);
+      quiet(result);
+    }
+  });
+});
+
+describe("a Soul or a Memory whose write failed", () => {
+  const { souls: [soul], memories: [memory, later] } = owned("a");
+  const MODES = [[], ["--replace"]];
+  const changedRow = (table: string) => ({ error: "stored_row_changed", message: `${table} row did not match the expected state` });
+  const reads = (calls: Call[], path: string) => calls.filter((call) => call.method === "GET" && call.path === path).length;
+  for (const [table, row, path] of [["Soul", soul, "/Soul/a%3Astyle"], ["Memory", memory, "/Memory/a-m1"]] as const) {
+    test(`${table}: a refused one gives one line and is not read back`, async () => {
+      for (const flags of MODES) for (const status of [400, 403, 404, 409, 499]) {
+        const answers = [{ on: `PUT ${path}`, status, ...(status === 409 && { body: changedRow(table) }) }];
+        const result = await restore({ archived: [agent("a")], top: { souls: [soul], memories: [memory] }, flags, answers });
+        const said = status === 409 && table === "Soul" ? ": stored_row_changed" : "";
+        expect([result.code, result.errors]).toEqual([1, [`Error: ${table} ${row!.id} (agent a): PUT failed (HTTP ${status})${said}`]]);
+        expect(reads(result.calls, path)).toBe(0);
+      }
+    });
+
+    test(`${table}: after a 5xx, a redirect or no answer to an ordinary PUT it is read back`, async () => {
+      for (const flags of MODES) for (const [answer, said] of [
+        [{ status: 500 }, "PUT failed (HTTP 500)"],
+        [{ status: 503 }, "PUT failed (HTTP 503)"],
+        [{ error: "disconnected" }, "PUT failed (HTTP unavailable)"],
+        [{ status: 307, location: "https://elsewhere.invalid/" }, "PUT was answered with HTTP 307 redirect, which restore does not follow; no request was sent to the redirected location"],
+      ] as const) {
+        const result = await restore({ archived: [agent("a")], top: { souls: [soul], memories: [memory] }, flags, answers: [{ on: `PUT ${path}`, ...answer }] });
+        const label = `Error: ${table} ${row!.id} (agent a): `;
+        expect([result.code, result.errors]).toEqual([1, [label + said, `${label}GET failed (HTTP 404): verification failed`]]);
+        expect(reads(result.calls, path)).toBe(1);
+      }
+    });
+  }
+
+  test("a Memory that is refused when it is written back after a failed DELETE is named, and not read back", async () => {
+    const answers = [{ on: "DELETE /Memory/a-m2", status: 500 }, { on: "PUT /Memory/a-m1", status: 409, body: changedRow("Memory") }];
+    const result = await restore({ archived: [agent("a")], top: { souls: [soul], memories: [memory, later] }, flags: ["--replace"], answers });
+    expect([result.code, result.errors]).toEqual([1, ["Error: a Memory DELETE failed; no Soul row was deleted.", "Error: Memory a-m2 (agent a): DELETE failed (HTTP 500)",
+      "Error: Memory a-m1 (agent a): could not be restored after a later DELETE failed (PUT HTTP 409)"]]);
+    expect(reads(result.calls, "/Memory/a-m1")).toBe(0);
+  });
+
+  test("a skill assignment with a source that the server does not accept is named with what to do, without the source", async () => {
+    const assignment = { ...soul!, id: "a:skill-assignment", key: "skill-assignment", value: "a-skill", metadata: JSON.stringify({ source: "/tmp/old-place" }) };
+    for (const [error, more] of [
+      ["skill_source_not_durable", "; the server does not accept a source in a temporary directory: assign the skill again from a durable source"],
+      ["skill_opt_out_not_boolean", ""],
+    ]) {
+      const answers = [{ on: "PUT /Soul/a%3Askill-assignment", status: 400, body: { error, path: "/tmp/old-place", message: "skill source is not durable: /tmp/old-place" } }];
+      const result = await restore({ archived: [agent("a")], top: { souls: [assignment], memories: [] }, answers });
+      expect([result.code, result.errors]).toEqual([1, [`Error: Soul a:skill-assignment (agent a): PUT failed (HTTP 400): ${error}${more}`]]);
+      expect(result.stdout + result.errors.join("\n")).not.toContain("old-place");
+      expect(reads(result.calls, "/Soul/a%3Askill-assignment")).toBe(0);
+    }
+  });
+});
+
 describe("what is printed before the first write", () => {
   test("an id is escaped, and each line has its count", async () => {
     const id = "x\n  Becomes an administrator (1): y\u202e";

@@ -113,8 +113,8 @@ describe("restore confirms archived IDs (#2215)", () => {
     refused(result, "flint", "unavailable", "kern:soul", "403", "m2", "500", "m/1?#%", "404");
     expect(result.calls.filter(call => call.method === "PUT")).toHaveLength(6);
     // The two reads of each Agent before its write, and the per-record
-    // verification reads: five, since a failed Agent write is not read back.
-    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(9);
+    // verification reads: four, since a failed Agent write and a refused Soul write are not read back.
+    expect(result.calls.filter(call => call.method === "GET" && /^\/(Agent|Soul|Memory)\/.+/.test(call.path))).toHaveLength(8);
   });
 
   for (const collection of ["agents", "souls", "memories"]) {

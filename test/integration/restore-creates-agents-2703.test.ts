@@ -431,10 +431,7 @@ describe("the promotion fields of a Memory", () => {
     const refused = [row("p-verdict", verdict("text of p-verdict")), row("p-status", { ...none, promotionStatus: "approved" })];
     const result = await restore(writeArchive({ agents: [owner], memories: [...refused, row("p-none", none), row("p-absent", {})] }));
     expect(result.code).toBe(1);
-    expect(result.stderr.split("\n").filter(Boolean)).toEqual([
-      ...refused.map(({ id }) => `Error: Memory ${id} (agent p-owner): PUT failed (HTTP 403)`),
-      ...refused.map(({ id }) => `Error: Memory ${id} (agent p-owner): GET failed (HTTP 404): verification failed`),
-    ]);
+    expect(result.stderr.split("\n").filter(Boolean)).toEqual(refused.map(({ id }) => `Error: Memory ${id} (agent p-owner): PUT failed (HTTP 403)`));
     const stored = await rows(target, "Memory");
     expect(["p-verdict", "p-status", "p-none", "p-absent"].map((id) => stored.get(id)?.usageCount)).toEqual([undefined, undefined, 1, 1]);
   }, 120_000);
@@ -454,6 +451,48 @@ describe("the promotion fields of a Memory", () => {
     expect((await restore(path, "--replace")).code).toBe(0);
     expect(await promotion("v-same")).toEqual({ content: "promoted", ...none });
   }, 120_000);
+});
+
+// flair#3600: rows of an older shape, stored through the operations API, backed up and restored into the same instance.
+describe("a row that the server no longer stores as it is", () => {
+  const backup = async (name: string): Promise<[string, Row]> => {
+    const path = join(scratch, name);
+    const made = await flair("backup", "--url", source.httpURL, "--ops-target", source.opsURL, "--admin-pass-file", passFile(source), "--output", path);
+    expect(made.code, made.stderr).toBe(0);
+    return [path, JSON.parse(readFileSync(path, "utf8"))];
+  };
+  const into = (path: string, ...flags: string[]) => flair("restore", path, "--url", source.httpURL, "--admin-pass-file", passFile(source), ...flags);
+
+  test("a Memory with a secret is stored with redacted text and named, and the restore ends with exit 0", async () => {
+    const secret = `ghp_${"c".repeat(24)}`;
+    const { embedding, embeddingModel } = (await rows(source, "Memory")).get("m-a-full")!;
+    const old: Row = { ...memory("a-full", `Use ${secret}.`), id: "m-old", type: "note", embedding, embeddingModel };
+    await insert(source, "Memory", old);
+    const [path, content] = await backup("with-secret.json");
+    expect(content.memories.find(({ id }: Row) => id === old.id)).toMatchObject(old);
+    for (const flags of [[], ["--replace"]]) {
+      const result = await into(path, ...flags);
+      expect([result.code, result.stderr]).toEqual([0, ""]);
+      expect(plan(result.stdout)).toEqual(["Memories stored with redacted text, since the server replaces what looks like a secret (1): m-old"]);
+      expect(result.stdout).not.toContain(secret);
+      const stored = (await rows(source, "Memory")).get(old.id)!;
+      expect([stored.content, stored.type, stored.embedding.length]).toEqual(["Use [redacted].", "note", embedding.length]);
+      expect(stored.embedding).not.toEqual(embedding);
+    }
+  }, 180_000);
+
+  test("a skill assignment from a temporary directory is refused: one line says what to do, and it is not read back", async () => {
+    const id = "a-full:skill-assignment";
+    const place = "/tmp/an-old-skill";
+    await insert(source, "Soul", { ...soul("a-full", "a-skill"), id, key: "skill-assignment", metadata: JSON.stringify({ source: place }) });
+    const [path, content] = await backup("with-assignment.json");
+    expect(content.souls.map((row: Row) => row.id)).toContain(id);
+    const result = await into(path);
+    expect([result.code, result.stderr]).toEqual([1,
+      `Error: Soul ${id} (agent a-full): PUT failed (HTTP 400): skill_source_not_durable; the server does not accept a source in a temporary directory: assign the skill again from a durable source\n`]);
+    expect(result.stdout).not.toContain(place);
+    expect(result.requests.filter((request) => request.includes("skill-assignment"))).toEqual([`PUT /Soul/${encodeURIComponent(id)}`]);
+  }, 180_000);
 });
 
 describe("an agent that cannot be written", () => {
