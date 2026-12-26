@@ -560,7 +560,7 @@ describe("the fresh row and the caller's own authority under the key", () => {
     const admin = mkAgent("verb-fresh-admin");
     await seed(admin, { role: "admin", admin: true });
     for (const [change, body, status] of [
-      [{ role: "admin", admin: true }, { admin: false, publicKey: "body-key", createdAt: "1999-01-01T00:00:00.000Z", runtime: "ours" }, 204],
+      [{ role: "researcher" }, { admin: false, publicKey: "body-key", createdAt: "1999-01-01T00:00:00.000Z", runtime: "ours" }, 204],
       [{ kind: "surface" }, { runtime: "ours" }, 403],
       [{}, { kind: "no-such-kind", runtime: "ours" }, 400],
     ] as const) {
@@ -578,6 +578,36 @@ describe("the fresh row and the caller's own authority under the key", () => {
       expect(after).toMatchObject(Object.assign({ role: "agent", admin: false }, change, { publicKey: agent.publicKey, createdAt: "2026-01-02T03:04:05.000Z" }));
       expect(after?.runtime).toBe(status === 204 ? "ours" : "stored-runtime");
     }
+  }, 60_000);
+
+  test("an administrator's PATCH with admin: false alone, waiting while the agent is promoted, is refused 400 and the promotion stands", async () => {
+    const admin = mkAgent("verb-mismatch-admin");
+    await seed(admin, { role: "admin", admin: true });
+    const agent = mkAgent("verb-mismatch");
+    await seed(agent);
+    clearPoint(PATCH_PRE);
+    armPoint(PATCH_PRE);
+    const pending = patch(`/Agent/${agent.id}`, { admin: false, runtime: "ours" }, admin);
+    expect(await waitFor(marker(`paused.${PATCH_PRE}`), 20_000), "the PATCH never paused before the key").not.toBeNull();
+    await adminOp({ operation: "update", database: "flair", table: "Agent", records: [{ id: agent.id, role: "admin", admin: true }] });
+    const promoted = await rowIn(agent.id);
+    writeFileSync(marker(`go.${PATCH_PRE}`), "");
+    const res = await pending;
+    expect(res.status, res.text.slice(0, 300)).toBe(400);
+    expect(JSON.parse(res.text).error).toBe("agent_role_mismatch");
+    expect(promoted?.role).toBe("admin");
+    expect(await rowIn(agent.id), "the row as the promotion left it").toEqual(promoted);
+  }, 60_000);
+
+  test("a trusted internal PATCH: admin: false alone on an admin role is refused 400, and another role ends it", async () => {
+    const agent = mkAgent("verb-internal-role");
+    await seed(agent, { role: "admin", admin: true });
+    const before = await rowIn(agent.id);
+    expect(await run({ op: "internal", id: agent.id, data: { admin: false, runtime: "ours" } })).toEqual({ refused: 400, error: "agent_role_mismatch" });
+    expect(before?.role).toBe("admin");
+    expect(await rowIn(agent.id), "nothing was stored").toEqual(before);
+    expect(await run({ op: "internal", id: agent.id, data: { role: "researcher" } })).toEqual({ refused: null });
+    expect(await rowIn(agent.id)).toMatchObject({ role: "researcher", admin: false });
   }, 60_000);
 
   test("a grant that commits while a non-administrator waits adds no rights: role plus admin:false is refused 403", async () => {

@@ -1,6 +1,6 @@
 import { databases } from "harper";
 import { resolveAgentAuth, allowVerified, allowAdmin } from "./agent-auth.js";
-import { agentIsAdmin, agentRecordIsAdmin, reconcileAdminFields } from "./agent-admin.js";
+import { agentIsAdmin, agentRecordIsAdmin, patchedAdminFields, reconcileAdminFields } from "./agent-admin.js";
 import { admitPrincipalWrite, statusWriteRefusal, writeIncludesStatus } from "./agent-status-guard.js";
 import { applyFederationBookkeeping, applyOriginatorInstanceId, dropClientFederationBookkeeping, idTargetMismatchDenial, resolveStoredRow, stampOriginatorOnCreate } from "./originator-instance.js";
 import { currentInstanceId, localInstanceId } from "./instance-identity.js";
@@ -319,10 +319,10 @@ export class Agent extends (databases as any).flair.Agent {
     // the `admin` mirror: the role of the row read above, against the role
     // that row would have once the body is merged onto it and reconciled
     // (reconcileAdminFields turns `admin: true` into `role: "admin"`), which is
-    // how patch() reconciles. An ordinary self-update that names neither field
-    // is unaffected, and a write whose reconciled role keeps the read row's
-    // authority is admitted. For a change an administrator commits after this
-    // read, see patch().
+    // how patch() reconciles for such a caller. An ordinary self-update that
+    // names neither field is unaffected, and a write whose reconciled role keeps
+    // the read row's authority is admitted. For a change an administrator commits
+    // after this read, see patch().
     const touchesPrivilegeFields =
       content != null && typeof content === "object" && ("role" in content || "admin" in content);
     if (touchesPrivilegeFields) {
@@ -677,13 +677,21 @@ export class Agent extends (databases as any).flair.Agent {
           const createRefusal = patchCreateRefusal("Agent", effective);
           if (createRefusal) throw createRefusal;
         }
-        // A partial update must not be able to leave the record's two admin
-        // fields disagreeing, so reconcile against the MERGED result rather than
-        // the patch alone — patching only `role` has to carry the mirror with it.
+        // A PATCH that names one of the record's two admin fields reconciles them: for
+        // an administrator or a trusted internal call `role` decides
+        // (flair#3607), any other caller is reconciled against the MERGED result,
+        // as in its check above.
         if ("role" in content || "admin" in content) {
-          const merged = reconcileAdminFields({ ...(fresh.row ?? {}), ...content });
-          content.role = merged.role;
-          content.admin = merged.admin;
+          const fields = admitsAgentAdmin(effective)
+            ? patchedAdminFields(fresh.row, content)
+            : reconcileAdminFields({ ...(fresh.row ?? {}), ...content });
+          if (!fields) {
+            const refusal = new AgentWriteRefusal("agent_role_mismatch", 400,
+              "`admin` does not fit the `role` this PATCH would leave; send the `role` the record should have, without `admin`");
+            return { kind: "refused" as const, response: refusal.response() };
+          }
+          content.role = fields.role;
+          content.admin = fields.admin;
         }
         // Immutable fields, matching put().
         delete content.createdAt;
