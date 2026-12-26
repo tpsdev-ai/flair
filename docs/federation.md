@@ -339,8 +339,8 @@ Choose the command by the result you need:
 
 - **The id must never sign in here again:** run `flair principal disable <id>`
   and do not remove the agent. A sync does not change the stored status: a
-  record that would is skipped whole as `agent_status_not_federated`. A restore
-  does not re-enable it either: `flair restore` keeps a disabled agent disabled. A
+  record that would change it is skipped whole as `agent_status_not_federated`. A
+  restore does not re-enable it either: `flair restore` keeps a disabled agent disabled. A
   paired instance that already has the agent keeps its own status, so disable the
   agent on each instance where it must not sign in.
   Name the instance you mean: a local one with `--ops-port <port>`, its operations
@@ -399,9 +399,10 @@ non-empty home through a sync.
 
 No sync changes the key or home of an agent that is an administrator on the
 receiving instance, where its `role` is `"admin"` or `FLAIR_ADMIN_AGENTS` names
-its id, whoever the sender is. A record of its home that would is skipped whole
-as `agent_admin_identity_not_federated`, and the home's next sync does not send
-that record again; a record of another peer keeps `agent_identity_not_from_home`.
+its id, whoever the sender is. A record of its home that would change either is
+skipped whole as `agent_admin_identity_not_federated`, and the home's next sync does
+not send that record again; a record of another peer keeps
+`agent_identity_not_from_home`.
 
 To change such an agent's key, start on the machine that has the agent's key
 file. `flair agent rotate-key <id>` makes a new key pair, writes the private key
