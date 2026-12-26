@@ -363,25 +363,27 @@ active, and the driver's options: `flair federation sync disable` removes them, 
 plain `flair federation sync enable` installs the defaults.
 `flair federation sync status` shows `Active:`, the interval and the path of the
 scheduler file, which holds `FLAIR_TARGET` and `FLAIR_ADMIN_PASS_FILE` (on Linux they
-are in `flair-federation-sync.service` next to it). Then run
+are in `flair-federation-sync.service` next to it). If `Active:` says `unknown`, ask
+again where this user reaches the service manager: in the desktop session on macOS, in
+a direct login on Linux. Then run
 `flair federation sync disable` on the machine that runs the driver, stop
 `flair federation watch` and any job of your own that syncs, and wait until no sync
 is still running.
 
-Check each time that the driver is gone. `flair federation sync disable` removes the
-scheduler files even when it cannot stop the driver; it then prints an `Unload:` line,
-but a second call does not.
+Check each time that the driver is gone. When `flair federation sync disable` reports
+`NOT disabled`, the driver may still run: do what the command says, and run it again.
+Then ask the service manager.
 `launchctl print gui/$(id -u)/dev.flair.federation.sync` on macOS answers
-`Could not find service` when it is gone, and
-`systemctl --user is-active flair-federation-sync.timer` on Linux answers `inactive`.
-If it is still loaded, stop it with
-`launchctl bootout gui/$(id -u)/dev.flair.federation.sync` or
-`systemctl --user stop flair-federation-sync.timer`, and go on only when it is gone.
+`Could not find service` when the driver is gone. On Linux,
+`systemctl --user is-active flair-federation-sync.timer flair-federation-sync.service`
+answers `inactive` or `failed` for both; a sync that still runs answers `activating`.
+Go on only then, with one exception: leave the driver of another Flair installation
+running if you know that it does not sync this instance.
 
 To start the driver again, give `flair federation sync enable` the options you
 noted: `--interval`, `--target` and `--admin-pass-file`. Leave out an empty target,
-and use `--no-credentials` for an empty password file. Do this only where the driver
-was active before.
+and use `--no-credentials` for an empty password file. Do this only where you
+stopped an active driver.
 
 Where an issuer is configured, `GET /MCPClientMetadata/<id>` still answers for a
 disabled agent. It answers 404 once the agent is removed.
