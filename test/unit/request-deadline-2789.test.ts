@@ -231,6 +231,7 @@ describe("rem restore — an unknown write is recorded, never reported failed (f
   test("a write that commits only after the deadline is unknown, and the post-restore read runs before it", async () => {
     const rows = new Map<string, Record<string, unknown>>();
     let putReceived = 0;
+    let commit: (() => void) | undefined;
     let noteCommit: (() => void) | undefined;
     const committed = new Promise<void>((resolve) => { noteCommit = resolve; });
     const server = await serve((req, res) => {
@@ -238,6 +239,9 @@ describe("rem restore — an unknown write is recorded, never reported failed (f
       if (req.method === "GET" && url.pathname === "/Memory") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify([...rows.values()]));
+        // The post-restore read has its answer: now the held write lands.
+        commit?.();
+        commit = undefined;
         return;
       }
       if (req.method === "GET" && url.pathname === "/Soul") {
@@ -254,14 +258,14 @@ describe("rem restore — an unknown write is recorded, never reported failed (f
         putReceived++;
         const id = decodeURIComponent(url.pathname.split("/")[2]!);
         const body = { id, agentId: "agent-a", content: "restored", durability: "persistent" };
-        // Commit AFTER the client's 100 ms deadline has fired (at 300 ms), so
-        // the row lands after the client gave up on the response.
-        setTimeout(() => {
+        // Held until the post-restore read, so the row lands after the client
+        // gave up on the response.
+        commit = () => {
           rows.set(id, body);
           noteCommit?.();
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify(body));
-        }, 300);
+        };
         return;
       }
       if (req.method === "PUT" || req.method === "DELETE") {
@@ -283,8 +287,9 @@ describe("rem restore — an unknown write is recorded, never reported failed (f
         pendingCandidateCount: 0,
         rootOverride: join(root, "snapshots"),
       });
+      // Only the PUT runs out of time; the reads have to succeed.
       const apiCall: ApiCall = (method, path, body) =>
-        sendJsonRequest(new URL(path, server.baseUrl), method, body, ADMIN_AUTH, true, { deadlineMs: 100 });
+        sendJsonRequest(new URL(path, server.baseUrl), method, body, ADMIN_AUTH, true, { deadlineMs: method === "PUT" ? 100 : 10_000 });
 
       const result = await applySnapshot({
         agentId: "agent-a",
@@ -360,8 +365,9 @@ describe("rem restore — an unknown write is recorded, never reported failed (f
         pendingCandidateCount: 0,
         rootOverride: join(root, "snapshots"),
       });
+      // Only the DELETE runs out of time; the reads have to succeed.
       const apiCall: ApiCall = (method, path, body) =>
-        sendJsonRequest(new URL(path, server.baseUrl), method, body, ADMIN_AUTH, true, { deadlineMs: 150 });
+        sendJsonRequest(new URL(path, server.baseUrl), method, body, ADMIN_AUTH, true, { deadlineMs: method === "DELETE" ? 150 : 10_000 });
 
       const result = await applySnapshot({
         agentId: "agent-a",
@@ -573,6 +579,9 @@ describe("rem long-route deadline (flair#2789)", () => {
 describe("api() — a write with an unknown outcome is not replayed on the alternate configured port (flair#2789)", () => {
   const CLI_PATH = join(import.meta.dirname ?? __dirname, "..", "..", "dist", "cli.js");
   const CHILD_DEADLINE_MS = 20_000;
+  // For the cases that wait for the deadline. It also covers the CLI's check of the listener, the relay
+  // and the answers before it, and on a busy machine these need more than 150 ms.
+  const EXPIRING_MS = "2000";
 
   function runCli(args: string[], env: Record<string, string>): Promise<{ stdout: string; stderr: string; code: number | null }> {
     return new Promise((resolve, reject) => {
@@ -617,14 +626,11 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
     return home;
   }
 
-  /** A port nothing listens on: a connection there is refused. */
-  async function refusedPort(): Promise<number> {
-    const server = createServer((_req, _res) => { /* never reached */ });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    return port;
-  }
+  /**
+   * A port that refuses connections: nothing listens there, and a process that
+   * asks for any free port never gets one below 1024.
+   */
+  const REFUSED_PORT = 4;
 
   const memoryAdd = ["memory", "add", "--agent", "agent-a", "--admin-pass", "test-pass", "--content", "deadline probe"];
 
@@ -637,7 +643,7 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
         HOME: home,
         FLAIR_URL: await frontUrl(primary),
         FLAIR_ADMIN_PASS: "test-pass",
-        FLAIR_REM_REQUEST_TIMEOUT_MS: "150",
+        FLAIR_REM_REQUEST_TIMEOUT_MS: EXPIRING_MS,
         NO_COLOR: "1",
       });
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
@@ -663,7 +669,7 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
       Number(new URL(await frontUrl(alternate)).port),
     );
     try {
-      const result = await runCli(memoryAdd, { HOME: home, FLAIR_REQUEST_TIMEOUT_MS: "150", NO_COLOR: "1" });
+      const result = await runCli(memoryAdd, { HOME: home, FLAIR_REQUEST_TIMEOUT_MS: EXPIRING_MS, NO_COLOR: "1" });
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
       expect(alternate.requests, detail).toEqual([]);
       expect(result.code, detail).toBe(3);
@@ -679,11 +685,10 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
   test("a connect-refused first target falls back to the alternate configured port", async () => {
     ensureCliBuild();
     const alternate = await serve(answerSoon({ ok: true }, 0));
-    // The front first, so the refused port is not one the front then takes.
-    const alternatePort = Number(new URL(await frontUrl(alternate)).port);
-    const home = scratchHome(await refusedPort(), alternatePort);
+    const home = scratchHome(REFUSED_PORT, Number(new URL(await frontUrl(alternate)).port));
     try {
-      const result = await runCli(memoryAdd, { HOME: home, FLAIR_REQUEST_TIMEOUT_MS: "150", NO_COLOR: "1" });
+      // The answer of the alternate has to arrive, so the default deadline of five minutes applies.
+      const result = await runCli(memoryAdd, { HOME: home, NO_COLOR: "1" });
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
       expect(result.code, detail).toBe(0);
       expect(alternate.requests.filter((r) => r.method === "PUT"), detail).toHaveLength(1);
@@ -741,7 +746,7 @@ describe("api() — a write with an unknown outcome is not replayed on the alter
       const stem = created.path.split("/").pop()!.replace(/\.tar\.gz$/, "");
       const result = await runCli(
         ["rem", "restore", stem, "--agent", "agent-a", "--apply", "--admin-pass-file", passFile],
-        { HOME: home, FLAIR_URL: front.url, FLAIR_OPS_PORT: front.opsUrl.split(":").pop()!, FLAIR_REQUEST_TIMEOUT_MS: "150", NO_COLOR: "1" },
+        { HOME: home, FLAIR_URL: front.url, FLAIR_OPS_PORT: front.opsUrl.split(":").pop()!, FLAIR_REQUEST_TIMEOUT_MS: EXPIRING_MS, NO_COLOR: "1" },
       );
       const detail = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
       expect(result.code, detail).toBe(3);

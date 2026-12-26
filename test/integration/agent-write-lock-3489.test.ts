@@ -264,9 +264,18 @@ function adminAuthOf(h: HarperInstance): string {
   return `Basic ${Buffer.from(`${h.admin.username}:${h.admin.password}`).toString("base64")}`;
 }
 
+/**
+ * `fetch` on a new connection. Harper closes a connection that was idle for 31 s, and a request sent on it at
+ * that moment is reset. An instance here can be idle that long after its start, whose requests leave a pooled
+ * connection. `keepalive: false` does not use one; a `Connection: close` header still would.
+ */
+function send(url: string, init: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, keepalive: false });
+}
+
 /** One operations-API write/read against one instance. */
 async function opsAt(h: HarperInstance, body: Record<string, unknown>): Promise<{ status: number; body: any }> {
-  const res = await fetch(h.opsURL, {
+  const res = await send(h.opsURL, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
     body: JSON.stringify(body),
@@ -277,7 +286,7 @@ async function opsAt(h: HarperInstance, body: Record<string, unknown>): Promise<
 
 /** One raw POST against the main instance, keeping the status and text. */
 async function post(url: string, body: Record<string, unknown>): Promise<{ status: number; text: string }> {
-  const res = await fetch(url, {
+  const res = await send(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: adminAuth() },
     body: JSON.stringify(body),
@@ -288,7 +297,7 @@ async function post(url: string, body: Record<string, unknown>): Promise<{ statu
 
 /** One POST of the test-only lock resource against one instance. */
 async function testResourceAt(h: HarperInstance, body: Record<string, unknown>): Promise<any> {
-  const res = await fetch(`${h.httpURL}/AgentWriteLock3489`, {
+  const res = await send(`${h.httpURL}/AgentWriteLock3489`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
     body: JSON.stringify(body),
@@ -309,7 +318,7 @@ async function seedAgentAt(h: HarperInstance, id: string, fields: Record<string,
 
 /** One POST of the administrator command resource against one instance. */
 async function mutateAt(h: HarperInstance, body: Record<string, unknown>): Promise<{ status: number; body: any }> {
-  const res = await fetch(`${h.httpURL}/AgentAdminMutation`, {
+  const res = await send(`${h.httpURL}/AgentAdminMutation`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: adminAuthOf(h) },
     body: JSON.stringify(body),
@@ -647,7 +656,7 @@ describe("flair#3489 slice 2a — admission under the production authentication 
 
   /** One JSON POST with the given headers plus Content-Type (no default credential). */
   async function postWith(headers: Record<string, string>, body: unknown): Promise<{ status: number; body: any }> {
-    const res = await fetch(`${prod().httpURL}/AgentAdminMutation`, {
+    const res = await send(`${prod().httpURL}/AgentAdminMutation`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...headers },
       body: typeof body === "string" ? body : JSON.stringify(body),
@@ -686,7 +695,7 @@ describe("flair#3489 slice 2a — admission under the production authentication 
   }, 60_000);
 
   test("an addressed POST and a non-object body are refused 400", async () => {
-    const res = await fetch(`${prod().httpURL}/AgentAdminMutation/agent-s2a-anon`, {
+    const res = await send(`${prod().httpURL}/AgentAdminMutation/agent-s2a-anon`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: adminAuth() },
       body: JSON.stringify({ op: "status", id: "agent-s2a-anon", status: "deactivated" }),
@@ -1027,7 +1036,7 @@ describe("flair#3489 R5 — an ordinary PATCH of the same id during a status com
     const paused = await waitFor(markerPath(pauseDir, `paused.${commandPoint}`), 20_000);
     expect(paused, "the command never paused after its basis read").toBe(true);
     armPoint(pauseDir, arrivedPoint);
-    const patchPending = fetch(`${main().httpURL}/Agent/${encodeURIComponent(id)}`, {
+    const patchPending = send(`${main().httpURL}/Agent/${encodeURIComponent(id)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json", Authorization: adminAuth() },
       body: JSON.stringify({ status: "active" }),
@@ -1135,7 +1144,7 @@ describe("flair#3489 R4 — recheck on an absent id and a non-admin recheck", ()
       const nonce = randomUUID();
       const payload = `${id}:${ts}:${nonce}:POST:${path}`;
       const sig = nacl.sign.detached(new TextEncoder().encode(payload), kp.secretKey);
-      const res = await fetch(`${main().httpURL}${path}`, {
+      const res = await send(`${main().httpURL}${path}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
