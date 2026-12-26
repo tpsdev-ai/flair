@@ -664,8 +664,8 @@ addAdminPassOptions(
         // rather than read as an auth failure (flair#2931, #2941, #3489).
         if (name !== "Memory" && typeof answer?.error === "string") failure += escapeTerminalText(`: ${answer.error}${typeof answer.field === "string" ? ` (${answer.field})` : ""}`);
         if (answer?.error === "skill_source_not_durable") failure += "; the server does not accept a source in a temporary directory: assign the skill again from a durable source";
-        // After a redirect, a 5xx or no answer it is not known what is stored.
-        if (name === "Agent" || (status! >= 400 && status! < 500)) notReadBack.add(row);
+        // After a redirect, a 409, a 5xx or no answer it is not known what is stored: a 409 can follow a write that was stored.
+        if (name === "Agent" || (status! >= 400 && status! < 500 && status !== 409)) notReadBack.add(row);
         if (name === "Agent") {
           if (status === 404 || status === 409 || answer?.error === "agent_write_unavailable") failure += "; the agent may have changed while the restore ran, run the restore again";
           else if (answer?.error === "write_outcome_unknown") failure += "; whether it was written is not known, run the restore again; if it says the same, restart the server first";

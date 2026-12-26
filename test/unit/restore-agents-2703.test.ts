@@ -431,21 +431,22 @@ describe("a Memory in which the server redacted text", () => {
 describe("a Soul or a Memory whose write failed", () => {
   const { souls: [soul], memories: [memory, later] } = owned("a");
   const MODES = [[], ["--replace"]];
-  const changedRow = (table: string) => ({ error: "stored_row_changed", message: `${table} row did not match the expected state` });
+  const changedRow = { error: "stored_row_changed", message: "Memory row did not match the expected state" };
+  const busy = { error: "instruction_version_busy", message: "another instruction write is still in progress; retry" };
   const reads = (calls: Call[], path: string) => calls.filter((call) => call.method === "GET" && call.path === path).length;
   for (const [table, row, path] of [["Soul", soul, "/Soul/a%3Astyle"], ["Memory", memory, "/Memory/a-m1"]] as const) {
     test(`${table}: a refused one gives one line and is not read back`, async () => {
-      for (const flags of MODES) for (const status of [400, 403, 404, 409, 499]) {
-        const answers = [{ on: `PUT ${path}`, status, ...(status === 409 && { body: changedRow(table) }) }];
-        const result = await restore({ archived: [agent("a")], top: { souls: [soul], memories: [memory] }, flags, answers });
-        const said = status === 409 && table === "Soul" ? ": stored_row_changed" : "";
-        expect([result.code, result.errors]).toEqual([1, [`Error: ${table} ${row!.id} (agent a): PUT failed (HTTP ${status})${said}`]]);
+      for (const flags of MODES) for (const status of [400, 403, 404, 408, 410, 499]) {
+        const result = await restore({ archived: [agent("a")], top: { souls: [soul], memories: [memory] }, flags, answers: [{ on: `PUT ${path}`, status }] });
+        expect([result.code, result.errors]).toEqual([1, [`Error: ${table} ${row!.id} (agent a): PUT failed (HTTP ${status})`]]);
         expect(reads(result.calls, path)).toBe(0);
       }
     });
 
-    test(`${table}: after a 5xx, a redirect or no answer to an ordinary PUT it is read back`, async () => {
+    test(`${table}: after a 409, a 5xx, a redirect or no answer to an ordinary PUT it is read back`, async () => {
       for (const flags of MODES) for (const [answer, said] of [
+        [{ status: 409, body: table === "Soul" ? busy : changedRow }, `PUT failed (HTTP 409)${table === "Soul" ? ": instruction_version_busy" : ""}`],
+        [{ status: 409 }, "PUT failed (HTTP 409)"],
         [{ status: 500 }, "PUT failed (HTTP 500)"],
         [{ status: 503 }, "PUT failed (HTTP 503)"],
         [{ error: "disconnected" }, "PUT failed (HTTP unavailable)"],
@@ -459,8 +460,19 @@ describe("a Soul or a Memory whose write failed", () => {
     });
   }
 
+  test("a Memory whose write is answered with 409 stays a failure when the read finds it", async () => {
+    const label = "Error: Memory a-m1 (agent a): ";
+    for (const flags of MODES) for (const [content, more] of [[memory!.content, []], ["another text", [`${label}GET verification failed (field mismatch: content)`]]] as const) {
+      const answers = [{ on: "PUT /Memory/a-m1", status: 409, body: changedRow }, { on: "GET /Memory/a-m1", body: { ...memory, content } }];
+      const result = await restore({ archived: [agent("a")], top: { memories: [memory] }, flags, answers });
+      expect([result.code, result.errors]).toEqual([1, [`${label}PUT failed (HTTP 409)`, ...more]]);
+      expect(result.stdout).not.toContain("Restore complete");
+      expect(reads(result.calls, "/Memory/a-m1")).toBe(1);
+    }
+  });
+
   test("a Memory that is refused when it is written back after a failed DELETE is named, and not read back", async () => {
-    const answers = [{ on: "DELETE /Memory/a-m2", status: 500 }, { on: "PUT /Memory/a-m1", status: 409, body: changedRow("Memory") }];
+    const answers = [{ on: "DELETE /Memory/a-m2", status: 500 }, { on: "PUT /Memory/a-m1", status: 409, body: changedRow }];
     const result = await restore({ archived: [agent("a")], top: { souls: [soul], memories: [memory, later] }, flags: ["--replace"], answers });
     expect([result.code, result.errors]).toEqual([1, ["Error: a Memory DELETE failed; no Soul row was deleted.", "Error: Memory a-m2 (agent a): DELETE failed (HTTP 500)",
       "Error: Memory a-m1 (agent a): could not be restored after a later DELETE failed (PUT HTTP 409)"]]);
