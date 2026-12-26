@@ -231,7 +231,7 @@ The signature covers the canonical JSON of the request body (keys sorted recursi
 
 An instance does not federate with itself: a pairing or a sync whose `instanceId` is the receiving instance's own id is refused with 409 `own_instance_id`, and a pairing token stays unused. A copy of an instance's data directory has the same id: on the copy, delete its Instance row as administrator (`DELETE /Instance/<id>`), restart it, and pair it again.
 
-On the copy, the original's agents and records keep its id as their home (`originatorInstanceId`). For such an agent, heartbeats (`POST /Presence`), `flair principal add` and the registration of a `pending` key are refused there. The first sync to a hub that neither the original nor the copy has synced with offers it the copied agents, souls and relationships, and the memories that are not private. If the hub is the original, register the keys of its own `pending` agents first, because it refuses that afterwards.
+On the copy, the original's agents and records keep its id as their home (`originatorInstanceId`). For such an agent, heartbeats (`POST /Presence`), `flair principal add` and the registration of a `pending` key are refused there. The first sync to a hub that neither the original nor the copy has synced with offers it the copied agents, souls and relationships, and the memories that are not private. If the hub is the original, a copied row that does not win over the hub's by `updatedAt` leaves the hub's row as it is. If one of its `pending` agents was changed on the copy, register the agent's key on the hub before that sync, because the hub can refuse it afterwards.
 
 ### Encrypted key storage
 
@@ -308,9 +308,10 @@ writes only A's local tables; when B already holds a pending copy and A's
 registered-key row later reaches B through a sync, the skip rule leaves that copy
 exactly `pending`. Sync alone therefore does not converge that copy. Whether B's
 own `POST /AgentKeyRegister` can complete it depends on how B's copy was created:
-B stamps sync provenance on a row it receives through a sync, and a copy that
-carries sync provenance (or whose `originatorInstanceId` names another instance)
-is refused there as `agent_not_local`. A pending copy created locally on B, with
+B stamps sync provenance on a row when a sync writes it, and a record that does
+not win over B's row by `updatedAt` does not write it. A copy that carries
+sync provenance (or whose `originatorInstanceId` names another instance) is
+refused there as `agent_not_local`. A pending copy created locally on B, with
 neither marker, is a local agent: B's own registration can complete it. For a
 sync-originated or foreign-home copy, the two instances do not converge on one
 key: syncing A's registered-key row cannot complete B's pending copy, and that

@@ -36,7 +36,7 @@ import { stripInboundMemoryRow, stripServerStampedFields } from "./memory-declar
 import { noteWriteStamp } from "./embedding-space-guard.js";
 import { initFederationCleanup } from "./federation-cleanup.js";
 import { verifyFederationRequestBody } from "./replay-store.js";
-import { CommittedRowChanged, confirmCommittedRow, verifyCommittedFields, withoutHarperManagedFields, writeBackCommittedRow, WriteBackConflictError } from "./write-back.js";
+import { CommittedRowChanged, confirmCommittedRow, sameFullStoredRow, verifyCommittedFields, withoutHarperManagedFields, writeBackCommittedRow, WriteBackConflictError } from "./write-back.js";
 import { withKeyLock } from "./key-lock.js";
 import { withOwnedTransaction } from "./request-transaction.js";
 import { txnFault, txnPausePoint } from "./txn-pause-point.js";
@@ -207,6 +207,11 @@ export function payloadIdMismatch(record: { id: string; data?: Record<string, an
   return !record.data || record.data.id !== record.id;
 }
 
+/** Whether the record wins over the stored row by `updatedAt`, compared as text: only then does a merge take its fields. */
+function recordWins(record: SyncRecord, stored: Record<string, any>): boolean {
+  return (record.updatedAt ?? "") > (stored.updatedAt ?? "");
+}
+
 /**
  * Record-level Last-Write-Wins merge.
  * Incoming fields are applied when the remote record's updatedAt is later.
@@ -216,18 +221,16 @@ export function mergeRecord(local: Record<string, any> | null, remote: SyncRecor
   if (!local) return remote.data;
 
   const merged = { ...local };
-  const localUpdated = local.updatedAt ?? "";
-  const remoteUpdated = remote.updatedAt ?? "";
 
   // Simple LWW at record level for 1.0
   // Field-level LWW is the spec target but record-level is sufficient
   // for the initial implementation and avoids per-field clock tracking.
-  if (remoteUpdated > localUpdated) {
+  if (recordWins(remote, local)) {
     // Preserve stored visibility on updates before applying write policy.
     const incoming = { ...remote.data };
     if (incoming.visibility === null || incoming.visibility === undefined) delete incoming.visibility;
     Object.assign(merged, incoming);
-    merged.updatedAt = remoteUpdated;
+    merged.updatedAt = remote.updatedAt;
   }
 
   return merged;
@@ -1668,6 +1671,14 @@ export class FederationSync extends Resource {
                 if (agentRefusal) return { skip: true, reason: agentRefusal };
                 keepReceiverAgentAuthority(mergedData, row);
               }
+              // A record that does not win over the row read in this transaction
+              // by `updatedAt` does not write it, so the row keeps its federation
+              // stamps. As for a planned write, a row that is not the whole row
+              // the merge read first is a conflict.
+              if (row != null && !recordWins(record, row)) {
+                if (!sameFullStoredRow(row, local)) throw new WriteBackConflictError("FederationSync", record.id, 1);
+                return { skip: true };
+              }
               // Absorbing-state guard for the Message table (flair#1521 §12
               // P0-3). Generic newer-wins LWW would let a deadline-sweep `failed`
               // (or any other state) written on a peer overwrite a locally-
@@ -1755,11 +1766,10 @@ export class FederationSync extends Resource {
           }
           throw err;
         }
-        // Each skip above carries its OWN name on the plan's `reason`; the
-        // fallback is the status rule's name for any future skip that does not.
-        // (Every skip this plan returns names a reason today.)
+        // A refusal names its reason. The skip without one is a record that does
+        // not win over the stored row; for it this function returns merged.
         if ("skip" in outcome) {
-          return { reason: outcome.reason ?? "agent_status_not_federated" };
+          return outcome.reason ? { reason: outcome.reason } : { merged: true };
         }
         try {
           noteFederationMergedMemory(record.table, mergedData, local ?? null);

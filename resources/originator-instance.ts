@@ -154,7 +154,7 @@ export function dropClientOriginator(content: unknown): void {
  *
  * `_originatorInstanceId`, `_syncedFrom` and `_syncedAt` are the RECEIVER-side
  * bookkeeping written by resources/Federation.ts's merge (through the RAW table
- * handle) on every synced row, and rendered by resources/AdminMemory.ts's
+ * handle) on every row it writes, and rendered by resources/AdminMemory.ts's
  * admin provenance pane. They are on the Memory writer whitelist so the merge
  * can write them, but they are NOT client-settable: a write body must never
  * pass one through (a forged value would dress a local row up as a synced one
