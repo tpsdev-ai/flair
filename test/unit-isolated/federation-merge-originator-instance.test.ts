@@ -52,7 +52,7 @@ let signalPause: (() => void) | undefined;
 /** How many further staged Memory writes another writer's change follows. */
 let changesAfterStage = 0;
 let changeStamp: string | undefined;
-/** Called once, after the merge's first read of a stored row. */
+/** Called after the next table read. Cleared before the call, so the callback can set it again. */
 let afterRead: (() => void) | undefined;
 
 function changeRow(name: string, row: any): void {
@@ -414,6 +414,25 @@ describe("flair#3613 — a record that does not win over the stored row by updat
     expect(await offer("Soul", { ...row, value: "sent" }, OLD)).toMatchObject({ merged: 1, refused: [] });
     expect(reads).toBe(2);
     expect(stores.Soul.get("row-1")).toBe(same);
+  });
+
+  it("Agent: a status refusal on the transaction's row comes before the conflict", async () => {
+    const active = { ...TABLES.Agent.data(), updatedAt: NEW, status: "active" };
+    stores.Agent.set("row-1", active);
+    afterRead = () => {
+      stores.Agent.set("row-1", { ...active, status: "deactivated" });
+      afterRead = () => stores.Agent.set("row-1", active);
+    };
+    expect(await offer("Agent", { ...active, updatedAt: OLD }, OLD)).toMatchObject({ merged: 0, refused: [{ table: "Agent", id: "row-1", reason: "agent_status_not_federated" }] });
+    expect(stores.Agent.get("row-1")).toBe(active);
+  });
+
+  it("updatedAt is compared as text: with milliseconds it sorts before the same second without them", async () => {
+    const row = { ...TABLES.Soul.data(), updatedAt: NEW.replace(".000Z", "Z") };
+    const at = NEW.replace(".000Z", ".900Z");
+    stores.Soul.set("row-1", row);
+    expect(await offer("Soul", { ...row, updatedAt: at, value: "sent" }, at)).toMatchObject({ merged: 1, refused: [] });
+    expect(stores.Soul.get("row-1")).toBe(row);
   });
 
   it("a row that is older than the record after the first read takes the record", async () => {
