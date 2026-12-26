@@ -59,10 +59,6 @@ const POLICY: Record<string, PolicyEntry[]> = {
     { count: 1, classification: "STAMPS", note: "POST /AgentSeed raw starter-Memory create" },
     { count: 2, classification: "OTHER_TABLE", note: "Agent and Soul starter-row writes in the same module" },
   ],
-  "resources/AutoPromoteCandidates.ts": [
-    { count: 1, classification: "DELEGATED", note: "promoted Memory row written through Memory.put()" },
-    { count: 2, classification: "OTHER_TABLE", note: "MemoryCandidate identity and status writes" },
-  ],
   "resources/Federation.ts": [
     { count: 2, classification: "TABLE_HANDLE", note: "Memory handles for the sync merge and the lock store" },
     { count: 7, classification: "OTHER_TABLE", note: "Instance, PairingToken, Peer and SyncLog control-table writes, and the Presence receipt merge write-back" },

@@ -29,7 +29,7 @@
  * Within one Harper process the lock is per key and shared by its threads
  * (resources/key-lock.ts). A caller opens and settles its owned transaction
  * inside the callback, so the key is held across the commit. A put composed
- * into its caller's transaction (manual promotion, via
+ * into its caller's transaction (a promotion, via
  * withComposedWriteTransaction in resources/request-transaction.ts) joins a
  * transaction it does not own, which then commits after the put returns and so
  * after the key is released.

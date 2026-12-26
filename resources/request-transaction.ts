@@ -167,11 +167,11 @@ const COMPOSED_WRITE = Symbol("flair.composedMemoryWrite");
  * Run `fn` in a shared write transaction ({@link withSharedWriteTransaction})
  * and mark `shared` for the duration, so `Memory.put()` JOINS this transaction
  * instead of owning one (flair#2478 slice 1, part 1). The caller owns the
- * commit: its own writes in `fn` commit or abort with the Memory row. Manual
- * promotion uses it, so its Memory write and verdict stamp stay one
- * transaction (flair#2354). The per-id write lock orders the put's read and
- * decision against other owner PUT/PATCH writers of that id, but this
- * transaction commits after the lock is released, so its commit is not
+ * commit: its own writes in `fn` commit or abort with the Memory row.
+ * storePromotion uses it, so a new memory, its verdict stamp and the decision
+ * stay one transaction (flair#2354, flair#3639). The per-id write lock orders
+ * the put's read and decision against other owner PUT/PATCH writers of that id,
+ * but this transaction commits after the lock is released, so its commit is not
  * serialized with theirs; writers that take no lock are not serialized at all.
  */
 export async function withComposedWriteTransaction<T>(ctx: any, fn: (shared: any) => Promise<T>): Promise<T> {

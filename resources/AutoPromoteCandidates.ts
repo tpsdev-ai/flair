@@ -1,7 +1,7 @@
-import { memoryPrimaryStore, stampMemoryPromotionIsolated, type PromotedRowIdentity } from "./promotion-stamp.js";
+import { memoryPrimaryStore, stampMemoryPromotionIsolated } from "./promotion-stamp.js";
 import { promotionBindingMatches } from "./promotion-binding.js";
 import { withMemoryWriteLockOnce } from "./memory-write-lock.js";
-import { withOwnedTransaction } from "./request-transaction.js";
+import { storePromotion } from "./MemoryCandidate.js";
 import { txnPausePoint } from "./txn-pause-point.js";
 /**
  * POST /AutoPromoteCandidates  (#1205b-2 — the UNATTENDED promotion path)
@@ -44,21 +44,7 @@ import { txnPausePoint } from "./txn-pause-point.js";
  *   { agentId, promoted: string[], skipped: {id, reason}[],
  *     incomplete: {memoryId, candidateId, error}[],
  *     unconfirmed: {memoryId, candidateId, error, readBack}[], count, considered }
- *
- *   `promoted` lists the Memory id of every candidate whose promoted update
- *   this call wrote without a throw, or that the confirming read below found
- *   promoted on this row; `count` is its length. flair#2714: when the
- *   candidate update throws after the Memory row was written and stamped, the
- *   throw does not say whether the update committed, so a fresh read of the
- *   candidate decides the report. That read establishes only the candidate's
- *   state now, not which write produced it: read back `pending` → listed under
- *   `incomplete`; read back `promoted` with this row and reviewer → listed
- *   under `promoted`; any other state, or a read that fails → listed under
- *   `unconfirmed` (the promotion on this row was not confirmed) with what the
- *   read found (`readBack`). Neither `incomplete` nor `unconfirmed` counts
- *   toward `count`. A later sweep can adopt the recorded row of a candidate
- *   still pending (findRecordedPromotedRow below), only when the row identity
- *   is recorded on the candidate and the row still passes its checks.
+ *   docs/rem.md says what each list holds.
  *
  * Thin orchestrator over the pure, tested policy in ./auto-promote-lib.ts.
  */
@@ -179,43 +165,44 @@ function errorMessage(err: any): string {
   return typeof err?.message === "string" ? err.message : String(err);
 }
 
-/** flair#2714: the outcome of marking a candidate promoted. When the update
- *  throws, the outcome is the candidate's state at a fresh read. */
+/** flair#2714: the outcome of one promotion; docs/rem.md defines the outcomes
+ *  after a throw. */
 type CandidateCommit =
   | { kind: "promoted" }
+  | { kind: "refused"; reason: string }
   | { kind: "pending"; error: string }
   | { kind: "unconfirmed"; error: string; readBack: string };
 
 /**
- * Write the candidate's promoted row in a transaction this call owns, so an
- * update that returns without a throw has committed. A thrown update does not
- * say whether it committed: the commit may have landed before the error. So a
- * throw is followed by a fresh committed read of the candidate (an explicit
- * `{}` context, the confirmCommittedRow discipline in write-back.ts). The read
- * establishes only the candidate's state now, not whether this update landed
- * (another write may have changed it since):
- *   - `pending` now → "pending";
- *   - `promoted` now, with this Memory row and reviewer → "promoted";
- *   - anything else, or a read that fails → "unconfirmed" (the promotion on
- *     this row was not confirmed), with what was read.
+ * Store the decision on `candidate`, and with a MemoryClass its memory too
+ * (storePromotion). A throw does not say whether the transaction committed, so a
+ * fresh read of the candidate decides. It shows the candidate's state now, not
+ * which write produced it.
  */
 async function commitCandidatePromotion(
-  row: Record<string, any>, memId: string, reviewerId: string,
+  candidate: any, memory: any, decision: { reviewerId: string; reviewRationale: string; decidedAt: string }, MemoryClass?: any,
 ): Promise<CandidateCommit> {
   try {
-    await withOwnedTransaction({}, (shared) => (databases as any).flair.MemoryCandidate.put(row, shared));
-    return { kind: "promoted" };
+    const refusal = await storePromotion(MemoryClass, agentContext(candidate.agentId), memory, candidate, decision);
+    if (!refusal) return { kind: "promoted" };
+    if (refusal.status !== 409) return { kind: "refused", reason: `memory_write_rejected:${refusal.status}` };
+    const { code, error } = await refusal.json() as any;
+    return { kind: "refused", reason: code ?? error };
   } catch (err: any) {
     const error = errorMessage(err);
     let stored: any;
     try {
-      stored = await (databases as any).flair.MemoryCandidate.get(row.id, {});
+      stored = await (databases as any).flair.MemoryCandidate.get(candidate.id, {});
     } catch (readErr: any) {
       return { kind: "unconfirmed", error, readBack: `read failed: ${errorMessage(readErr)}` };
     }
-    if (!stored || typeof stored !== "object") return { kind: "unconfirmed", error, readBack: "no candidate row" };
+    if (stored?.agentId !== candidate.agentId) return { kind: "unconfirmed", error, readBack: "no candidate row" };
+    if (stored.status === "pending" && MemoryClass) {
+      logger.warn?.(`AutoPromoteCandidates: the promotion of ${candidate.id} threw, and the candidate is still pending: ${error}`);
+      return { kind: "refused", reason: "memory_write_error" };
+    }
     if (stored.status === "pending") return { kind: "pending", error };
-    if (stored.status === "promoted" && stored.promotedRowId === memId && stored.reviewerId === reviewerId) {
+    if (stored.status === "promoted" && stored.promotedRowId === memory.id && stored.reviewerId === decision.reviewerId) {
       return { kind: "promoted" };
     }
     return {
@@ -231,17 +218,16 @@ interface SkipRecord {
   reason: string;
 }
 
-/** flair#2714: a promotion whose Memory row was written and stamped but whose
- *  candidate update threw, and a fresh read then found the candidate pending. */
+/** flair#2714: the attempt to store the decision for a row that the candidate
+ *  already named threw, and the candidate read back pending. */
 interface IncompleteRecord {
   memoryId: string;
   candidateId: string;
   error: string;
 }
 
-/** flair#2714: as IncompleteRecord, but the fresh read failed or found the
- *  candidate neither pending nor promoted on this row, so the promotion on
- *  this row was not confirmed; `readBack` says what the read found. */
+/** flair#2714: a throw whose read failed, or found neither a pending candidate
+ *  nor this promotion; `readBack` says which. */
 interface UnconfirmedRecord extends IncompleteRecord {
   readBack: string;
 }
@@ -354,22 +340,10 @@ export class AutoPromoteCandidates extends Resource {
       const promotedTags = buildAutoPromotedTags(c.id, decision.scopeTag);
       const promotedVisibility = decidePromotedVisibility(c);
       const promotedDurability = "persistent";
+      const decided = { reviewerId: decision.reviewerId, reviewRationale: decision.rationale, decidedAt };
 
-      // ── Use this candidate's earlier row on a retry ───────────────────────
-      // A sweep that leaves its candidate pending after writing a row — its
-      // stamp reported refused, or (flair#2714) its candidate update threw
-      // after the stamp — may leave a reusable row behind (a refused stamp can
-      // also follow a replacement or deletion of the row). When that sweep's
-      // recording of the row's id and incarnation token is present on the
-      // candidate (a thrown recording is logged and ignored below) and the
-      // recorded row passes findRecordedPromotedRow, this sweep uses it instead
-      // of writing a second promoted row: an unstamped row is stamped; a row
-      // that already carries this sweep's approval, bound to its content, is
-      // adopted as is and only the candidate is updated. Otherwise it attempts a
-      // fresh write: with no recorded identity on the candidate nothing is
-      // reused, and a recorded row with any other verdict is not reused.
-      // Memory's dedup gate only reports a near-duplicate and never suppresses
-      // the write.
+      // A promotion stores the name of its row only with its decision, so a
+      // pending candidate has one from a sweep of an earlier version, for example.
       const recorded = await findRecordedPromotedRow(
         agentId, c, promotedTags, promotedVisibility, promotedDurability, decision.reviewerId,
       );
@@ -379,7 +353,11 @@ export class AutoPromoteCandidates extends Resource {
           promoted.push(memoryId);
           return;
         }
-        logger.warn?.(`AutoPromoteCandidates: candidate row update threw for ${c.id} (Memory ${memoryId} written and stamped; candidate read back ${outcome.kind === "pending" ? "pending" : `with the promotion on this row not confirmed: ${outcome.readBack}`}): ${outcome.error}`);
+        if (outcome.kind === "refused") {
+          skipped.push({ id: c.id, reason: outcome.reason });
+          return;
+        }
+        logger.warn?.(`AutoPromoteCandidates: the promotion of ${c.id} threw (Memory ${memoryId}; candidate read back ${outcome.kind === "pending" ? "pending" : `with the promotion on this row not confirmed: ${outcome.readBack}`}): ${outcome.error}`);
         if (outcome.kind === "pending") incomplete.push({ memoryId, candidateId: c.id, error: outcome.error });
         else unconfirmed.push({ memoryId, candidateId: c.id, error: outcome.error, readBack: outcome.readBack });
       };
@@ -389,15 +367,10 @@ export class AutoPromoteCandidates extends Resource {
       // that changes the content clears the verdict (authority-field-guard.ts)
       // under the per-id Memory lock, so the adoption takes that lock, re-reads
       // the row and re-runs recordedRowUse on the fresh read, and holds the
-      // lock through the candidate update. A content-changing owner edit that
-      // commits first leaves a row that no longer qualifies: nothing is written
-      // and the candidate stays pending (`recorded_row_changed`), to be swept
-      // again. A content-changing owner edit that waits for the lock commits
-      // after the candidate update. When that update is reported promoted, the
-      // edit clears the verdict on a row the candidate points to — the same as
-      // a content change to any promoted Memory after its promotion (an edit
-      // that changes no content need not clear it); when the update throws, the
-      // candidate is reported from the confirming read (commitCandidatePromotion).
+      // lock through the decision. A content-changing owner edit that commits first
+      // leaves a row that no longer qualifies: this sweep stores no decision
+      // (`recorded_row_changed`). One that gets the lock afterwards clears the
+      // verdict when it commits, as on any promoted Memory.
       // Writers that take no Memory lock (the admin operations API among them)
       // are not serialized by this.
       if (recorded?.use === "adoptable") {
@@ -412,18 +385,9 @@ export class AutoPromoteCandidates extends Resource {
           // Test-only: the row was re-checked and the lock is held.
           const held = txnPausePoint("auto-promote-adopt-locked");
           if (held) await held;
-          return commitCandidatePromotion({
-            ...c,
-            status: "promoted",
-            target: "memory",
-            reviewerId: decision.reviewerId,
-            reviewRationale: decision.rationale,
-            // The candidate records when the verdict was stamped (the gate
-            // requires a nonempty promotedAt).
-            decidedAt: current.promotedAt,
-            promotedRowId: c.promotedRowId,
-            promotedRowInstanceToken: c.promotedRowInstanceToken,
-          }, memId, decision.reviewerId);
+          // The candidate records when the verdict was stamped (the gate
+          // requires a nonempty promotedAt).
+          return commitCandidatePromotion(c, current, { ...decided, decidedAt: current.promotedAt });
         }, { phase: "auto-promote-adopt" });
         if (locked.kind !== "done") {
           skipped.push({ id: c.id, reason: `adoption_lock_${locked.kind}` });
@@ -437,17 +401,10 @@ export class AutoPromoteCandidates extends Resource {
         continue;
       }
 
-      let memId: string;
-      // The identity the stamp is bound to.
-      let writtenRow: PromotedRowIdentity;
-      // The candidate row Harper hands the sweep is frozen; the recorded
-      // identity is kept in locals and submitted with the next candidate write.
-      let recordedRowId: unknown = c.promotedRowId;
-      let recordedRowToken: unknown = c.promotedRowInstanceToken;
       if (recorded) {
         const reusable = recorded.row;
-        memId = String(reusable.id);
-        writtenRow = {
+        const memId = String(reusable.id);
+        const stamped = await stampMemoryPromotionIsolated(memId, decision.reviewerId, decidedAt, ctx, {
           agentId: reusable.agentId,
           content: reusable.content,
           instanceToken: reusable.instanceToken,
@@ -457,14 +414,11 @@ export class AutoPromoteCandidates extends Resource {
           durability: promotedDurability,
           unstamped: true,
           unarchived: true,
-        };
+        });
+        if (stamped) report(await commitCandidatePromotion(c, reusable, decided), memId);
+        else skipped.push({ id: c.id, reason: "stamp_refused" });
       } else {
-        // A random id, like PromoteMemoryCandidate's. A count suffix would
-        // not advance past a row this call wrote but did not report promoted
-        // (stamp_refused, incomplete, unconfirmed), so two writes in one
-        // millisecond could share an id and the second would replace the first
-        // row.
-        memId = `${agentId}-promoted-${randomUUID()}`;
+        const memId = `${agentId}-promoted-${randomUUID()}`;
         const memRow = {
           id: memId,
           agentId,
@@ -496,96 +450,9 @@ export class AutoPromoteCandidates extends Resource {
           createdAt: decidedAt,
         };
 
-        // ── The write — MEMORY ONLY ────────────────────────────────────────────
-        // Static Cls.put(row, context) routes THROUGH Memory.put()'s override
-        // (Req 3 content-safety scan on the write + embedding + provenance +
-        // per-agent ownership), acting as the agent itself (agentContext). There
-        // is deliberately no Soul equivalent here (Req 1). decideAutoPromote has
-        // already refused any content-flagged claim strict, so a normal claim
-        // sails through; a Memory.put refusal (e.g. instance-wide strict mode) is
-        // treated as a skip and the candidate is left pending — never a lost claim.
-        let writeRes: any;
-        try {
-          writeRes = await MemoryCls.put(memRow, agentContext(agentId));
-        } catch (err: any) {
-          logger.warn?.(`AutoPromoteCandidates: Memory write threw for candidate ${c.id}: ${err?.message ?? err}`);
-          skipped.push({ id: c.id, reason: "memory_write_error" });
-          continue;
-        }
-        if (writeRes instanceof Response && !writeRes.ok) {
-          skipped.push({ id: c.id, reason: `memory_write_rejected:${writeRes.status}` });
-          continue;
-        }
-
-        // Harper hands memRow itself to Memory.put(), which stamps the written
-        // row's incarnation token onto it, so memRow names the row this write
-        // produced. The stamp is bound to that row: a different row at its first
-        // read is refused with nothing stamped.
-        writtenRow = {
-          agentId: memRow.agentId, content: memRow.content, instanceToken: (memRow as any).instanceToken,
-        };
-
-        // Record the row this sweep wrote on the candidate before its stamp.
-        // When this write persists, a refused stamp (or a candidate update that
-        // throws) leaves the identity behind for the next sweep; the status
-        // write below carries the same fields on success. A thrown recording is
-        // logged and does not abort the promotion: the stamp still runs. Whether
-        // a thrown recording committed is not checked (a commit can precede the
-        // throw); if the candidate stays pending and the identity is absent from
-        // it, the next sweep has no recorded row to use and attempts a new
-        // write. flair#2714: the recording runs in its own transaction, before
-        // the stamp, like the status write below, so when both return without a
-        // throw they have committed in that order.
-        if (typeof writtenRow.instanceToken === "string" && writtenRow.instanceToken.length > 0) {
-          recordedRowId = memId;
-          recordedRowToken = writtenRow.instanceToken;
-          try {
-            await withOwnedTransaction({}, (shared) => (databases as any).flair.MemoryCandidate.put({
-              ...c, promotedRowId: recordedRowId, promotedRowInstanceToken: recordedRowToken,
-            }, shared));
-          } catch (err: any) {
-            logger.warn?.(`AutoPromoteCandidates: could not record the promoted row on candidate ${c.id}: ${err?.message ?? err}`);
-          }
-        }
+        // Memory only (Req 1), through Memory.put()'s own checks (Req 3).
+        report(await commitCandidatePromotion(c, memRow, decided, MemoryCls), memId);
       }
-
-      // ── A refused stamp leaves its candidate pending ───────────────────────
-      // The stamp reports false when it refuses (the row its first read
-      // returns is no longer the one this sweep wrote, e.g. a concurrent
-      // replace) or when its outcome cannot be confirmed. Marking the candidate
-      // promoted then would record a promotion whose verdict is not confirmed
-      // on the row, so leave it pending for the next sweep — the safe failure
-      // state above.
-      const stamped = await stampMemoryPromotionIsolated(memId, decision.reviewerId, decidedAt, ctx, writtenRow);
-      if (!stamped) {
-        skipped.push({ id: c.id, reason: "stamp_refused" });
-        continue;
-      }
-
-      // ── Mark the candidate promoted (commit point) ─────────────────────────
-      // Ordered AFTER the Memory write and its verdict, matching the human
-      // promote path: this handler does not mark a candidate promoted before
-      // its row is stamped (a concurrent Memory deletion after the stamp is
-      // still possible). In the refused-stamp case above the candidate stays
-      // pending; a later sweep stamps the recorded row only when the recorded
-      // identity is present on the candidate and the row still passes
-      // findRecordedPromotedRow, unstamped.
-      //
-      // flair#2714: when this update throws, commitCandidatePromotion reads the
-      // candidate back and `report` lists the promotion under promoted
-      // (promoted on this row now), incomplete (pending now) or unconfirmed.
-      // A later sweep can adopt the recorded row of a candidate still pending
-      // (above).
-      report(await commitCandidatePromotion({
-        ...c,
-        status: "promoted",
-        target: "memory",
-        reviewerId: decision.reviewerId,
-        reviewRationale: decision.rationale,
-        decidedAt,
-        promotedRowId: recordedRowId,
-        promotedRowInstanceToken: recordedRowToken,
-      }, memId, decision.reviewerId), memId);
     }
 
     return {

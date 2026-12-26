@@ -1,7 +1,7 @@
 /**
  * A stamp failure after a successful Memory write does not abort the
- * auto-promote sweep, and the candidate it could not stamp stays pending
- * (Bugbot Medium on #1534, flair#2645); on the manual path it fails the
+ * auto-promote sweep, and the candidate whose promotion it stopped stays
+ * pending (Bugbot Medium on #1534, flair#2645); on the manual path it fails the
  * request (flair#2354). Isolated: owns the harper + Memory mocks.
  */
 import { describe, expect, test, beforeEach, afterAll, mock } from "bun:test";
@@ -44,7 +44,7 @@ mock.module("harper", () => ({
       // The base class of resources/MemoryCandidate.ts, which reads and writes it as a table too.
       MemoryCandidate: class {
         static search() { return (async function* () { for (const c of candidates) yield { ...c }; })(); }
-        static async get() { return { ...pendingManual }; }
+        static async get(id: string) { return { ...[pendingManual, ...candidates].find((c) => c.id === id) }; }
         static async put(row: any) { candidatePuts.push(row); }
         static async update(_id: string, fields: any) { candidatePuts.push(fields); }
       },
@@ -97,7 +97,7 @@ describe("AutoPromoteCandidates stamp isolation", () => {
     expect(result.count).toBe(0);
     expect(memoryPuts).toHaveLength(2);
     expect(candidatePuts).toHaveLength(0);
-    expect(result.skipped.map((s: any) => s.reason)).toEqual(["stamp_refused", "stamp_refused"]);
+    expect(result.skipped).toEqual(candidates.map(({ id }) => ({ id, reason: "memory_write_error" })));
   });
 });
 

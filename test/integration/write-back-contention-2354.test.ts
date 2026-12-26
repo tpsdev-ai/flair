@@ -211,6 +211,20 @@ async function seedCandidate(harper: HarperInstance, agentId: string, row: Recor
   expect(res.status, `seed candidate ${String(row.id)} returned ${res.status}: ${(await res.text()).slice(0, 200)}`).toBe(200);
 }
 
+/** A pending candidate that names a Memory row without a verdict, with the fields
+ *  the sweep writes: the sweep attempts to stamp that row. */
+async function seedRecordedRow(harper: HarperInstance, agentId: string, candidateId: string, claim: string): Promise<{ rowId: string; token: string }> {
+  const [rowId, token] = [`${candidateId}-row`, randomUUID()];
+  await insertRow(harper, {
+    id: rowId, agentId, content: claim, contentHash: rowId, instanceToken: token, visibility: "private", durability: "persistent",
+    tags: [`adk:app:${agentId}`, "nightly-rem-promoted", "auto-promoted", `from:${candidateId}`],
+  });
+  await seedCandidate(harper, agentId, {
+    id: candidateId, claim, scopeTag: `adk:app:${agentId}`, sourceMemoryIds: [], promotedRowId: rowId, promotedRowInstanceToken: token,
+  });
+  return { rowId, token };
+}
+
 async function readCandidate(harper: HarperInstance, id: string): Promise<any> {
   const res = await adminOp(harper, {
     operation: "search_by_hash", database: "flair", table: "MemoryCandidate", hash_values: [id], get_attributes: ["*"],
@@ -276,7 +290,7 @@ describe("flair#2653 — a newer write in the final-confirmation-to-commit windo
     const stampAgent = mkAgent(agentId);
     await seedAgent(harper, stampAgent);
     const claim = "promotion stamp claim for the commit gap";
-    await seedCandidate(harper, agentId, { id: "wbc-stamp-cand-commit", claim, scopeTag: `adk:app:${agentId}`, sourceMemoryIds: [] });
+    await seedRecordedRow(harper, agentId, "wbc-stamp-cand-commit", claim);
     const COMPETED = "competing subject for the commit gap";
     const { response, released, paused } = await withPaused(
       "promotion-stamp-commit",
@@ -879,18 +893,16 @@ describe("flair#2354 — the promotion stamp write-back under a concurrent chang
     expect(cand?.status, "a landed verdict marks the candidate promoted").toBe("promoted");
   }, 60_000);
 
-  it("a refused stamp records its row; a changed incarnation is not reused", async () => {
+  it("a refused stamp leaves the candidate naming its row; a changed incarnation is not reused", async () => {
     const agentId = "wbc-stamp-agent-recover";
     const stampAgent = mkAgent(agentId);
     await seedAgent(harper, stampAgent);
     const claim = "promotion stamp claim for the recovery sweep";
-    await seedCandidate(harper, agentId, {
-      id: "wbc-stamp-cand-recover", claim, scopeTag: `adk:app:${agentId}`, sourceMemoryIds: [],
-    });
+    const { rowId, token } = await seedRecordedRow(harper, agentId, "wbc-stamp-cand-recover", claim);
     const TOKEN2 = randomUUID();
 
-    // Sweep 1: the row is written, then a competing incarnation token replaces
-    // the one the sweep wrote and recorded, so its stamp is refused.
+    // Sweep 1: before the stamp's first read, a competing incarnation token
+    // replaces the one that the candidate names, so the stamp is refused.
     const { response, released, paused, competed } = await withPaused(
       "promotion-stamp-select",
       () => authSend(harper, stampAgent, "POST", "/AutoPromoteCandidates", { agentId }),
@@ -913,10 +925,9 @@ describe("flair#2354 — the promotion stamp write-back under a concurrent chang
     expect(rowAfterSweep1?.promotionStatus ?? null).toBeNull();
     const candAfterSweep1 = await readCandidate(harper, "wbc-stamp-cand-recover");
     expect(candAfterSweep1?.status).toBe("pending");
-    expect(candAfterSweep1?.promotedRowId, "the sweep records the row it wrote").toBe(competed);
-    expect(typeof candAfterSweep1?.promotedRowInstanceToken).toBe("string");
-    expect(candAfterSweep1.promotedRowInstanceToken.length).toBeGreaterThan(0);
-    expect(candAfterSweep1.promotedRowInstanceToken, "the recorded token is the one the sweep wrote, not the replacement").not.toBe(TOKEN2);
+    expect(competed).toBe(rowId);
+    expect(candAfterSweep1?.promotedRowId, "the candidate still names its row").toBe(rowId);
+    expect(candAfterSweep1?.promotedRowInstanceToken, "with the token it had, not the replacement").toBe(token);
 
     // Sweep 2: the recorded row is no longer that incarnation, so it is not
     // reused; a fresh row is written and the recorded row stays unstamped.
@@ -1232,15 +1243,15 @@ describe("flair#2354 — the promotion stamp write-back under a concurrent chang
     }, 60_000);
   }
 
-  // promotion-stamp-select: between the Memory write and the stamp's first
-  // read; the other two are the write-back helper's own points.
+  // promotion-stamp-select: before the stamp's first read; the other two are the
+  // write-back helper's own points.
   for (const point of ["promotion-stamp-select", "promotion-stamp-pre", "promotion-stamp"]) {
     it(`refuses a promotion stamp on a replaced row (${point})`, async () => {
       const agentId = `wbc-stamp-agent-${point}`;
       const stampAgent = mkAgent(agentId);
       await seedAgent(harper, stampAgent);
       const claim = `promotion stamp claim for ${point}`;
-      await seedCandidate(harper, agentId, { id: `wbc-stamp-cand-${point}`, claim, scopeTag: `adk:app:${agentId}`, sourceMemoryIds: [] });
+      await seedRecordedRow(harper, agentId, `wbc-stamp-cand-${point}`, claim);
       const TOKEN2 = randomUUID();
       const COMPETED = `competing stamp edit for ${point}`;
       const { response, released, paused, competed } = await withPaused(

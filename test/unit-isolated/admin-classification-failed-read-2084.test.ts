@@ -66,7 +66,8 @@ mock.module("harper", () => ({
       Agent: { get: async () => null, search: () => empty() },
       MemoryGrant: table("MemoryGrant"),
       MemoryHostSource: table("MemoryHostSource"),
-      MemoryCandidate: table("MemoryCandidate"),
+      // The base class of resources/MemoryCandidate.ts.
+      MemoryCandidate: Object.assign(class {}, table("MemoryCandidate")),
       Instance: table("Instance"),
     },
   },

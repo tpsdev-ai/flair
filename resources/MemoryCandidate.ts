@@ -91,7 +91,9 @@ async function storeWhilePending(self: any, content: any, verb: "write" | "updat
  * 409: `candidate_not_pending` when the candidate has a decision by then and the
  * same owner, else `stored_row_changed`. A refusal stores nothing of the
  * promotion. After a refusal or an error the search index reads the memory's row
- * again.
+ * again. The candidate gets the memory's id and the incarnation token that
+ * `Memory.put` sets on `memory`. Without a MemoryClass only the decision is
+ * written; the caller has confirmed the memory's stamp before.
  */
 export async function storePromotion(
   MemoryClass: any, ctx: any, memory: any, candidate: any,
@@ -102,10 +104,14 @@ export async function storePromotion(
     await withOwnedTransaction(ctx, (own) => withComposedWriteTransaction(own, async (shared) => {
       const row = await table.get(candidate.id, shared);
       if (!sameFullStoredRow(row, candidate)) throw new CommittedRowChanged();
-      const written = await MemoryClass.put(memory, shared);
-      if (written instanceof Response && !written.ok) throw written;
-      await stampMemoryPromotion(memory.id, decision.reviewerId, decision.decidedAt, undefined, shared);
-      await table.update(candidate.id, { ...decision, status: "promoted", target: "memory" }, shared);
+      if (MemoryClass) {
+        const written = await MemoryClass.put(memory, shared);
+        if (written instanceof Response && !written.ok) throw written;
+        await stampMemoryPromotion(memory.id, decision.reviewerId, decision.decidedAt, undefined, shared);
+      }
+      await table.update(candidate.id, {
+        ...decision, status: "promoted", target: "memory", promotedRowId: memory.id, promotedRowInstanceToken: memory.instanceToken,
+      }, shared);
       await guardStagedWrite(stagedWrites(shared), table.primaryStore, candidate.id, row, Infinity);
     }));
   } catch (err) {
