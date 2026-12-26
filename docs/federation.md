@@ -381,8 +381,8 @@ installation running if it does not sync this instance.
 
 To start the driver again, give `flair federation sync enable` the options you
 noted: `--interval`, `--target` and `--admin-pass-file`. Leave out an empty target,
-and use `--no-credentials` for an empty password file. Do this only where the driver
-was active before.
+and use `--no-credentials` for an empty password file. Do this only where you
+stopped an active driver.
 
 Where an issuer is configured, `GET /MCPClientMetadata/<id>` still answers for a
 disabled agent. It answers 404 once the agent is removed.
