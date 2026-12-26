@@ -264,7 +264,7 @@ describe("the field types of an admitted write", () => {
     expect(calls).toEqual([]);
   });
 
-  it("an HTTP request without a body or with an empty one is refused, except for a heartbeat; a call with its data in an argument is not", async () => {
+  it("a body decoded as undefined, null, empty text or no bytes is refused, except for a heartbeat; a call with its data in an argument is not checked", async () => {
     const { Table: Presence, calls } = makeTable();
     const { Table: Memory, calls: memoryCalls } = makeTable();
     guardOwnerScopedWrites({ Presence, Memory }, { Presence: "agentId", Memory: "agentId" }, deps());
