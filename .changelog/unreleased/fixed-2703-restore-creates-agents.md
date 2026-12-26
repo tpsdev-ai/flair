@@ -8,4 +8,4 @@
 
   > **Heads-up:** creating agents needs a server of this version. On an older one, `flair restore` stops before the first write and says to upgrade; upgrade the server first, then restore.
   >
-  > `flair restore --replace` deletes a Memory with a promotion verdict and cannot write it back: only the archive holds it afterwards. Restore such an archive without `--replace`. A Memory with a verdict that the instance does not hold is refused then too.
+  > `flair restore --replace` deletes a Memory with a promotion verdict and cannot write a verdict back: afterwards at most the archive holds it. Restore an archive that holds a verdict without `--replace`. A Memory with a verdict that the instance does not hold is refused then too.
