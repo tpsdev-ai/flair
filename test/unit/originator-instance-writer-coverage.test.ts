@@ -112,6 +112,7 @@ const POLICY: Record<string, PolicyEntry | PolicyEntry[]> = {
   "resources/MemoryFeed.ts|?|write-back": { count: 1, disposition: "stamped-create", note: "POST /FeedMemories raw Memory create/update, through the shared write-back helper (flair#2354); its plan applies applyOriginatorInstanceId" },
   "resources/auth-middleware.ts|Memory|write-back": { count: 1, disposition: "update-only", note: "embedding backfill on an EXISTING row, through the shared write-back helper (flair#2354)" },
   "resources/MemoryReindex.ts|Memory|write-back": { count: 1, disposition: "update-only", note: "admin reindex re-PUT of an EXISTING row; buildReindexRow keeps the stored originatorInstanceId (flair#2354)" },
+  "resources/MemoryCandidate.ts|?|write-back": { count: 1, disposition: "resource-internal", note: "PUT and PATCH of a candidate (flair#3597); its table is always MemoryCandidate, which has no originatorInstanceId and is not synced" },
   "resources/promotion-stamp.ts|Memory|write-back": { count: 1, disposition: "update-only", note: "auto-promotion verdict stamp on the row its Memory write produced (flair#2354)" },
   // Write-back calls whose table argument is not resolvable here ("?").
   "resources/table-helpers.ts|?|write-back": { count: 1, disposition: "update-only", note: "patchRecord: merges a patch into an EXISTING row of the table its caller passes; it throws when the row is absent" },

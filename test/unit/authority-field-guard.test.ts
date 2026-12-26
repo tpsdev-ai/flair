@@ -100,9 +100,11 @@ describe("workflow authority guard", () => {
       const body = schema.match(new RegExp(`type ${table}\\s[^]*?\\{([^]*?)\\n\\}`))?.[1] ?? "";
       for (const field of fields) expect(body).toContain(`${field}:`);
       const source = readFileSync(`resources/${table}.ts`, "utf8");
+      // MemoryCandidate's PUT and PATCH: the guard is in the helper that both return.
+      const helper = source.match(/async function storeWhilePending\([^]*?\n}/)?.[0] ?? "";
       for (const verb of ["post", "put", "patch"]) {
         const method = source.match(new RegExp(`async ${verb}\\([^]*?(?=\\n  (?:async |//)|$)`))?.[0] ?? "";
-        expect(method).toContain("guardAuthorityFields");
+        expect(method.includes("return storeWhilePending(") ? helper : method).toContain("guardAuthorityFields");
       }
     }
   });
@@ -144,6 +146,8 @@ const CLASSIFICATIONS: Array<{ file: string; via: WriterVia; needle: string; kin
   // flair#2578 slice 1: the Presence receipt branch's write-back — a federation
   // merge of a peer's Presence row (its table is always Presence).
   { file: "resources/Federation.ts", via: "write-back", needle: "mergePresenceReceipt(row", kind: "federation-merge" },
+  // Its table is always MemoryCandidate; the needle is the authority guard on the row that the write replaces.
+  { file: "resources/MemoryCandidate.ts", via: "write-back", needle: 'guardAuthorityFields(() => row, values, "MemoryCandidate")', kind: "echo" },
   { file: "resources/promotion-stamp.ts", via: "write-back", needle: 'label: "promotion-stamp"', kind: "trusted-stamp" },
   { file: "resources/promotion-stamp.ts", via: "alias-source", needle: "update(id, update, stagedContext)", kind: "trusted-stamp" },
   { file: "resources/Memory.ts", via: "direct-put", needle: "put(closed, c)", kind: "echo" },
