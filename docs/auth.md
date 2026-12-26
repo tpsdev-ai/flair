@@ -308,7 +308,7 @@ flair principal promote <principal-id> <tier>
 
 `<tier>` is one of `endorsed`, `corroborated`, or `unverified`. There is no `verified` tier and no `admin` tier. The command writes `defaultTrustTier` and does not write `role` or `admin`, so it cannot grant admin.
 
-Admin authority is `role: admin` on the Agent record; the auth gate does not read the `admin` mirror. Administrator POST, PUT and ordinary PATCH writes through the Agent resource reconcile `admin: true` to `role: admin`; guarded `flairPrincipalWriteBack`/`flairStampHome` PATCH writes do not. Non-admin PATCH cannot change admin status. The CLI that writes both is:
+Admin authority is `role: admin` on the Agent record; the auth gate does not read the `admin` mirror. Administrator POST, PUT and ordinary PATCH writes through the Agent resource reconcile `admin: true` to `role: admin` (a PATCH with another `role` beside `admin: true` is refused); guarded `flairPrincipalWriteBack`/`flairStampHome` PATCH writes do not. Non-admin PATCH cannot change admin status. The CLI that writes both is:
 
 ```bash
 flair principal add <principal-id> --admin

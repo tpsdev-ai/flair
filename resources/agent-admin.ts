@@ -29,10 +29,10 @@
  * of it and is never read to reach an authorization decision again.
  *
  * Every decider and every reporter calls {@link agentRecordIsAdmin}, so no two
- * surfaces can answer this question differently. Every write through a flair
- * write path calls {@link reconcileAdminFields}, so a record that says one thing
- * in one field and the opposite in the other cannot be STORED by any path flair
- * offers.
+ * surfaces can answer this question differently. POST, PUT and an ordinary PATCH
+ * that names one of the fields reconcile the two, with {@link reconcileAdminFields} or,
+ * for a PATCH by an administrator or a trusted internal call,
+ * {@link patchedAdminFields}.
  *
  * ─── Why `role` is the authority and not `admin` ─────────────────────────────
  *
@@ -58,8 +58,7 @@
  *   role:"admin" + admin:false|absent  — an admin today, an admin after. The
  *     mirror is stale, so the CLI and dashboard used to report "not an admin"
  *     for a principal holding admin rights; they now report the truth. The
- *     stored mirror is repaired the next time the record is written through the
- *     Agent resource.
+ *     stored mirror is repaired by a PUT or an ordinary PATCH that names `role`.
  *
  *   admin:true + role not "admin"  — NOT an admin today on the gate, and not
  *     after. This is what `flair principal add --admin` produced. The CLI and
@@ -162,6 +161,17 @@ export function reconcileAdminFields<T extends Record<string, any>>(content: T):
     record.admin = false;
   }
   return content;
+}
+
+/**
+ * The two fields that an ordinary PATCH of `stored` by an administrator or a trusted internal call stores when it
+ * names one of them: `role` in the body decides, `admin: true` alone means the admin role, otherwise the stored role stands, and
+ * `admin` follows. Null when `admin` in the body does not fit that role.
+ */
+export function patchedAdminFields(stored: Record<string, any> | null, body: Record<string, any>): Record<string, any> | null {
+  const role = body.role !== undefined ? body.role : body.admin === true ? ADMIN_ROLE : stored?.role;
+  const admin = role === ADMIN_ROLE;
+  return body.admin !== undefined && (body.admin === true) !== admin ? null : { role, admin };
 }
 
 /**

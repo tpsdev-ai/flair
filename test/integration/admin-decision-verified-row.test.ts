@@ -229,7 +229,7 @@ describe("the admin decision for a verified agent uses the Agent row the verifie
 
   it("the next admin-only request after an administrator changes that agent's role through the Agent resource is refused", async () => {
     expect(await adminOnly(CREATED, createdKp), "an admin before the change").toBe(200);
-    // Both fields: a PATCH reconciles the two admin fields against the merged row.
+    // Both fields, in agreement: `role` decides in an administrator's PATCH.
     const res = await asOperator("PATCH", `/Agent/${CREATED}`, { role: "agent", admin: false });
     expect(res.status, `PATCH: ${res.text}`).toBeLessThan(300);
     const stored = await readAgent(CREATED);
