@@ -14,7 +14,9 @@
  *   - what the CLI prints on the copy, and that the way it names (delete the
  *     Instance row, restart, pair) gives the copy an id of its own;
  *   - a sync to a hub peer with the own id sends nothing, and the administrator
- *     can list and delete that Peer row.
+ *     can list and delete that Peer row;
+ *   - a row of the copy that does not win over the receiver's by `updatedAt` leaves
+ *     the receiver's row as it is (flair#3613).
  *
  * Build prerequisite: `bun run build && bun run build:cli`.
  */
@@ -225,3 +227,36 @@ test("a copy is told what to do, and pairs and syncs with an id of its own after
   expect(synced.status, synced.stdout + synced.stderr).toBe(0);
   expect(await stored("Agent", id)).toMatchObject({ name: id, originatorInstanceId: identity.id });
 }, 600_000);
+
+// The copy's Instance row and Peer row are those that the test above leaves.
+test("a synced row that does not win by updatedAt leaves the receiver's row and its origin as they are", async () => {
+  const at = new Date().toISOString();
+  const later = new Date(Date.parse(at) + 1_000).toISOString();
+  const agent = (id: string, fields: Row = {}): Row => ({
+    id, name: id, displayName: "stored", role: "agent", admin: false, status: "active", publicKey: "pending", originatorInstanceId: own, createdAt: CREATED, updatedAt: at, ...fields,
+  });
+  const memory = (content: string, updatedAt: string): Row => ({
+    id: "foi-memory", agentId: AGENT, content, contentHash: `hash of ${content}`, visibility: "shared", durability: "standard",
+    provenance: JSON.stringify({ v: 1, verified: { agentId: AGENT } }), originatorInstanceId: own, createdAt: CREATED, updatedAt,
+  });
+  await upsert(receiver, "Agent", agent("foi-equal"), agent("foi-changed"));
+  await upsert(receiver, "Memory", memory("the receiver's", later));
+  await upsert(copy, "Agent", agent("foi-equal"), agent("foi-changed", { displayName: "changed on the copy", updatedAt: later }));
+  await upsert(copy, "Memory", memory("the copy's older one", at));
+  // `SELECT *` leaves out the stamps of an Agent row, which its schema does not declare.
+  const whole = async (table: string, id: string): Promise<Row> => (await ops(receiver, { operation: "search_by_id", table, ids: [id], get_attributes: ["*"] }))[0];
+  const before = { agent: await whole("Agent", "foi-equal"), memory: await whole("Memory", "foi-memory") };
+
+  const synced = onCopy("federation", "sync");
+  expect(synced.status, synced.stdout + synced.stderr).toBe(0);
+  expect(synced.stdout).toContain("Synced 3 records (0 skipped)");
+  expect(await whole("Agent", "foi-equal")).toEqual(before.agent);
+  expect(await whole("Memory", "foi-memory")).toEqual(before.memory);
+  const copyId = (await rows(copy, "Instance"))[0].id;
+  expect(await whole("Agent", "foi-changed")).toMatchObject({ displayName: "changed on the copy", _originatorInstanceId: copyId, _syncedFrom: copyId });
+
+  const register = (agentId: string) => asAdmin(receiver, "POST", "/AgentKeyRegister", { agentId, publicKey: b64url(nacl.sign.keyPair().publicKey) });
+  const equal = await register("foi-equal");
+  expect(equal.status, JSON.stringify(equal.body)).toBe(200);
+  expect(await register("foi-changed")).toMatchObject({ status: 403, body: { error: "agent_not_local" } });
+}, 180_000);
