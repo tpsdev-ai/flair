@@ -1,5 +1,5 @@
 - **`flair federation sync disable` and `flair rem nightly disable` remove the driver's files only when the driver is stopped or not active.** ([#3618](https://github.com/tpsdev-ai/flair/issues/3618))
-  When the stop command fails, or no scheduler file is there, they ask the service manager. Only the answer that the driver is not active counts as stopped. Without a readable answer and without any file of the driver, they report it as not installed and exit 0.
+  When the stop command fails, or no scheduler file is there, they ask the service manager. A stop command that succeeds, or the answer that the driver is not active, counts as stopped. Without a readable answer and without any file of the driver, they report it as not installed and exit 0.
 
   `flair federation sync status` and `flair rem nightly status` ask the service manager also when no scheduler file is there, and show a driver that is active without its files. `flair federation status` does the same where it checks the driver of this machine and can read the peers. The `enable` commands recognize how systemd 257 and newer report a missing user bus.
 

@@ -773,3 +773,18 @@ test("plain and deep status escape a BM25 summary from the real HealthDetail", a
     expect(output.includes("\x1b"), JSON.stringify(args)).toBe(false);
   }
 });
+
+test("the nightly line of status, deep and rem names the command to check with only where the state is unknown (flair#3629)", async () => {
+  process.env.FLAIR_OUTPUT = "human";
+  try {
+    for (const args of [[], ["deep"], ["rem"]]) {
+      for (const [nightlyEnabled, text] of [[null, "unknown (check on its host: flair rem nightly status)"], [false, "disabled"], [true, "enabled"]] as const) {
+        const output = await statusOutput({ ok: true, rem: { nightlyEnabled, pendingCandidates: 0 } }, args);
+        const lines = output.split("\n").filter((line) => /^\s*Nightly\b/.test(line));
+        expect(lines.map((line) => line.replace(/^\s*Nightly:?\s+/, "").trimEnd()), args.join(" ")).toEqual([text]);
+      }
+    }
+  } finally {
+    delete process.env.FLAIR_OUTPUT;
+  }
+});

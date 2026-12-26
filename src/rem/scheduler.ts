@@ -36,6 +36,7 @@ import {
   verifyFirstRun,
   probeUserLingerEnabled,
   askServiceManager,
+  lookUpSchedulerFiles,
   launchdDomain,
   stopDriver,
   formatDisableReport as formatDisableReportFor,
@@ -441,6 +442,7 @@ export function formatEnableReport(r: EnableResult, input: EnableReportInput): F
             ? `⚠️  REM nightly scheduler installed but the service manager is unreachable — cannot verify the first run`
             : fr?.outcome === "start-failed"
               ? `⚠️  REM nightly scheduler installed but the first run could not be started`
+              : fr?.outcome === "interrupted" ? `⚠️  REM nightly scheduler installed, but the first run is not confirmed: ${fr.detail}`
               : `⚠️  REM nightly scheduler installed but the first run was never verified`;
     const lines = [
       headline,
@@ -457,13 +459,13 @@ export function formatEnableReport(r: EnableResult, input: EnableReportInput): F
         lines.push(`   Log tail (${fr.logPath}):`);
         for (const l of fr.stderrTail.split("\n")) lines.push(`     ${l}`);
       } else if (fr.logEmpty) {
-        lines.push(`   Log file ${fr.logPath} ${fr.outcome === "timeout" ? "is still empty." : "exists but is EMPTY — the run died before writing anything."}`);
+        lines.push(`   Log file ${fr.logPath} ${fr.outcome === "timeout" || fr.outcome === "interrupted" ? "is still empty." : "exists but is EMPTY — the run died before writing anything."}`);
       } else {
         lines.push(`   No log file at ${fr.logPath}.`);
       }
     }
     lines.push("");
-    if (fr?.outcome === "timeout") {
+    if (fr?.outcome === "timeout" || fr?.outcome === "interrupted") {
       lines.push(`   The run may legitimately still be going (a REM cycle can be slow). Check the log above and`);
       lines.push(`   \`flair rem nightly status\`; no cycle has been CONFIRMED to work yet.`);
     } else if (fr?.outcome === "manager-unavailable") {
@@ -506,7 +508,7 @@ export function formatStatusReport(s: SchedulerStatus): FormattedReport {
   const lines = [
     `REM nightly scheduler (${s.platform}):`,
     `  Active:      ${activeTxt}${s.activeReason ? ` (${s.activeReason})` : ""}`,
-    `  Installed:   ${s.installed ? "yes" : "no"}`,
+    `  Installed:   ${s.installed ? "yes" : "no"}${s.missingUnit ? ` (missing: ${s.missingUnit})` : ""}`,
     `  Scheduler:   ${s.schedulerPath}`,
     `  Shim:        ${s.shimPath}${s.shimExists ? "" : " (missing)"}`,
   ];
@@ -704,6 +706,8 @@ export interface SchedulerStatus {
   platform: SchedulerPlatform;
   /** Whether the scheduler entry files were written to disk. */
   installed: boolean;
+  /** The Linux unit file that does not exist, when the other one is there. */
+  missingUnit?: string;
   /**
    * Whether the scheduler genuinely has the job loaded/active per
    * launchctl/systemctl — NOT inferred from file presence (flair#850: a
@@ -759,7 +763,7 @@ export function schedulerStatus(opts: SchedulerStatusOpts = {}): SchedulerStatus
     schedulerPath = opts.systemdTimerOverride ?? SYSTEMD_TIMER_PATH;
     schedulerFiles = [schedulerPath, opts.systemdServiceOverride ?? SYSTEMD_SERVICE_PATH];
   }
-  const installed = schedulerFiles.every((path) => existsSync(path));
+  const { installed, any, missingUnit } = lookUpSchedulerFiles(schedulerFiles);
 
   const shimExists = existsSync(shimPath);
   let answer: DriverAnswer;
@@ -767,12 +771,13 @@ export function schedulerStatus(opts: SchedulerStatusOpts = {}): SchedulerStatus
     answer = { active: installed ? null : false }; // caller opted out
   } else {
     // Also without the scheduler files: a driver can stay loaded when only its files go (flair#3618).
-    answer = askServiceManager(plat, activeCheckCommand(plat), schedulerFiles.some((path) => existsSync(path)) || shimExists);
+    answer = askServiceManager(plat, activeCheckCommand(plat), any || shimExists);
   }
 
   return {
     platform: plat,
     installed,
+    missingUnit,
     active: answer.active,
     ...(answer.reason ? { activeReason: answer.reason } : {}),
     schedulerPath,

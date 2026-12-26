@@ -714,7 +714,7 @@ const statusCmd = program
         ? render.wrap(render.c.green, "enabled")
         : r.nightlyEnabled === false
           ? render.wrap(render.c.dim, "disabled")
-          : render.wrap(render.c.dim, "unknown");
+          : render.wrap(render.c.dim, "unknown (check on its host: flair rem nightly status)");
       console.log(render.kv("Nightly", nightlyTxt));
       if (r.nightlyEnabled && r.lastNightlyAt) console.log(render.kv("Last nightly", render.relativeTime(r.lastNightlyAt)));
       const ds = distillationStaleness(r);
@@ -807,7 +807,7 @@ statusCmd
       ? render.wrap(render.c.green, "enabled")
       : r.nightlyEnabled === false
         ? render.wrap(render.c.dim, "disabled")
-        : render.wrap(render.c.dim, "unknown");
+        : render.wrap(render.c.dim, "unknown (check on its host: flair rem nightly status)");
     console.log(render.kv("Nightly", nightlyTxt, 18));
     if (r.lastNightlyAt) {
       console.log(render.kv("Last nightly", `${render.relativeTime(r.lastNightlyAt)} ${render.wrap(render.c.dim, `(${escapeTerminalText(String(r.lastNightlyAt))})`)}`, 18));
@@ -1220,7 +1220,7 @@ statusCmd
       console.log(`Last light:        ${relativeTime(r.lastLightAt)}`);
       console.log(`Last rapid:        ${relativeTime(r.lastRapidAt)}`);
       console.log(`Last restorative:  ${relativeTime(r.lastRestorativeAt)}`);
-      const nightly = r.nightlyEnabled === true ? "enabled" : r.nightlyEnabled === false ? "disabled" : "unknown";
+      const nightly = r.nightlyEnabled === true ? "enabled" : r.nightlyEnabled === false ? "disabled" : "unknown (check on its host: flair rem nightly status)";
       console.log(`Nightly:           ${nightly}`);
       if (r.lastNightlyAt) console.log(`Last nightly:      ${relativeTime(r.lastNightlyAt)} (${escapeTerminalText(String(r.lastNightlyAt))})`);
       if (typeof r.pendingCandidates === "number") console.log(`Pending candidates: ${r.pendingCandidates}`);

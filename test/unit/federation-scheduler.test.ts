@@ -822,6 +822,27 @@ describe("formatEnableReport (flair#1231 — no success headline before the FIRS
     expect(text).not.toContain("the run died");
   });
 
+  it("systemctl ended by a signal: the headline names the signal, the closing advice and the empty-log line are those of a timeout (flair#3629)", () => {
+    const report = (outcome: FirstRunVerification["outcome"], detail: string) => formatEnableReport(
+      result({
+        platform: "linux",
+        schedulerPath: "/home/test/.config/systemd/user/flair-federation-sync.timer",
+        loadCommand: ["systemctl", "--user", "enable", "--now", "flair-federation-sync.timer"],
+        firstRun: firstRun({ outcome, exitCode: null, detail, logEmpty: true }),
+      }),
+      {},
+    );
+    const timeout = report("timeout", "systemctl --user start flair-federation-sync.service did not return within 12s").lines;
+    const log = `   Log file ${LOG_PATH} is still empty.`;
+    for (const signal of ["SIGHUP", "SIGTERM"]) {
+      const { lines, ok } = report("interrupted", `systemctl was ended by ${signal}`);
+      expect(ok).toBe(false);
+      expect(lines[0]).toBe(`⚠️  Federation sync driver installed, but the first run is not confirmed: systemctl was ended by ${signal}`);
+      expect(lines).toContain(log);
+      expect(lines.slice(lines.indexOf(log))).toEqual(timeout.slice(timeout.indexOf(log)));
+    }
+  });
+
   it("service manager unreachable is its OWN state — remedy points at the manager, not the sync job", () => {
     const { lines, ok } = formatEnableReport(
       result({ firstRun: firstRun({ outcome: "manager-unavailable", exitCode: null, detail: "launchctl could not be run" }) }),

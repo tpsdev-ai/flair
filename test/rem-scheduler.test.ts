@@ -660,6 +660,23 @@ describe("formatEnableReport (flair#850 — the core honesty fix)", () => {
     expect(text).not.toContain("the run died");
   });
 
+  it("#3629: systemctl ended by a signal: the headline names the signal, the closing advice and the empty-log line are those of a timeout", () => {
+    const report = (outcome: FirstRunVerification["outcome"], detail: string) => formatEnableReport(baseEnableResult({
+      loadResult: { code: 0, stdout: "", stderr: "" },
+      firstRunVerified: false,
+      firstRun: failedRun({ outcome, exitCode: null, detail, logEmpty: true }),
+    }), reportInput);
+    const timeout = report("timeout", "systemctl --user start flair-rem-nightly.service did not return within 12s").lines;
+    const log = `   Log file ${LOG_PATH} is still empty.`;
+    for (const signal of ["SIGHUP", "SIGTERM"]) {
+      const { lines, ok } = report("interrupted", `systemctl was ended by ${signal}`);
+      expect(ok).toBe(false);
+      expect(lines[0]).toBe(`⚠️  REM nightly scheduler installed, but the first run is not confirmed: systemctl was ended by ${signal}`);
+      expect(lines).toContain(log);
+      expect(lines.slice(lines.indexOf(log))).toEqual(timeout.slice(timeout.indexOf(log)));
+    }
+  });
+
   it("#1231: service manager unreachable is its OWN state — remedy points at the manager, not the job", () => {
     const r = baseEnableResult({
       loadResult: { code: 0, stdout: "", stderr: "" },
