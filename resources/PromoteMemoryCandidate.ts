@@ -1,10 +1,10 @@
-import { Resource, databases } from "harper";
+import { Resource } from "harper";
 import { randomUUID } from "node:crypto";
 import { resolveAgentAuth } from "./agent-auth.js";
 import { Memory } from "./Memory.js";
-import { MemoryCandidate } from "./MemoryCandidate.js";
-import { PromotionStampStaleRowError, stampMemoryPromotion } from "./promotion-stamp.js";
-import { isJoinableTransaction, withComposedWriteTransaction } from "./request-transaction.js";
+import { MemoryCandidate, notPending, storePromotion } from "./MemoryCandidate.js";
+import { PromotionStampStaleRowError } from "./promotion-stamp.js";
+import { SKILL_TAG } from "./skill-write.js";
 import { derivePromotedTags, derivePromotedVisibility, validateHumanReviewerId, type SourceMemoryFetch } from "../src/rem/promote-policy.js";
 
 const error = (status: number, message: string) => new Response(JSON.stringify({ error: message }), {
@@ -27,7 +27,7 @@ export class PromoteMemoryCandidate extends Resource {
     const candidate = await (MemoryCandidate as any).get(data.candidateId, ctx);
     if (!candidate || candidate instanceof Response) return error(404, "candidate not found");
     if (auth.kind === "agent" && !auth.isAdmin && candidate.agentId !== auth.agentId) return error(403, "cannot promote another agent's candidate");
-    if (candidate.status !== "pending") return error(409, "candidate is not pending");
+    if (candidate.status !== "pending") return notPending(candidate);
     const actorId = auth.kind === "agent" ? auth.agentId : "admin";
     const reviewerId = data.reviewerId ?? actorId;
     if (typeof reviewerId !== "string" || !reviewerId.trim()) return error(400, "reviewerId required");
@@ -48,33 +48,19 @@ export class PromoteMemoryCandidate extends Resource {
     }
     const tags = derivePromotedTags(candidate.id, sourceFetches, scopeTag);
     if (!tags.ok) return error(400, tags.reason);
+    if (tags.tags.includes(SKILL_TAG)) return error(400, `the candidate's scopeTag "${SKILL_TAG}" would make the memory a skill: nothing was stored`);
     const visibility = derivePromotedVisibility(candidate);
     const decidedAt = new Date().toISOString();
     const memoryId = `${candidate.agentId}-promoted-${randomUUID()}`;
-    // The Memory write and its verdict stamp share one transaction (the
-    // request's while it is open): a stamp failure fails this request and the
-    // Memory write rolls back with it. Composed, so Memory.put() joins this
-    // transaction instead of committing its own (flair#2478), and the stamp's
-    // read in the same transaction is what confirms the row was written.
-    const written = await withComposedWriteTransaction(ctx, async (shared) => {
-      const result = await (Memory as any).put({
-        id: memoryId, agentId: candidate.agentId, content: candidate.claim, durability: "persistent",
-        ...(visibility ? { visibility } : {}), tags: tags.tags,
-        derivedFrom: candidate.sourceMemoryIds ?? [], createdAt: decidedAt,
-      }, shared);
-      if (result instanceof Response && !result.ok) return result;
-      await stampMemoryPromotion(memoryId, reviewerId, decidedAt, undefined, shared);
-      return result;
-    }).catch((err) => {
-      if (!(err instanceof PromotionStampStaleRowError)) throw err;
-      if (isJoinableTransaction(ctx)) ctx.transaction.abort();
-      return error(409, "promotion_stamp_stale_row");
+    const refusal = await storePromotion(Memory, ctx, {
+      id: memoryId, agentId: candidate.agentId, content: candidate.claim, durability: "persistent",
+      ...(visibility ? { visibility } : {}), tags: tags.tags,
+      derivedFrom: candidate.sourceMemoryIds ?? [], createdAt: decidedAt,
+    }, candidate, { reviewerId, reviewRationale: data.rationale, decidedAt }).catch((err) => {
+      if (err instanceof PromotionStampStaleRowError) return error(409, "promotion_stamp_stale_row");
+      throw err;
     });
-    if (written instanceof Response && !written.ok) return written;
-    await (databases as any).flair.MemoryCandidate.put({
-      ...candidate, status: "promoted", target: "memory", reviewerId,
-      reviewRationale: data.rationale, decidedAt,
-    });
+    if (refusal) return refusal;
     return { memoryId, candidateId: candidate.id, reviewerId, decidedAt };
   }
 }

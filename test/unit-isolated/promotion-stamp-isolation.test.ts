@@ -38,18 +38,15 @@ mock.module("../../resources/Memory.ts", () => ({
   },
 }));
 
-mock.module("../../resources/MemoryCandidate.ts", () => ({
-  MemoryCandidate: {
-    get: async () => ({ ...pendingManual }),
-  },
-}));
-
 mock.module("harper", () => ({
   databases: {
     flair: {
-      MemoryCandidate: {
-        search: () => (async function* () { for (const c of candidates) yield { ...c }; })(),
-        put: async (row: any) => { candidatePuts.push(row); },
+      // The base class of resources/MemoryCandidate.ts, which reads and writes it as a table too.
+      MemoryCandidate: class {
+        static search() { return (async function* () { for (const c of candidates) yield { ...c }; })(); }
+        static async get() { return { ...pendingManual }; }
+        static async put(row: any) { candidatePuts.push(row); }
+        static async update(_id: string, fields: any) { candidatePuts.push(fields); }
       },
       // Stamp reads the raw table. Returning null makes stampMemoryPromotion
       // throw — the Isolated wrapper must catch that.
@@ -108,11 +105,15 @@ describe("PromoteMemoryCandidate stamp failure", () => {
   test("with the request transaction open, a stamp failure fails the request and leaves the candidate pending", async () => {
     const r: any = new (PromoteMemoryCandidate as any)();
     // A modelled open request transaction (the shape isJoinableTransaction
-    // accepts), so the stamp takes its in-transaction branch.
+    // accepts); the promotion runs in a transaction of its own.
     const ctx = { request: { tpsAgent: "alice", tpsAgentIsAdmin: false }, transaction: { open: 1 } };
     r.getContext = () => ctx;
     await expect(r.post({ candidateId: "cand-manual", rationale: "reviewed the claim" })).rejects.toThrow("was not written");
-    expect(stampReadContexts).toEqual([ctx]);
+    // The stamp's read in the promotion's transaction, then the search index's read of the stored row.
+    expect(stampReadContexts).toHaveLength(2);
+    expect(stampReadContexts[0]).toBe(ctx);
+    expect(stampReadContexts[1]).toEqual({});
+    expect(memoryPuts).toHaveLength(1);
     expect(candidatePuts).toHaveLength(0);
   });
 });

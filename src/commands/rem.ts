@@ -114,10 +114,12 @@ export function bindCli(fns: RemCli): void {
 function api(...args: any[]): Promise<any> {
   return cli.api(...args);
 }
-/** Store a decision on a candidate: only its fields are sent. The server's refusal can name stored text. */
+/** The server's refusal of a decision can name stored text: escape it for the terminal. */
+const rethrowForTerminal = (err: unknown): never => { throw err instanceof ApiHttpError ? new Error(escapeTerminalText(err.message)) : err; };
+/** Store a decision on a candidate: only its fields are sent. */
 async function storeDecision(candidateId: string, decision: Record<string, string>): Promise<void> {
   const answer = await api("PATCH", `/MemoryCandidate/${encodeRecordId(candidateId)}`, decision)
-    .catch((err) => { throw err instanceof ApiHttpError ? new Error(escapeTerminalText(err.message)) : err; });
+    .catch(rethrowForTerminal);
   if (answer?.error) throw new Error(`candidate row update failed: ${escapeTerminalText(String(answer.error))}`);
 }
 function resolveOpsPort(opts: { opsPort?: string | number; port?: string | number }): number {
@@ -1005,7 +1007,7 @@ export function register(program: Command): void {
           const promoted = await api("POST", "/PromoteMemoryCandidate", {
             candidateId, rationale: opts.rationale,
             ...(opts.reviewer ? { reviewerId: opts.reviewer } : {}),
-          });
+          }).catch(rethrowForTerminal);
           if (promoted?.error) throw new Error(promoted.error);
           console.log(`✅ Wrote Memory ${promoted.memoryId} (durability=persistent)`);
           console.log(`✅ Candidate ${candidateId} marked promoted → memory, reviewer=${promoted.reviewerId}`);

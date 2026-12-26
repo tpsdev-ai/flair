@@ -7,7 +7,11 @@ import { txnPausePoint } from "./txn-pause-point.js";
 import { isForbiddenOwnerFieldChange, isForbiddenOwnerMutation, ownerMutationRefusal } from "./record-owner-guard.js";
 import { writeOutcomeUnknownResponse } from "./memory-write-lock.js";
 import { bodyMustBeObject } from "./object-body-guard.js";
-import { storedRowChangedRefusal, writeBackCommittedRow, WriteBackConflictError } from "./write-back.js";
+import { CommittedRowChanged, sameFullStoredRow, storedRowChangedRefusal, writeBackCommittedRow, WriteBackConflictError } from "./write-back.js";
+import { noteStoredMemories } from "./bm25-index-service.js";
+import { stampMemoryPromotion } from "./promotion-stamp.js";
+import { withComposedWriteTransaction, withOwnedTransaction } from "./request-transaction.js";
+import { guardStagedWrite, stagedWrites } from "./staged-write-guard.js";
 import {
   makeAuthGate,
   makeReadScope,
@@ -37,7 +41,7 @@ const memoryCandidateByIdReadGate = makeByIdReadGate(memoryCandidateReadScope);
 const memoryCandidateAuthGate = makeAuthGate();
 
 /** 409: the stored candidate is no longer pending. The sentence names its decision. */
-function notPending({ id, status, target, reviewerId, decidedAt }: any): Response {
+export function notPending({ id, status, target, reviewerId, decidedAt }: any): Response {
   const decision = [status, status === "promoted" && target && `to ${target}`, reviewerId && `by ${reviewerId}`, decidedAt && `at ${decidedAt}`];
   const error = `candidate is not pending: ${decision.filter(Boolean).join(" ")}`;
   return new Response(JSON.stringify({ error, code: "candidate_not_pending", id }), { status: 409, headers: { "content-type": "application/json" } });
@@ -76,6 +80,40 @@ async function storeWhilePending(self: any, content: any, verb: "write" | "updat
     }, { ctx: { user: ctx?.user }, label: "MemoryCandidate", refuseChangedAtCommit: true, onUnconfirmed: () => { throw writeOutcomeUnknownResponse(); } });
   } catch (err) {
     throw err instanceof WriteBackConflictError ? storedRowChangedRefusal("MemoryCandidate") : err;
+  }
+}
+
+/**
+ * Store a promotion (flair#3639): `memory`, its stamp, and the decision on
+ * `candidate`, the pending row that the caller read, in one transaction that this
+ * call owns. The decision is an update of its own fields, stored only while the
+ * candidate is still that row, checked at the commit too. Otherwise the answer is
+ * 409: `candidate_not_pending` when the candidate has a decision by then and the
+ * same owner, else `stored_row_changed`. A refusal stores nothing of the
+ * promotion. After a refusal or an error the search index reads the memory's row
+ * again.
+ */
+export async function storePromotion(
+  MemoryClass: any, ctx: any, memory: any, candidate: any,
+  decision: { reviewerId: string; reviewRationale: string; decidedAt: string },
+): Promise<Response | undefined> {
+  const table = (databases as any).flair.MemoryCandidate;
+  try {
+    await withOwnedTransaction(ctx, (own) => withComposedWriteTransaction(own, async (shared) => {
+      const row = await table.get(candidate.id, shared);
+      if (!sameFullStoredRow(row, candidate)) throw new CommittedRowChanged();
+      const written = await MemoryClass.put(memory, shared);
+      if (written instanceof Response && !written.ok) throw written;
+      await stampMemoryPromotion(memory.id, decision.reviewerId, decision.decidedAt, undefined, shared);
+      await table.update(candidate.id, { ...decision, status: "promoted", target: "memory" }, shared);
+      await guardStagedWrite(stagedWrites(shared), table.primaryStore, candidate.id, row, Infinity);
+    }));
+  } catch (err) {
+    await noteStoredMemories([memory.id]);
+    if (err instanceof Response) return err;
+    if (!(err instanceof CommittedRowChanged)) throw err;
+    const now = await table.get(candidate.id, {});
+    return now?.agentId === candidate.agentId && now.status !== "pending" ? notPending(now) : storedRowChangedRefusal("MemoryCandidate");
   }
 }
 
