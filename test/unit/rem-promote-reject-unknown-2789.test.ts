@@ -62,7 +62,7 @@ function sendJson(res: ServerResponse, body: unknown, status = 200): void {
 
 /** The request line ("METHOD /path") the listener accepts and never answers. */
 let unanswered = "";
-/** The answer to a decision on the candidate; `{}` with 200 when unset. */
+/** The answer to a decision on the candidate or to its promotion to memory; `{}` with 200 when unset. */
 let decisionAnswer: { status: number; body: unknown } | undefined;
 
 async function startListener() {
@@ -79,7 +79,7 @@ async function startListener() {
       if (req.method === "GET" && req.url === `/MemoryCandidate/${CANDIDATE_ID}`) {
         return sendJson(res, { id: CANDIDATE_ID, agentId: AGENT_ID, claim: "claim-a", status: "pending" });
       }
-      if (line === CANDIDATE_PATCH && decisionAnswer) return sendJson(res, decisionAnswer.body, decisionAnswer.status);
+      if ((line === CANDIDATE_PATCH || line === PROMOTE_POST) && decisionAnswer) return sendJson(res, decisionAnswer.body, decisionAnswer.status);
       return sendJson(res, {});
     });
   });
@@ -189,6 +189,14 @@ describe("flair#3597 — the server's answer to a decision", () => {
     expect(r.stderr, r.detail).toContain(sentence);
     expect(r.stdout, r.detail).not.toContain("rejected by");
     expect(listener.decisions).toEqual([{ status: "rejected", reviewerId: "admin", reviewRationale: "reason-a", decidedAt }]);
+  }, 30_000);
+
+  test("rem promote --to memory: the stored decision is named, exit 1 (flair#3639)", async () => {
+    const r = await runAgainstListener(["rem", "promote", CANDIDATE_ID, "--rationale", "rationale-a", "--to", "memory"], "", { status: 409, body: refusal });
+    expect(r.code, r.detail).toBe(1);
+    expect(r.stderr, r.detail).toContain(sentence);
+    expect(r.stdout, r.detail).toBe("");
+    expect(listener.seen.filter((l) => !l.startsWith("GET ")), r.detail).toEqual([PROMOTE_POST]);
   }, 30_000);
 
   for (const [name, args] of [["rem promote --to soul", PROMOTE_TO_SOUL], ["rem reject", REJECT]] as const) {
