@@ -173,20 +173,25 @@ const isExcluded = (p) =>
 const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 
 /**
- * A version *declaration*: an identifier ending in "version" (case-insensitive,
- * so both `version` and `TOOL_VERSION` match), optionally quoted, then `:` or
- * `=`, then a semver. Capture group 1 is the identifier name; capture group 2
- * is the declared version.
+ * Raw-text matcher for version-like assignments in included files (comments and
+ * strings included, not only declarations): an identifier containing "version"
+ * (case-insensitive, so both `version` and `TOOL_VERSION` match), optionally
+ * quoted, then `:` or `=`, then a semver. A simple type annotation may stand in
+ * between (`NAME_VERSION: string = "X.Y.Z"`): names, `|`, `.`, `<>` and `[]` on
+ * one line. An annotation with quotes, commas, braces, parentheses or backticks
+ * is not recognised; otherwise a later `=` on the line (`"node":">=X.Y.Z"`, the
+ * next parameter's default) would be read as this identifier's version. Capture
+ * group 1 is the identifier name; capture group 2 is the matched version.
  *
  * This is a fixed literal rather than a pattern built around the version we are
  * looking for. Interpolating the version would mean escaping it, and would
  * build a RegExp from a non-literal — which Semgrep blocks, correctly. Matching
- * every declaration and comparing the captured value with `===` is both safer
+ * every occurrence and comparing the captured value with `===` is both safer
  * and more exact: no escaping, no regex metacharacter surface, and no chance of
  * "0.30.0" matching inside "0.30.01".
  */
 export const VERSION_DECLARATION =
-  /(?:^|\W)['"]?([\w$]*version[\w$]*)['"]?\s*[:=]\s*['"]?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)(?![\d.])/gi;
+  /(?:^|\W)['"]?([\w$]*version[\w$]*)['"]?\s*(?:[:=]\s*|:[\w$.<>[\]| \t]+(?<![<>])=\s*)['"]?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)(?![\d.])/gi;
 
 function expectedVersionIdentifiers(text, expected) {
   const identifiers = [];
