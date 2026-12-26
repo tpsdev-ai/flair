@@ -11,8 +11,8 @@
   > `500 agent_write_not_applied`. After `503 write_outcome_unknown` the server
   > does not know whether the change was stored. Look at the agent. If its
   > record exists, run `flair principal recheck <id>` for the same instance: with
-  > `--ops-port <port>` for a local one, with `--instance <url>` and
-  > `--admin-pass-file <path>` for a remote one. If there is none, restart the server
+  > `--ops-port <port>` for a local one or `--instance <url>` for a remote one, and with
+  > `--admin-pass-file <path>`. If there is none, restart the server
   > before you use that id again. Until the command has read the agent's record, or the
   > server restarts, changes that take this lock are refused for the agent, except an
   > administrator's `PUT`, removal or change of `status`.

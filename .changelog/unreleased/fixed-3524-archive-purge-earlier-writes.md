@@ -1,5 +1,6 @@
-- **Archiving, restoring or purging a memory answers 409 when another write changes the memory at the same time, instead of overwriting that change.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
-  Recording the use of a memory does not overwrite such a change either.
+- **Archiving, restoring or purging a memory answers 409 when another write changes the memory between the request's last read and its commit.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  A purge that waited for another write reads the memory after that write, and deletes it.
+  Recording the use of a memory does not overwrite a change by another write either.
 
   > **Heads-up:** after a 409 from `POST /MemoryArchive` or `POST /MemoryPurge`, read the
   > memory before you send the request again. The archive stores nothing on

@@ -1,2 +1,2 @@
-- **On Harper 5.4.x, background updates and the org event cleanup no longer overwrite a newer write to the same record.** ([#3528](https://github.com/tpsdev-ai/flair/pull/3528))
+- **On Harper 5.4.x, background updates and the org event cleanup keep a newer write to the same record.** ([#3528](https://github.com/tpsdev-ai/flair/pull/3528))
   Background updates are, for example, usage counts, promotion marks, `POST /MemoryReindex` and the records a federation sync writes. `POST /OrgEventMaintenance` keeps an expired event whose stored version is already newer than its own read, and counts it as `ahead` in its answer. An event kept because a newer write arrives after that read counts as `skipped`.

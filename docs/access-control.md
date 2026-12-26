@@ -175,14 +175,15 @@ reactivates it. Flair writes mappings through `flair mcp enable`,
 the XAA grant's); an administrator can also write one through the `Credential`
 resource.
 
-On POST, PUT and PATCH, the checks that run first decide before this rule:
-authentication, the owner checks, and the request checks (the rate limit and
-kind validation on POST and PUT, the single-record body on PATCH). For a
+On POST, PUT and PATCH, other checks decide before this rule, not always in this
+order: authentication, the owner checks, the check of the field types, and the
+request checks (the rate limit and kind validation on POST and PUT, the
+single-record body on PATCH). For a
 non-admin agent, the owner checks keep their own 403: on PATCH and PUT the
 owner-field guard refuses a change to the credential's principal, PUT refuses
 a body that names another principal, and PATCH, PUT and DELETE refuse a write
 to another principal's credential. On POST, a non-admin agent's credential is
-stamped with its own principal; a `principalId` in the body is not used. An
+stamped with its own principal, whichever principal the body names. An
 administrator may write another principal's credential. A non-admin agent's
 write that passes those checks gets HTTP 403
 with the error `idp_mapping_admin_only` when it would create an `idp`
