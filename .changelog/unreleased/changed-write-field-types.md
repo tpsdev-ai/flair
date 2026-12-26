@@ -4,8 +4,8 @@
   > **Heads-up:** a wrong type is now also refused in a declared field that the server drops
   > or sets itself, such as `updatedAt` or `_safetyFlags` of a memory, or `embedding` in an
   > agent's write. A wrong type that had an answer of its own, such as `invalid_visibility`,
-  > now gets `ValidationError`. `null`, and a field that the table does not declare, are
-  > treated as before.
+  > now gets `ValidationError`. This check passes over `null`, and over a field that the table
+  > does not declare.
   >
   > A `PATCH` with Harper's operation object, `{"__op__": "add", "value": 1}`, in a number
   > field is refused as well; send the new value.
