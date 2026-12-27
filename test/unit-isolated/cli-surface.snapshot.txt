@@ -1479,7 +1479,7 @@ flair rem promote
       description: Soul key (required when --to=soul; e.g. 'lessons', 'preference-X')
       attr: key
     --reviewer <id>
-      description: Reviewer agent id (default: FLAIR_AGENT_ID or 'admin')
+      description: Reviewer agent id (default with --to soul: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin'; with --to memory: the calling agent, or 'admin' for an administrator)
       attr: reviewer
 
 flair rem reject
@@ -4827,7 +4827,10 @@ Options:
   --to <target>       Promotion target: 'soul' or 'memory'
   --key <key>         Soul key (required when --to=soul; e.g. 'lessons',
                       'preference-X')
-  --reviewer <id>     Reviewer agent id (default: FLAIR_AGENT_ID or 'admin')
+  --reviewer <id>     Reviewer agent id (default with --to soul: FLAIR_AGENT_ID,
+                      else the agent whose key signed the read, else 'admin';
+                      with --to memory: the calling agent, or 'admin' for an
+                      administrator)
   -h, --help          display help for command
 
 Global Options:
