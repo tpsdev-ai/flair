@@ -207,6 +207,19 @@ test.each([[null, 1], [false, 0]] as const)("a remote instance that reports %p f
   expect(asked).toBe(0);
 });
 
+test.each([undefined, "failed"])("a remote instance with an unknown nightly, a last run 72 h ago and the status %p gives no 48 h warning (flair#3652)", async (word) => {
+  const rem = () => ({ nightlyEnabled: null, lastNightlyAt: hoursAgo(72), ...(word && { lastNightlyStatus: word }) });
+  const warnings = [FROM_SERVER, ...(word ? [{ level: "warn", message: ended(word) }] : [])];
+  const shown = warnings.map(({ level, message }) => `  ${level === "warn" ? "⚠" : "ℹ"} ${message}`).join("\n");
+  for (const args of [[], ["deep"]]) {
+    const output = await status(args, { baseUrl: REMOTE, rem: rem() });
+    expect(/Warnings .*\n([^]*?)(\n\n|$)/.exec(output)?.[1], args.join()).toBe(shown);
+    expect(JSON.parse(await status([...args, "--json"], { baseUrl: REMOTE, rem: rem() })).warnings, args.join()).toEqual(warnings);
+  }
+  expect(await status(["rem"], { baseUrl: REMOTE, rem: rem() })).not.toContain("⚠");
+  expect(asked).toBe(0);
+});
+
 test("no \"Last nightly\" line without a time; the warning still names the status (flair#3652)", async () => {
   for (const args of VIEWS) {
     const output = await status(args, { rem: { nightlyEnabled: null, lastNightlyAt: null, lastNightlyStatus: "failed" } });

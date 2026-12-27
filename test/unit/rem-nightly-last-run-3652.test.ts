@@ -3,10 +3,12 @@
  * and what it reported. Runs the CLI from source with a home of its own and a stand-in for the service
  * manager. The rows come from the real nightly runner, except in the tests that write the log themselves.
  */
-import { beforeEach, expect, test } from "bun:test";
+import { beforeAll, beforeEach, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { installFakeServiceManager } from "../helpers/fake-launchctl.ts";
+import { nodeBin } from "../helpers/node-runtime.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { ApiHttpError, ApiRequestOutcomeUnknown } from "../../src/lib/auth-resolve.ts";
 import { runNightlyCycle, type RunnerOpts } from "../../src/rem/runner.ts";
@@ -19,15 +21,21 @@ let manager: ReturnType<typeof installFakeServiceManager>;
 /** The report without a log. */
 let withoutLog: string;
 
-/** What the command prints for this home. Each invocation in these fixtures must exit with 0. */
-function nightlyStatus(): string {
-  const cli = Bun.spawnSync(["bun", join(import.meta.dir, "..", "..", "src", "cli.ts"), "rem", "nightly", "status"], {
+/** Runs the command for this home, with these arguments for bun. */
+function invoke(...bunArgs: string[]) {
+  const cli = Bun.spawnSync(["bun", ...bunArgs, join(import.meta.dir, "..", "..", "src", "cli.ts"), "rem", "nightly", "status"], {
     cwd: home, stdout: "pipe", stderr: "pipe", timeout: 30_000,
     env: { HOME: home, PATH: `${manager.pathEntry}:${process.env.PATH}`, TMPDIR: home },
   });
-  expect(cli.exitCode, cli.stderr.toString()).toBe(0);
   manager.assertClear();
-  return cli.stdout.toString();
+  return { exitCode: cli.exitCode, stdout: cli.stdout.toString(), stderr: cli.stderr.toString() };
+}
+
+/** What the command prints for this home. It must exit with 0. */
+function nightlyStatus(): string {
+  const { exitCode, stdout, stderr } = invoke();
+  expect(exitCode, stderr).toBe(0);
+  return stdout;
 }
 
 /** A server that answers every step of the cycle; `replace` changes single answers. */
@@ -47,6 +55,7 @@ const lastRow = () => JSON.parse(readFileSync(log, "utf8").trimEnd().split("\n")
 /** The report without a log, with these lines after the line about the shim. */
 const reportWith = (...lines: string[]) => withoutLog.replace(/^ {2}Shim: .*\n/m, (shim) => shim + lines.map((line) => `  ${line}\n`).join(""));
 
+beforeAll(() => ensureCliBuild(), 200_000);
 beforeEach(() => {
   home = tempDir("nightly-3652-");
   log = join(home, ".flair", "logs", "rem-nightly.jsonl");
@@ -96,7 +105,7 @@ test.each([
     "Unknown outcome:", "  - distillation: no complete response from /ReflectMemories", "  - dedup: no complete response from /MemoryDedupStats",
     "  These writes may or may not have taken effect. Inspect what was staged before re-running this cycle, once the server has settled.",
   ]],
-] as Array<[string, Partial<RunnerOpts>, string[]]>)("the last run is %p: its time, its status and all that it reported, also after a dry run", async (status, opts, lines) => {
+] as Array<[string, Partial<RunnerOpts>, string[]]>)("the last run is %p: its time, status, errors, skips and unknown outcomes, also after a dry run", async (status, opts, lines) => {
   expect((await run(opts)).status).toBe(status as any);
   expect(lastRow()).not.toHaveProperty("dryRun");
   const report = reportWith(`Last run:    ${T1}, ${status}`, ...lines);
@@ -125,6 +134,35 @@ test("the last run is found when more than 256 KiB of dry runs follow it", async
   const dry = JSON.stringify(lastRow()) + "\n";
   appendFileSync(log, dry.repeat(Math.ceil(256 * 1024 / dry.length)));
   expect(nightlyStatus()).toBe(reportWith(`Last run:    ${T1}, failed`, "Errors:", "  - memory-count: no rows", "  - soul-count: no rows"));
+}, 40_000);
+
+test("on a platform without a scheduler, the message and exit 1 stay, and the last run is shown", async () => {
+  const preload = join(home, "platform.cjs");
+  writeFileSync(preload, `require("node:os").platform = () => "win32";`);
+  const refused = { exitCode: 1, stderr: "Error: unsupported platform for REM nightly scheduler: win32 (only darwin and linux)\n" };
+  expect(invoke("--preload", preload)).toEqual({ ...refused, stdout: "" });
+  await run({ apiCall: server((method) => { if (method === "GET") throw new Error("no rows"); }) });
+  expect(invoke("--preload", preload)).toEqual({
+    ...refused, stdout: `  Last run:    ${T1}, failed\n  Errors:\n    - memory-count: no rows\n    - soul-count: no rows\n`,
+  });
+}, 70_000);
+
+test("without a scheduler, the last run also arrives when stdout is slow", async () => {
+  const preload = join(home, "slow.mjs");
+  // Under Node, where `console.log` can return before its text has left the process. Each write starts 0.1 s late.
+  writeFileSync(preload, `import os from "node:os"; import { syncBuiltinESMExports } from "node:module";
+os.platform = () => "win32"; syncBuiltinESMExports();
+const { stdout } = process, write = stdout._write;
+stdout._writev = null;
+stdout._write = (...args) => { setTimeout(() => write.apply(stdout, args), 100); };
+`);
+  await run({ apiCall: server((method) => { if (method === "GET") throw new Error("no rows"); }) });
+  const cli = Bun.spawnSync([nodeBin(), "--import", preload, join(import.meta.dir, "..", "..", "dist", "cli.js"), "rem", "nightly", "status"], {
+    cwd: home, stdout: "pipe", stderr: "pipe", timeout: 30_000, env: { HOME: home, PATH: process.env.PATH, TMPDIR: home },
+  });
+  expect(cli.stdout.toString()).toBe(`  Last run:    ${T1}, failed\n  Errors:\n    - memory-count: no rows\n    - soul-count: no rows\n`);
+  expect(cli.stderr.toString()).toStartWith("Error: unsupported platform");
+  expect(cli.exitCode).toBe(1);
 }, 40_000);
 
 test("an older row without a list of skips, entries and a time that are not text, an unknown status and a line that is cut off", () => {

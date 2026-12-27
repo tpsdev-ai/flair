@@ -15,6 +15,7 @@ let installed = true;
 let platformError = false;
 let platformName = "linux";
 let logText = "";
+let serviceText = "";
 let memoryReadError = false;
 let rows: Array<Record<string, unknown>> = [];
 const originalTransaction = (globalThis as any).transaction;
@@ -48,7 +49,7 @@ mock.module("node:fs", () => ({
         close: async () => {},
       };
     },
-    readFile: async () => absent(),
+    readFile: async (path: string) => path === SERVICE && serviceText ? serviceText : absent(),
     readdir: async () => absent(),
   },
 }));
@@ -163,6 +164,7 @@ beforeEach(() => {
   platformName = "linux";
   memoryReadError = false;
   logText = "";
+  serviceText = "";
   rows = [
     { id: "expired", agentId: "fixture-agent", validTo: "2000-01-01T00:00:00Z" },
     { id: "archived", archived: true, validTo: "2000-01-01T00:00:00Z" },
@@ -351,7 +353,7 @@ test("HealthDetail gives time and status of the last run that is not marked as a
     [row("completed", night) + row("failed", later, { dryRun: true }), night, "completed"], // a dry run that could not count the pending candidates
     [row("failed", night) + row("completed", later).slice(0, 30), night, "failed"], // cut off while it was written
     [row("gone", night), night, null], [row(["failed"], night), night, null], [row(undefined, night), night, null],
-    [row("failed", 0), null, "failed"], [row("failed", undefined), null, "failed"],
+    [row("failed", 0), null, "failed"], [row("failed", 5), null, "failed"], [row("failed", undefined), null, "failed"],
   ];
   for (const [text, at, status] of cases) {
     logText = text;
@@ -363,8 +365,19 @@ test("HealthDetail gives time and status of the last run that is not marked as a
   expect((await new HealthDetail().get()).rem.lastDistillationIncomplete).toBe(false);
   logText = complete + row("failed", undefined) + dry;
   expect((await new HealthDetail().get()).rem).toMatchObject({ lastNightlyAt: null, lastNightlyStatus: "failed", lastDistillationIncomplete: true, lastDistilledAt: night });
-  // The run is before the last 256 KiB of the log, the part that the server reads.
-  logText = row("failed", night) + dry.repeat(Math.ceil(256 * 1024 / dry.length));
+});
+
+test("HealthDetail takes the last run from the last 262,144 bytes of the log, also when the installed scheduler names another agent (flair#3652)", async () => {
+  serviceText = "[Service]\nEnvironment=FLAIR_AGENT_ID=fixture-agent\n";
+  const night = new Date(NOW - 3_600_000).toISOString();
+  const row = (status: string, more = {}) => JSON.stringify({ status, runAt: night, agentId: "agent-b", errors: [], skips: [], ...more }) + "\n";
+  const last = row("failed") + row("dry-run", { dryRun: true });
+  // The row of the failed run starts exactly 262,144 bytes before the end.
+  logText = row("completed") + last + "\n".repeat(262_144 - last.length);
+  const detail = await new HealthDetail().get();
+  expect(detail.memories.expiredByAgent.agents).toEqual([{ agentId: "fixture-agent", count: 1, nightlyDriverInstalled: true }]);
+  expect(detail.rem).toMatchObject({ lastNightlyAt: night, lastNightlyStatus: "failed" });
+  logText += "\n";
   expect((await new HealthDetail().get()).rem).toMatchObject({ lastNightlyAt: null, lastNightlyStatus: null });
 });
 

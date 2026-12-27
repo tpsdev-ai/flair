@@ -1241,13 +1241,14 @@ export function register(program: Command): void {
     .description("Show whether the nightly scheduler is installed and genuinely active, and how the last run ended")
     .action(async () => {
       const { schedulerStatus, formatStatusReport } = await import("../rem/scheduler.js");
+      const lastRun = lastRunLines((await import("../rem/runner.js")).REM_NIGHTLY_LOG);
       try {
-        const s = schedulerStatus();
-        const { lines } = formatStatusReport(s, lastRunLines((await import("../rem/runner.js")).REM_NIGHTLY_LOG));
+        const { lines } = formatStatusReport(schedulerStatus(), lastRun);
         for (const line of lines) console.log(line);
       } catch (err: any) {
         console.error(`Error: ${err.message}`);
-        process.exit(1);
+        for (const line of lastRun) console.log(line);
+        process.exitCode = 1;
       }
     });
 
