@@ -1015,7 +1015,7 @@ export function register(program: Command): void {
     .option("--rationale <text>", "Why this candidate is being promoted (required, no rubber-stamp)")
     .option("--to <target>", "Promotion target: 'soul' or 'memory'")
     .option("--key <key>", "Soul key (required when --to=soul; e.g. 'lessons', 'preference-X')")
-    .option("--reviewer <id>", "Reviewer agent id (default with --to soul: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin'; with --to memory: the calling agent, or 'admin' for an administrator)")
+    .option("--reviewer <id>", "Reviewer agent id (default with --to soul: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin'; with --to memory: the caller)")
     .action(async (candidateId: string, opts: any) => {
       const validationErr = validatePromoteOpts(opts);
       if (validationErr) {
