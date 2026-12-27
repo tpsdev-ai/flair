@@ -1091,7 +1091,7 @@ describe("runAgentHomeStamp — a refused stamp is sent again at once", () => {
         sent += 1;
         const res = await answer(opts.signal);
         if (res.ok) {
-          const answerBody = await res.clone().json() as { stamped?: unknown };
+          const answerBody = await res.clone().json().catch(() => null) as { stamped?: unknown } | null;
           if (answerBody?.stamped === true) applied = true;
         }
         return res;
@@ -1169,6 +1169,10 @@ describe("runAgentHomeStamp — a refused stamp is sent again at once", () => {
     ["a refusal that breaks off", () => new Response(new ReadableStream({
       start(c) { c.error(new TypeError("terminated", { cause: { code: "ECONNRESET" } })); },
     }), { status: 503 }), "an incomplete HTTP 503 answer (ECONNRESET)"],
+    ["a success that breaks off", () => new Response(new ReadableStream({
+      start(c) { c.error(new TypeError("terminated", { cause: { code: "ECONNRESET" } })); },
+    }), { status: 200 }), "an incomplete HTTP 200 answer (ECONNRESET)"],
+    ["a success that is not JSON", () => new Response("not json", { status: 200 }), "an HTTP 200 answer that is not JSON"],
   ] as const) {
     test(`${name} names the agent, the unknown outcome and the recheck command`, async () => {
       const { fetchImpl, sent } = refusingFake([answer]);
@@ -1186,8 +1190,12 @@ describe("runAgentHomeStamp — a refused stamp is sent again at once", () => {
     const { fetchImpl, sent } = refusingFake([() => jsonResponse({ error: "write_outcome_unknown" }, 503)]);
     const error = await runAgentHomeStamp({ ...base, fetchImpl }).then(() => null, (err: Error) => err);
     expect(sent()).toBe(1);
-    expect(error?.message).toContain("Run this first, then the stamp again (a stamp changes only an agent that has no home):");
-    expect(error?.message.split("\n").at(-1)).toBe("env -u FLAIR_URL flair principal recheck --ops-port 19999 --admin-user 'ops admin' --admin-pass-file '<path>' -- agent-a");
+    expect(error?.message.split("\n")).toEqual([
+      "Failed to stamp the home on agent 'agent-a': HTTP 503: write_outcome_unknown",
+      "The outcome of a write to this agent is not known.",
+      "Run this first, then the stamp again (a stamp changes only an agent that has no home):",
+      "env -u FLAIR_URL flair principal recheck --ops-port 19999 --admin-user 'ops admin' --admin-pass-file '<path>' -- agent-a",
+    ]);
   });
 
   test("no answer after a busy one: the line is about the last request", async () => {
@@ -1240,8 +1248,12 @@ describe("runAgentHomeStamp — a refused stamp is sent again at once", () => {
     }
   });
 
-  test("a 404 on a repeat is reported vanished, and its text is not read", async () => {
-    const gone = jsonResponse({ error: "agent_home_stamp_no_row" }, 404);
+  test("a 404 on a repeat is reported vanished, and its text is cancelled unread, also when that fails", async () => {
+    const seen: string[] = [];
+    const gone = new Response(new ReadableStream({
+      pull() { seen.push("read"); },
+      cancel() { seen.push("cancelled"); throw new Error("cancel failed"); },
+    }, { highWaterMark: 0 }), { status: 404 });
     const { fetchImpl, sent } = refusingFake([
       () => jsonResponse({ error: "stored_row_changed" }, 409),
       () => gone,
@@ -1249,7 +1261,7 @@ describe("runAgentHomeStamp — a refused stamp is sent again at once", () => {
     const result = await runAgentHomeStamp({ ...base, fetchImpl });
     expect(sent()).toBe(2);
     expect(result.vanished).toEqual(["agent-a"]);
-    expect(gone.bodyUsed).toBe(false);
+    expect(seen).toEqual(["cancelled"]);
     expect(result.stamped).toEqual([]);
   });
 });

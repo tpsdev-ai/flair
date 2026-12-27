@@ -510,6 +510,7 @@ test("agent stamp-home prints a refused stamp and its command as an error, witho
   const code = await run([...args, "--apply"]);
   expect(lastErrors).toEqual([
     "Error: Failed to stamp the home on agent 'stamp-agent': HTTP 503: write_outcome_unknown\n" +
+      "The outcome of a write to this agent is not known.\n" +
       "Run this first, then the stamp again (a stamp changes only an agent that has no home):\n" +
       "env -u FLAIR_URL flair principal recheck --ops-port 29925 --admin-user 'ops admin' --admin-pass-file '<path>' -- stamp-agent",
   ]);

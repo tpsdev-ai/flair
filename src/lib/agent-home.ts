@@ -663,7 +663,9 @@ export async function runAgentHomeStamp(args: {
         });
         got = `an incomplete HTTP ${res.status} answer`;
         // A 404 is complete with its status: the resource found no row to stamp.
-        text = res.ok || res.status === 404 ? "" : await res.text();
+        // Its text is cancelled unread, which frees the connection.
+        text = res.status === 404 ? "" : await res.text();
+        if (res.status === 404) void res.body?.cancel().catch(() => {});
       } catch (err) {
         // The write may have been applied: name the command to run first.
         throw new Error(
@@ -681,7 +683,9 @@ export async function runAgentHomeStamp(args: {
       // A known-unknown outcome names the command to run first.
       const failure = `Failed to stamp the home on agent '${id}': ${describeHttpFailure(res.status, text, sent.values, sent.withhold)}`;
       const unconfirmed = res.status === 503 && refusalName(text) === "write_outcome_unknown";
-      throw new Error(unconfirmed ? `${failure}\n${stampUnknownRemedy(args, id)}` : failure);
+      throw new Error(
+        unconfirmed ? `${failure}\nThe outcome of a write to this agent is not known.\n${stampUnknownRemedy(args, id)}` : failure,
+      );
     }
     // The resource confirms whether IT applied the stamp (`stamped: true`), and
     // the decision is made there, under the agent write lock. A read-back that
@@ -689,7 +693,15 @@ export async function runAgentHomeStamp(args: {
     // may have set the same home, or a later merge may own the row. Count a row
     // stamped only when the resource applied it AND the read-back still shows
     // this instance's home with no provenance.
-    const body = (await res.json().catch(() => null)) as { stamped?: unknown } | null;
+    let body: { stamped?: unknown } | null;
+    try {
+      body = JSON.parse(text) as { stamped?: unknown } | null;
+    } catch {
+      throw new Error(
+        `The home stamp for agent '${id}' was not confirmed: an HTTP ${res.status} answer that is not JSON, so its outcome is not known.\n` +
+          stampUnknownRemedy(args, id),
+      );
+    }
     const applied = body?.stamped === true;
     const back = await readAgentRowForStamp({ opsUrl: args.opsUrl, authHeader: args.authHeader, id, fetchImpl, timeoutMs });
     if (back === "unreadable") {
