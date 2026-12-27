@@ -50,6 +50,7 @@ import {
   signInsteadOfAmbient,
 } from "./auth-resolve.js";
 import { InstanceGuardRefusal, isOperatorSupplied, type AdminCredentialSource } from "./guarded-instance-fetch.js";
+import type { SendInit } from "./long-request.js";
 
 /** The admin credential a direct send carries, as the site resolved it. */
 export interface InstanceCredential {
@@ -98,7 +99,7 @@ function plainHeaders(headers: RequestInit["headers"]): Record<string, string> {
 export function instanceOpsFetcher(
   endpoints: InstanceEndpoints,
   credential: InstanceCredential,
-): (input: string | URL, init?: RequestInit) => Promise<Response> {
+): (input: string | URL, init?: SendInit) => Promise<Response> {
   const guarded = credentialFetch(credential.source, { baseUrl: endpoints.httpUrl, opsUrl: endpoints.opsUrl });
   return async (input, init = {}) =>
     guarded(String(input), { ...init, headers: { ...plainHeaders(init.headers), authorization: authorizationValue(credential) } });

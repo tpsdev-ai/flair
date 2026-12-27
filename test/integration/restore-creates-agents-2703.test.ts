@@ -191,7 +191,8 @@ beforeAll(async () => {
   expect((await send(source, "PUT", "/Memory/m-a-admin", memory("a-admin", "edited with a PUT"))).status).toBe(200);
   expect((await send(source, "PATCH", "/Memory/m-a-deactivated", { content: "edited with a PATCH" })).status).toBe(204);
   archivePath = join(scratch, "backup.json");
-  const made = await flair("backup", "--url", source.httpURL, "--ops-target", source.opsURL, "--admin-pass-file", passFile(source), "--output", archivePath);
+  // A limit above 300 s: these operations requests go over node:http (flair#3646).
+  const made = await flair("backup", "--url", source.httpURL, "--ops-target", source.opsURL, "--ops-timeout-ms", "600000", "--admin-pass-file", passFile(source), "--output", archivePath);
   expect(made.code, made.stderr).toBe(0);
   archive = JSON.parse(readFileSync(archivePath, "utf8"));
 }, HARPER_START_BUDGET_MS * 2 + 180_000);

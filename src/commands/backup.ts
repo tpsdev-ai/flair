@@ -9,6 +9,7 @@ import { Command } from "commander";
 import { readExactTableCount } from "../lib/ops-table-count.js";
 import { adminPassSource, resolveAdminUser } from "../lib/auth-resolve.js";
 import { endCommandOnRefusal, instanceOpsFetcher, instanceTerminalRestFetcher, type InstanceCredential } from "../lib/instance-credential-send.js";
+import { FETCH_WAIT_LIMIT_MS } from "../lib/long-request.js";
 import { flairBackupOutputPath } from "../lib/flair-paths.js";
 import { publishBackupArtifact } from "../lib/backup-artifact.js";
 import { decideInstanceAnswer, readableInstanceRows } from "../lib/instance-identity-row.js";
@@ -147,6 +148,7 @@ addSharedCredentialOptions(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
           signal,
+          long: opsTimeoutMs > FETCH_WAIT_LIMIT_MS,
         }).catch((error) => {
           if (signal.aborted || error instanceof Error && error.name === "TimeoutError") throw error;
           throw new Error("request failed");
