@@ -11,6 +11,7 @@ import { isLoopbackUrl } from "../component-env.js";
 import { ApiHttpError, resolveAdminUser } from "../lib/auth-resolve.js";
 import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { instanceRestRequest, SignedFallbackOtherAgent, type InstanceCredential } from "../lib/instance-credential-send.js";
+import { nightlyStatus } from "../lib/nightly-log.js";
 import { opsApiBindFinding } from "../lib/ops-api-bind.js";
 import { agentKeyLocations, formatKeyModeFinding, keyModesUnsupported, KEY_MODES_UNSUPPORTED_MESSAGE, type KeyLocation, scanAgentKeyModes } from "../lib/key-dir.js";
 import { escapeTerminalText } from "../lib/terminal-text.js";
@@ -337,19 +338,23 @@ function queriesThisMachine(opts: any, baseUrl: string): boolean {
 /**
  * The server does not ask launchd or systemd about the REM nightly (flair#3641). For an instance on
  * this machine, this puts their answer into `rem.nightlyEnabled`, and a warning about an active
- * nightly that does not run beside the server's.
+ * nightly that does not run beside the server's. For every instance whose nightly is not reported as
+ * disabled, a last run that failed, is unresolved or was refused is a warning too (flair#3652).
  */
 async function askNightly(opts: any, baseUrl: string, healthData: any): Promise<void> {
   const rem = healthData?.rem;
+  if (!rem) return;
+  const warn = (message: string) => { healthData.warnings = [...(Array.isArray(healthData.warnings) ? healthData.warnings : []), { level: "warn", message }]; };
+  let active: boolean | null = null;
   try {
-    if (!rem || !queriesThisMachine(opts, baseUrl)) return;
-    const { schedulerStatus } = await import("../rem/scheduler.js");
-    rem.nightlyEnabled = schedulerStatus().active;
-  } catch { return; } // no port, or a lookup that throws: the server's answer stays
-  if (rem.nightlyEnabled && Date.now() - Date.parse(rem.lastNightlyAt) > 48 * 3600 * 1000) {
-    healthData.warnings = [...(Array.isArray(healthData.warnings) ? healthData.warnings : []), { level: "warn", message: "nightly REM hasn't run in >48h" }];
-  }
+    if (queriesThisMachine(opts, baseUrl)) active = rem.nightlyEnabled = (await import("../rem/scheduler.js")).schedulerStatus().active;
+  } catch { /* no port, or a lookup that throws: the server's answer stays */ }
+  if (active && typeof rem.lastNightlyAt === "string" && Date.now() - Date.parse(rem.lastNightlyAt) > 48 * 3600 * 1000) warn("nightly REM hasn't run in >48h");
+  if (rem.nightlyEnabled !== false && ["failed", "unresolved", "refused"].includes(rem.lastNightlyStatus)) warn(`Last REM nightly: ${rem.lastNightlyStatus}. See why on its host: flair rem nightly status`);
 }
+
+/** The end of a "Last nightly" line: how the run ended, or nothing when the server gives no word that is known here. */
+const nightlyEnding = (rem: any): string => nightlyStatus(rem.lastNightlyStatus) ? `, ${rem.lastNightlyStatus}` : "";
 
 /**
  * When a configured-localhost URL is unreachable, probe a small candidate-port
@@ -738,7 +743,7 @@ const statusCmd = program
           ? render.wrap(render.c.dim, "disabled")
           : render.wrap(render.c.dim, "unknown (check on its host: flair rem nightly status)");
       console.log(render.kv("Nightly", nightlyTxt));
-      if (r.nightlyEnabled && r.lastNightlyAt) console.log(render.kv("Last nightly", render.relativeTime(r.lastNightlyAt)));
+      if (r.nightlyEnabled && r.lastNightlyAt) console.log(render.kv("Last nightly", render.relativeTime(r.lastNightlyAt) + nightlyEnding(r)));
       const ds = distillationStaleness(r);
       if (typeof r.pendingCandidates === "number") {
         console.log(render.kv("Pending candidates", render.wrap(ds.stale || r.pendingCandidates > 0 ? render.c.yellow : render.c.dim, String(r.pendingCandidates))));
@@ -833,7 +838,7 @@ statusCmd
         : render.wrap(render.c.dim, "unknown (check on its host: flair rem nightly status)");
     console.log(render.kv("Nightly", nightlyTxt, 18));
     if (r.lastNightlyAt) {
-      console.log(render.kv("Last nightly", `${render.relativeTime(r.lastNightlyAt)} ${render.wrap(render.c.dim, `(${escapeTerminalText(String(r.lastNightlyAt))})`)}`, 18));
+      console.log(render.kv("Last nightly", `${render.relativeTime(r.lastNightlyAt)} ${render.wrap(render.c.dim, `(${escapeTerminalText(String(r.lastNightlyAt))})`)}${nightlyEnding(r)}`, 18));
     }
     const ds = distillationStaleness(r);
     if (typeof r.pendingCandidates === "number") {
@@ -1246,7 +1251,7 @@ statusCmd
       console.log(`Last restorative:  ${relativeTime(r.lastRestorativeAt)}`);
       const nightly = r.nightlyEnabled === true ? "enabled" : r.nightlyEnabled === false ? "disabled" : "unknown (check on its host: flair rem nightly status)";
       console.log(`Nightly:           ${nightly}`);
-      if (r.lastNightlyAt) console.log(`Last nightly:      ${relativeTime(r.lastNightlyAt)} (${escapeTerminalText(String(r.lastNightlyAt))})`);
+      if (r.lastNightlyAt) console.log(`Last nightly:      ${relativeTime(r.lastNightlyAt)} (${escapeTerminalText(String(r.lastNightlyAt))})${nightlyEnding(r)}`);
       if (typeof r.pendingCandidates === "number") console.log(`Pending candidates: ${r.pendingCandidates}`);
       const ds = distillationStaleness(r);
       if (typeof r.pendingCandidates === "number" || ds.lastDistilledAt || ds.stale) {

@@ -51,8 +51,8 @@ async function health(): Promise<{ rem: Record<string, unknown>; warnings: strin
   return { rem: body.rem, warnings: body.warnings.map((w: any) => w.message).filter((m: string) => m.includes("REM nightly")) };
 }
 
-/** The output of `flair status <args>`, and what it says about the nightly driver. */
-async function status(args: string[]): Promise<{ out: string; nightly: string }> {
+/** The output of the CLI, in the home that Harper has. */
+async function cli(args: string[]): Promise<string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !/^(FLAIR|HDB|HARPER)_/.test(key)) env[key] = value;
   const home = harper.installDir;
@@ -60,11 +60,17 @@ async function status(args: string[]): Promise<{ out: string; nightly: string }>
     HOME: home, PATH: `${manager}:${env.PATH}`, NO_COLOR: "1", FLAIR_OUTPUT: "human",
     FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_OPS_PORT: new URL(harper.opsURL).port,
   });
-  const child = spawn(nodeBin({ env, cwd: home }), [CLI, "status", ...args], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+  const child = spawn(nodeBin({ env, cwd: home }), [CLI, ...args], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
   let out = "";
   child.stdout.on("data", (d) => { out += d; });
   child.stderr.on("data", (d) => { out += d; });
   await new Promise((done) => child.on("close", done));
+  return out;
+}
+
+/** The output of `flair status <args>`, and what it says about the nightly driver. */
+async function status(args: string[]): Promise<{ out: string; nightly: string }> {
+  const out = await cli(["status", ...args]);
   const lines = out.split("\n").map((l) => l.trim().replace(/\s+/g, " ")).filter((l) => l.startsWith("Nightly "));
   expect(lines, out).toHaveLength(1);
   return { out, nightly: lines[0]! };
@@ -149,6 +155,28 @@ test("the last run is 3 days ago, in a line that the nightly runner wrote: a war
   const late = (await here()).out;
   expect(late).toContain("nightly REM hasn't run in >48h");
   expect(late).toMatch(/Last nightly\s+3d ago/);
+  expect(late).toMatch(/Last nightly\s+3d ago, paused/);
   notActive();
   expect((await here()).out).not.toContain("hasn't run in >48h");
+}, 180_000);
+
+test("the last run failed: the server names it, also after a dry run that fails, `flair status` warns, and the command in the warning says why (flair#3652)", async () => {
+  const home = harper.installDir;
+  const runAt = new Date(Date.now() - 3_600_000);
+  const run = (nowOverride: Date, dryRun: boolean) => runNightlyCycle({
+    agentId: "agent-3652", flairVersion: "0.0.0", envPaused: false, pauseFlagPath: join(home, "no-pause"), logPath: join(home, ".flair", "logs", "rem-nightly.jsonl"),
+    apiCall: async () => { throw new Error("no rows"); },
+    healthProbe: async () => ({ ok: true, elapsedMs: 0 }), nowOverride, dryRun,
+  });
+  expect((await run(runAt, false)).status).toBe("failed");
+  expect((await run(new Date(), true)).status).toBe("failed");
+  expect((await health()).rem).toMatchObject({ lastNightlyAt: runAt.toISOString(), lastNightlyStatus: "failed" });
+  active();
+  const WARNING = "Last REM nightly: failed. See why on its host: flair rem nightly status";
+  const { out } = await here();
+  expect(out).toMatch(/Last nightly\s+1h ago, failed/);
+  expect(out).toContain(WARNING);
+  expect((await status(["--target", harper.httpURL])).out).toContain(WARNING);
+  const why = await cli(["rem", "nightly", "status"]);
+  expect(why).toContain(`  Last run:    ${runAt.toISOString()}, failed\n  Errors:\n    - memory-count: no rows\n    - soul-count: no rows\n`);
 }, 180_000);

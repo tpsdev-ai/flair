@@ -1,0 +1,2 @@
+- **`flair status` warns when the last REM nightly run failed, was refused or is unresolved.** ([#3652](https://github.com/tpsdev-ai/flair/issues/3652))
+  The line "Last nightly" ends with the status, `--json` has it in `rem.lastNightlyStatus`, and `flair rem nightly status` shows the last run from the local log; a run that the log marks as a dry run does not count, and there is no warning when the nightly is reported as disabled.

@@ -1,4 +1,5 @@
 import { systemdAgentId } from "../src/lib/systemd-agent-id.js";
+import { lastNightlyRow, nightlyStatus } from "../src/lib/nightly-log.js";
 import { Resource, databases, server, logger } from "harper";
 import { promises as fsp, existsSync, readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
@@ -720,8 +721,8 @@ export class HealthDetail extends Resource {
       nightlyProbeOk = true;
 
       const nightlyRecords = await tailJsonl(nightlyLog);
-      const lastNightlyRec = nightlyRecords[nightlyRecords.length - 1];
-      const lastNightlyAt = lastNightlyRec?.runAt ?? null;
+      const lastNightlyRec = lastNightlyRow(nightlyRecords);
+      const lastNightlyAt = typeof lastNightlyRec?.runAt === "string" ? lastNightlyRec.runAt : null;
 
       // Newest distillation from a completed cycle with no errors or skips, observed in the server-local log tail.
       let lastDistilledAt: string | null = null;
@@ -753,6 +754,7 @@ export class HealthDetail extends Resource {
         lastRestorativeAt,
         nightlyEnabled: nightlyInstalled === false ? false : null,
         lastNightlyAt,
+        lastNightlyStatus: nightlyStatus(lastNightlyRec?.status),
         lastDistilledAt,
         lastDistillationIncomplete,
         pendingCandidates,
