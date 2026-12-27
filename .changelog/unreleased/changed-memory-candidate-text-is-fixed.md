@@ -10,7 +10,7 @@
   > - `409` `candidate_fixed`, for administrators too: a write that would change a field
   >   outside the decision, for example a `PUT` without the `claim`. To correct a
   >   pending candidate, reject it first and, only if that succeeds, `POST` a new one.
-  >   A `DELETE` can erase a completed review without undoing a promotion.
+  >   A `DELETE` can erase a completed review.
   > - `404` `candidate_not_stored`: a `PUT` to an id without a candidate.
   > - `400` `candidate_id_not_accepted`: a `POST` with an id. The server chooses it.
   > - `400` `candidate_already_decided`: a `POST` with a decision.
