@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node
 
 import { dirname, resolve } from "node:path";
 import * as render from "../render.js";
-import { isLocalBase, envAdminPass, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions, AdminPassSourceError, ADMIN_PASS_FILE_FLAG, ADMIN_PASS_HELP, ApiHttpError, ApiRequestOutcomeUnknown, apiErrorRawBody, boundErrorText, resolveRemRequestDeadlineMs, DEFAULT_REM_REQUEST_DEADLINE_MS } from "../lib/auth-resolve.js";
+import { isLocalBase, envAdminPass, resolveAdminUser, resolveLocalAdminPass, addAdminPassOptions, AdminPassSourceError, ADMIN_PASS_FILE_FLAG, ADMIN_PASS_HELP, ApiHttpError, ApiRequestOutcomeUnknown, type AgentSigner, apiErrorRawBody, boundErrorText, resolveRemRequestDeadlineMs, DEFAULT_REM_REQUEST_DEADLINE_MS } from "../lib/auth-resolve.js";
 import type { OpsSearch } from "../rem/runner.js";
 import {
   validatePromoteOpts,
@@ -117,9 +117,23 @@ function api(...args: any[]): Promise<any> {
 }
 /** The server's refusal of a decision can name stored text: escape it for the terminal. */
 const rethrowForTerminal = (err: unknown): never => { throw err instanceof ApiHttpError ? new Error(escapeTerminalText(err.message)) : err; };
-/** Store a decision on a candidate: only its fields are sent. */
-async function storeDecision(candidateId: string, decision: Record<string, string>): Promise<void> {
-  const answer = await api("PATCH", `/MemoryCandidate/${encodeRecordId(candidateId)}`, decision)
+/**
+ * Read a candidate to decide on it (flair#3667). Without `FLAIR_AGENT_ID`, `signer` is the agent and key file of the
+ * successful signed read, whether tier 5 selected it or it replaced a refused credential. With `FLAIR_AGENT_ID`, the
+ * decision uses the existing credential resolution order.
+ */
+async function readForDecision(candidateId: string): Promise<{ candidate: any; signer?: AgentSigner }> {
+  let signer: AgentSigner | undefined;
+  const onSigner = process.env.FLAIR_AGENT_ID ? undefined : (by: AgentSigner) => { signer = by; };
+  const candidate = await api("GET", `/MemoryCandidate/${encodeRecordId(candidateId)}`, undefined, { onSigner });
+  return { candidate, signer };
+}
+/**
+ * Store a decision on a candidate: only its fields are sent. With `signer`, no redirect is followed, and its key file is
+ * tried first; if signing fails, credential resolution continues in its usual order.
+ */
+async function storeDecision(candidateId: string, decision: Record<string, string>, signer: AgentSigner | undefined): Promise<void> {
+  const answer = await api("PATCH", `/MemoryCandidate/${encodeRecordId(candidateId)}`, decision, signer && { agentId: signer.agentId, explicitKeyPath: signer.keyPath, refuseRedirects: true })
     .catch(rethrowForTerminal);
   if (answer?.error) throw new Error(`candidate row update failed: ${escapeTerminalText(String(answer.error))}`);
 }
@@ -1001,17 +1015,17 @@ export function register(program: Command): void {
     .option("--rationale <text>", "Why this candidate is being promoted (required, no rubber-stamp)")
     .option("--to <target>", "Promotion target: 'soul' or 'memory'")
     .option("--key <key>", "Soul key (required when --to=soul; e.g. 'lessons', 'preference-X')")
-    .option("--reviewer <id>", "Reviewer agent id (default: FLAIR_AGENT_ID or 'admin')")
+    .option("--reviewer <id>", "Reviewer agent id (default with --to soul: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin'; with --to memory: the caller)")
     .action(async (candidateId: string, opts: any) => {
       const validationErr = validatePromoteOpts(opts);
       if (validationErr) {
         console.error(`Error: ${validationErr}`);
         process.exit(1);
       }
-      const reviewerId = opts.reviewer || process.env.FLAIR_AGENT_ID || "admin";
+      const named = opts.reviewer || process.env.FLAIR_AGENT_ID;
       // The human promote path must not record a reserved machine reviewerId
       // (Sherlock #4): that would launder automated attribution.
-      const reviewerErr = validateHumanReviewerId(reviewerId);
+      const reviewerErr = validateHumanReviewerId(named);
       if (reviewerErr) {
         console.error(`Error: ${reviewerErr}`);
         process.exit(1);
@@ -1029,7 +1043,8 @@ export function register(program: Command): void {
           return;
         }
         // Fetch the candidate
-        const candidate = await api("GET", `/MemoryCandidate/${encodeRecordId(candidateId)}`);
+        const { candidate, signer } = await readForDecision(candidateId);
+        const reviewerId = named || signer?.agentId || "admin";
         const candidateData = (candidate && !candidate.error) ? candidate : null;
         const decision = decideCandidateAction(candidateData, "promote");
         if (!decision.ok) {
@@ -1104,7 +1119,7 @@ export function register(program: Command): void {
         }
         console.log(escapeTerminalText(`✅ Wrote Soul ${soulId} (key=${opts.key})`));
         // Update the candidate row
-        await storeDecision(candidateId, { status: "promoted", target: opts.to, reviewerId, reviewRationale: opts.rationale, decidedAt })
+        await storeDecision(candidateId, { status: "promoted", target: opts.to, reviewerId, reviewRationale: opts.rationale, decidedAt }, signer)
           .catch((err) => { console.error(escapeTerminalText(`The Soul entry ${soulId} was written and stays.`)); throw err; });
         console.log(`✅ Candidate ${candidateId} marked promoted → ${opts.to}, reviewer=${reviewerId}`);
       } catch (err: any) {
@@ -1125,17 +1140,17 @@ export function register(program: Command): void {
     .argument("<candidate-id>", "MemoryCandidate id to reject")
     .option("--port <port>", "Harper HTTP port")
     .option("--reason <text>", "Why this candidate is being rejected (required)")
-    .option("--reviewer <id>", "Reviewer agent id (default: FLAIR_AGENT_ID or 'admin')")
+    .option("--reviewer <id>", "Reviewer agent id (default: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin')")
     .action(async (candidateId: string, opts: any) => {
       const validationErr = validateRejectOpts(opts);
       if (validationErr) {
         console.error(`Error: ${validationErr}`);
         process.exit(1);
       }
-      const reviewerId = opts.reviewer || process.env.FLAIR_AGENT_ID || "admin";
 
       try {
-        const candidate = await api("GET", `/MemoryCandidate/${encodeRecordId(candidateId)}`);
+        const { candidate, signer } = await readForDecision(candidateId);
+        const reviewerId = opts.reviewer || process.env.FLAIR_AGENT_ID || signer?.agentId || "admin";
         const candidateData = (candidate && !candidate.error) ? candidate : null;
         const decision = decideCandidateAction(candidateData, "reject");
         if (!decision.ok) {
@@ -1149,7 +1164,7 @@ export function register(program: Command): void {
         }
 
         const decidedAt = new Date().toISOString();
-        await storeDecision(candidateId, { status: "rejected", reviewerId, reviewRationale: opts.reason, decidedAt });
+        await storeDecision(candidateId, { status: "rejected", reviewerId, reviewRationale: opts.reason, decidedAt }, signer);
         console.log(`✅ Candidate ${candidateId} rejected by ${reviewerId}`);
         console.log(`   Reason: ${opts.reason}`);
       } catch (err: any) {

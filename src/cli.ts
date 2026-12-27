@@ -2899,7 +2899,7 @@ function b64url(bytes: Uint8Array): string {
  *
  * This function is for the Harper HTTP/REST API.
  */
-async function api(method: string, path: string, body?: any, options?: { baseUrl?: string; opsUrl?: string; opsFlags?: OpsFlags; keysDir?: string; agentId?: string | null; agentIdSource?: SigningIdentitySource; explicitAdminPass?: string; adminUser?: string; signedOnly?: boolean; refuseRedirects?: boolean; deadlineMs?: number; deadlineSource?: RequestDeadlineSource; tolerateUnparsedSuccessBody?: boolean }): Promise<any> {
+async function api(method: string, path: string, body?: any, options?: { baseUrl?: string; opsUrl?: string; opsFlags?: OpsFlags; keysDir?: string; agentId?: string | null; agentIdSource?: SigningIdentitySource; explicitAdminPass?: string; adminUser?: string; signedOnly?: boolean; refuseRedirects?: boolean; deadlineMs?: number; deadlineSource?: RequestDeadlineSource; tolerateUnparsedSuccessBody?: boolean; onSigner?: (signer: AgentSigner) => void; explicitKeyPath?: string }): Promise<any> {
   // Resolve port via the canonical path (flair#1129): options.baseUrl > FLAIR_URL > resolveHttpPort.
   // api() callers mean the default install, so resolveHttpPort({}) with no --data-dir is correct.
   const hasExplicitBase = !!(options?.baseUrl || process.env.FLAIR_URL);
@@ -2939,6 +2939,10 @@ async function api(method: string, path: string, body?: any, options?: { baseUrl
     deadlineMs: options?.deadlineMs,
     deadlineSource: options?.deadlineSource,
     tolerateUnparsedSuccessBody: options?.tolerateUnparsedSuccessBody,
+    explicitKeyPath: options?.explicitKeyPath,
+    // `onSigner`: the key of a successful signed request, whether tier 5 selected it or it replaced a refused credential.
+    onSignedFallback: options?.onSigner,
+    onFloorSigner: options?.onSigner,
   };
 
   // The port the operator wrote in ~/.flair/config.yaml, when it differs from
