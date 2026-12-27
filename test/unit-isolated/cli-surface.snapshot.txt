@@ -2,7 +2,7 @@
 # Byte-identical gate for src/cli.ts modularization. Do not edit by hand.
 # Refresh: UPDATE_CLI_SURFACE_SNAPSHOT=1 bun test test/unit-isolated/cli-surface-snapshot.test.ts
 # helpWidth=80 (pinned; TTY columns must not affect this file)
-# commands=150 options=710
+# commands=150 options=709
 #
 # TREE is registration order: every command/subcommand + declared options/args.
 # HELP is each command's outputHelp() (--help, including addHelpText).
@@ -1460,7 +1460,7 @@ flair rem candidates
       attr: json
 
 flair rem promote
-  description: Promote a memory candidate to Soul or persistent Memory (rationale required)
+  description: Promote a memory candidate to persistent Memory (rationale required)
   usage: [options] <candidate-id>
   arguments:
     candidate-id (required)
@@ -1473,13 +1473,10 @@ flair rem promote
       description: Why this candidate is being promoted (required, no rubber-stamp)
       attr: rationale
     --to <target>
-      description: Promotion target: 'soul' or 'memory'
+      description: Promotion target: 'memory' (required)
       attr: to
-    --key <key>
-      description: Soul key (required when --to=soul; e.g. 'lessons', 'preference-X')
-      attr: key
     --reviewer <id>
-      description: Reviewer agent id (default with --to soul: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin'; with --to memory: the caller)
+      description: Reviewer agent id (default: the agent or administrator that sends the request)
       attr: reviewer
 
 flair rem reject
@@ -4721,8 +4718,8 @@ Commands:
                                     (olderThan=7d) + reflection
   candidates [options]              List staged memory candidates from the
                                     FLAIR-NIGHTLY-REM cycle (pending review)
-  promote [options] <candidate-id>  Promote a memory candidate to Soul or
-                                    persistent Memory (rationale required)
+  promote [options] <candidate-id>  Promote a memory candidate to persistent
+                                    Memory (rationale required)
   reject [options] <candidate-id>   Reject a memory candidate with a required
                                     reason
   nightly                           Scheduled REM nightly cycle (manual trigger
@@ -4815,7 +4812,7 @@ Global Options:
 ----- flair rem promote -----
 Usage: flair rem promote [options] <candidate-id>
 
-Promote a memory candidate to Soul or persistent Memory (rationale required)
+Promote a memory candidate to persistent Memory (rationale required)
 
 Arguments:
   candidate-id        MemoryCandidate id to promote
@@ -4824,12 +4821,9 @@ Options:
   --port <port>       Harper HTTP port
   --rationale <text>  Why this candidate is being promoted (required, no
                       rubber-stamp)
-  --to <target>       Promotion target: 'soul' or 'memory'
-  --key <key>         Soul key (required when --to=soul; e.g. 'lessons',
-                      'preference-X')
-  --reviewer <id>     Reviewer agent id (default with --to soul: FLAIR_AGENT_ID,
-                      else the agent whose key signed the read, else 'admin';
-                      with --to memory: the caller)
+  --to <target>       Promotion target: 'memory' (required)
+  --reviewer <id>     Reviewer agent id (default: the agent or administrator
+                      that sends the request)
   -h, --help          display help for command
 
 Global Options:

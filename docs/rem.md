@@ -129,4 +129,4 @@ Maintenance runs are scoped: an agent's own run covers that agent's rows; an adm
 
 - No tier adds a flush, fsync, backup or replica acknowledgement: an explicit delete (owner or admin) or a store failure can end any of them.
 
-Soul is operator-authored identity, not a promotion target for learned candidates. `flair rem promote --to soul` is refused for stored candidate text even with operator credentials; promote learned claims to Memory instead.
+Soul is operator-authored identity, not a promotion target for learned candidates. `flair rem promote` promotes only to Memory and records the decision on the candidate; write a Soul entry in your own words with `flair soul set`.

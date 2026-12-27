@@ -211,9 +211,8 @@ export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
    * not yours" — both return 404, never 403, so a denied caller can't use
    * get() to enumerate other agents' candidate ids (same discipline
    * makeByIdReadGate documents, and MemoryGrant.ts's get() hand-rolls
-   * identically). `flair rem promote --to soul`/`flair rem reject`
-   * (src/commands/rem.ts) fetch a candidate by id before their write — this is
-   * their read path.
+   * identically). `flair rem reject` (src/commands/rem.ts) fetches a candidate
+   * by id before its write — this is its read path.
    */
   async get(target?: any) {
     // Collection / query reads arrive as a RequestTarget with
@@ -272,11 +271,11 @@ export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
   }
 
   /**
-   * `flair rem promote --to soul`/`flair rem reject` (src/commands/rem.ts) PATCH
-   * the fields of their decision; releases up to v0.64.0 PUT the whole row with
-   * them. Both verbs store through storeWhilePending. For a non-admin agent,
-   * PUT's attribution check rejects a truthy `agentId` different from the
-   * caller's and never supplies an omitted one.
+   * `flair rem reject` (src/commands/rem.ts) PATCHes the fields of its decision;
+   * releases up to v0.64.0 PUT the whole row with them. Both verbs store
+   * through storeWhilePending. For a non-admin agent, PUT's attribution check
+   * rejects a truthy `agentId` different from the caller's and never supplies an
+   * omitted one.
    */
   // PATCH routes past put(), so agentId immutability is enforced on both verbs
   // via the one shared delegate.

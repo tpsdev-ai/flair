@@ -26,10 +26,6 @@ describe("validatePromoteOpts", () => {
     expect(validatePromoteOpts({ rationale: "matches existing rule", to: "memory" })).toBeNull();
   });
 
-  test("accepts a fully-specified soul promotion with key", () => {
-    expect(validatePromoteOpts({ rationale: "concrete behavioral guardrail", to: "soul", key: "no-secrets" })).toBeNull();
-  });
-
   test("rejects missing rationale", () => {
     expect(validatePromoteOpts({ to: "memory" })).toMatch(/--rationale is required/);
   });
@@ -39,24 +35,11 @@ describe("validatePromoteOpts", () => {
   });
 
   test("rejects missing target", () => {
-    expect(validatePromoteOpts({ rationale: "x" })).toMatch(/--to must be 'soul' or 'memory'/);
+    expect(validatePromoteOpts({ rationale: "x" })).toMatch(/^--to must be 'memory'$/);
   });
 
   test("rejects invalid target", () => {
-    expect(validatePromoteOpts({ rationale: "x", to: "graphql" as any })).toMatch(/--to must be 'soul' or 'memory'/);
-  });
-
-  test("requires --key when --to=soul", () => {
-    expect(validatePromoteOpts({ rationale: "x", to: "soul" })).toMatch(/--key is required when --to=soul/);
-  });
-
-  test("rejects whitespace-only --key for soul", () => {
-    expect(validatePromoteOpts({ rationale: "x", to: "soul", key: "  " })).toMatch(/--key is required when --to=soul/);
-  });
-
-  test("does NOT require --key when --to=memory", () => {
-    expect(validatePromoteOpts({ rationale: "x", to: "memory" })).toBeNull();
-    expect(validatePromoteOpts({ rationale: "x", to: "memory", key: undefined })).toBeNull();
+    expect(validatePromoteOpts({ rationale: "x", to: "graphql" as any })).toMatch(/^--to must be 'memory'$/);
   });
 });
 
@@ -79,48 +62,27 @@ describe("validateRejectOpts", () => {
 });
 
 describe("decideCandidateAction", () => {
-  test("ok for a pending candidate being promoted", () => {
-    const r = decideCandidateAction({ status: "pending" }, "promote");
-    expect(r.ok).toBe(true);
-  });
-
   test("ok for a pending candidate being rejected", () => {
-    const r = decideCandidateAction({ status: "pending" }, "reject");
+    const r = decideCandidateAction({ status: "pending" });
     expect(r.ok).toBe(true);
   });
 
   test("error for a null candidate (not found)", () => {
-    const r = decideCandidateAction(null, "promote") as any;
+    const r = decideCandidateAction(null) as any;
     expect(r.ok).toBe(false);
     expect(r.severity).toBe("error");
     expect(r.message).toMatch(/not found/);
   });
 
-  test("error for promoting an already-promoted candidate", () => {
-    const r = decideCandidateAction({ status: "promoted", target: "soul", reviewerId: "flint" }, "promote") as any;
-    expect(r.ok).toBe(false);
-    expect(r.severity).toBe("error");
-    expect(r.message).toMatch(/already promoted/);
-    expect(r.message).toMatch(/target=soul/);
-    expect(r.message).toMatch(/reviewer=flint/);
-  });
-
   test("error for rejecting an already-promoted candidate", () => {
-    const r = decideCandidateAction({ status: "promoted" }, "reject") as any;
+    const r = decideCandidateAction({ status: "promoted" }) as any;
     expect(r.ok).toBe(false);
     expect(r.severity).toBe("error");
     expect(r.message).toMatch(/cannot reject after promotion/);
   });
 
-  test("error for promoting an already-rejected candidate", () => {
-    const r = decideCandidateAction({ status: "rejected" }, "promote") as any;
-    expect(r.ok).toBe(false);
-    expect(r.severity).toBe("error");
-    expect(r.message).toBe("already rejected; use a fresh candidate");
-  });
-
   test("INFO (idempotent) for rejecting an already-rejected candidate", () => {
-    const r = decideCandidateAction({ status: "rejected", decidedAt: "2026-05-03T12:00:00Z", reviewerId: "flint" }, "reject") as any;
+    const r = decideCandidateAction({ status: "rejected", decidedAt: "2026-05-03T12:00:00Z", reviewerId: "flint" }) as any;
     expect(r.ok).toBe(false);
     expect(r.severity).toBe("info");
     expect(r.message).toMatch(/already rejected on 2026-05-03/);
@@ -144,7 +106,6 @@ describe("derivePromotedTags", () => {
     const r = derivePromotedTags("cand_1", sources);
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error("unreachable");
-    expect(r.adkSourced).toBe(false);
     expect(r.tags).toEqual(["nightly-rem-promoted", "from:cand_1"]);
   });
 
@@ -157,7 +118,6 @@ describe("derivePromotedTags", () => {
     const r = derivePromotedTags("cand_2", sources);
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error("unreachable");
-    expect(r.adkSourced).toBe(false);
     expect(r.tags).toEqual(["nightly-rem-promoted", "from:cand_2"]);
   });
 
@@ -165,7 +125,6 @@ describe("derivePromotedTags", () => {
     const r = derivePromotedTags("cand_3", []);
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error("unreachable");
-    expect(r.adkSourced).toBe(false);
     expect(r.tags).toEqual(["nightly-rem-promoted", "from:cand_3"]);
   });
 
@@ -177,7 +136,6 @@ describe("derivePromotedTags", () => {
     const r = derivePromotedTags("cand_4", sources);
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error("unreachable");
-    expect(r.adkSourced).toBe(true);
     expect(r.tags).toEqual([ADK_TAG, "nightly-rem-promoted", "from:cand_4"]);
     // provenance tags are retained (added to, not replaced by, the scope tag):
     expect(r.tags).toContain("nightly-rem-promoted");
@@ -226,7 +184,6 @@ describe("derivePromotedTags — stamped scopeTag override (#1205b-1)", () => {
     const r = derivePromotedTags("cand_7", allUnreadable, ADK_TAG);
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error("unreachable");
-    expect(r.adkSourced).toBe(true);
     expect(r.tags).toEqual([ADK_TAG, "nightly-rem-promoted", "from:cand_7"]);
   });
 
@@ -234,7 +191,6 @@ describe("derivePromotedTags — stamped scopeTag override (#1205b-1)", () => {
     const r = derivePromotedTags("cand_8", [], ADK_TAG);
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error("unreachable");
-    expect(r.adkSourced).toBe(true);
     expect(r.tags).toEqual([ADK_TAG, "nightly-rem-promoted", "from:cand_8"]);
   });
 
@@ -251,14 +207,12 @@ describe("derivePromotedTags — stamped scopeTag override (#1205b-1)", () => {
     expect(r.tags).not.toContain(OTHER_ADK_TAG);
   });
 
-  test("a stamped NON-adk tag is preserved but NOT flagged adkSourced", () => {
+  test("a stamped NON-adk tag is preserved", () => {
     // scope:"tagged" is general; a non-adk tagged distillation stamps its tag
-    // too. Lineage is preserved; adkSourced (which gates the Soul refusal)
-    // stays false so ordinary tagged promotion isn't newly blocked.
+    // too, and the promoted memory keeps it.
     const r = derivePromotedTags("cand_10", [], "topic:infra");
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error("unreachable");
-    expect(r.adkSourced).toBe(false);
     expect(r.tags).toEqual(["topic:infra", "nightly-rem-promoted", "from:cand_10"]);
   });
 
@@ -272,7 +226,6 @@ describe("derivePromotedTags — stamped scopeTag override (#1205b-1)", () => {
     const r = derivePromotedTags("cand_11", allUnreadable, undefined);
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error("unreachable");
-    expect(r.adkSourced).toBe(false);
     expect(r.tags).toEqual(["nightly-rem-promoted", "from:cand_11"]);
   });
 

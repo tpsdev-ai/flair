@@ -12,7 +12,7 @@
  * non-strict entry into the strict check.
  */
 import { encodeRecordId } from "../lib/record-id-path.js";
-import { Command } from "commander";
+import { Command, InvalidArgumentError } from "commander";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 
 import { dirname, resolve } from "node:path";
@@ -23,11 +23,9 @@ import {
   validatePromoteOpts,
   validateRejectOpts,
   decideCandidateAction,
-  derivePromotedTags,
   validateHumanReviewerId,
   structuralImbalance,
   hasTerminalPunctuation,
-  type SourceMemoryFetch,
 } from "../rem/promote-policy.js";
 import { resolveHome } from "../lib/home.js";
 import { escapeMessageLines, escapeTerminalText } from "../lib/terminal-text.js";
@@ -136,6 +134,11 @@ async function storeDecision(candidateId: string, decision: Record<string, strin
   const answer = await api("PATCH", `/MemoryCandidate/${encodeRecordId(candidateId)}`, decision, signer && { agentId: signer.agentId, explicitKeyPath: signer.keyPath, refuseRedirects: true })
     .catch(rethrowForTerminal);
   if (answer?.error) throw new Error(`candidate row update failed: ${escapeTerminalText(String(answer.error))}`);
+}
+/** Runs while the options are parsed: `--to soul --key <key>` gets this answer too, not "unknown option '--key'" (flair#3668). */
+function refuseSoulTarget(target: string): string {
+  if (target.toLowerCase() !== "soul") return target;
+  throw new InvalidArgumentError("Promote the candidate with --to memory, or write the entry in your own words: flair soul set --agent <id> --key <key> --value <value> --admin-pass-file <path>");
 }
 function resolveOpsPort(opts: { opsPort?: string | number; port?: string | number }): number {
   return cli.resolveOpsPort(opts);
@@ -983,7 +986,7 @@ export function register(program: Command): void {
           `${render.wrap(render.c.bold, String(candidates.length))} candidate${candidates.length > 1 ? "s" : ""}.`,
         );
         if (status === "pending") {
-          console.log(`${render.wrap(render.c.dim, "Promote:")} flair rem promote <id> --rationale "<why>" --to (soul|memory)`);
+          console.log(`${render.wrap(render.c.dim, "Promote:")} flair rem promote <id> --rationale "<why>" --to memory`);
           console.log(`${render.wrap(render.c.dim, "Reject: ")} flair rem reject <id> --reason "<why>"`);
         }
       } catch (err: any) {
@@ -996,132 +999,40 @@ export function register(program: Command): void {
   // these through process.exit on failure; the helpers themselves are
   // side-effect-free.
   // ─── flair rem promote ───────────────────────────────────────────────────────
-  // Slice 2 of FLAIR-NIGHTLY-REM (ops-2qq). Promote a candidate to either Soul
-  // or persistent Memory. Both --rationale and --to are required (spec § 5: no
-  // rubber-stamp). When --to=soul, --key is also required so the resulting
-  // Soul row has a meaningful identifier.
-  //
-  // Trust-tier policy is enforced by the caller's authentication today (1.0):
-  // admin pass → any promote; agent key → can write to own Memory/Soul. Server-
-  // side trust-tier enforcement (endorsed agents → memory only, never soul) is
-  // scoped for slice 2b when agent-routed promotion lands. For now, the
-  // human-operator workflow is the supported path.
+  // Slice 2 of FLAIR-NIGHTLY-REM (ops-2qq). Promote a candidate to persistent
+  // Memory. Both --rationale and --to are required (spec § 5: no rubber-stamp).
+  // POST /PromoteMemoryCandidate decides who may promote, and writes.
 
   rem
     .command("promote")
-    .description("Promote a memory candidate to Soul or persistent Memory (rationale required)")
+    .description("Promote a memory candidate to persistent Memory (rationale required)")
     .argument("<candidate-id>", "MemoryCandidate id to promote")
     .option("--port <port>", "Harper HTTP port")
     .option("--rationale <text>", "Why this candidate is being promoted (required, no rubber-stamp)")
-    .option("--to <target>", "Promotion target: 'soul' or 'memory'")
-    .option("--key <key>", "Soul key (required when --to=soul; e.g. 'lessons', 'preference-X')")
-    .option("--reviewer <id>", "Reviewer agent id (default with --to soul: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin'; with --to memory: the caller)")
+    .option("--to <target>", "Promotion target: 'memory' (required)", refuseSoulTarget)
+    .option("--reviewer <id>", "Reviewer agent id (default: the agent or administrator that sends the request)")
     .action(async (candidateId: string, opts: any) => {
       const validationErr = validatePromoteOpts(opts);
       if (validationErr) {
         console.error(`Error: ${validationErr}`);
         process.exit(1);
       }
-      const named = opts.reviewer || process.env.FLAIR_AGENT_ID;
       // The human promote path must not record a reserved machine reviewerId
       // (Sherlock #4): that would launder automated attribution.
-      const reviewerErr = validateHumanReviewerId(named);
+      const reviewerErr = validateHumanReviewerId(opts.reviewer || process.env.FLAIR_AGENT_ID);
       if (reviewerErr) {
         console.error(`Error: ${reviewerErr}`);
         process.exit(1);
       }
 
       try {
-        if (opts.to === "memory") {
-          const promoted = await api("POST", "/PromoteMemoryCandidate", {
-            candidateId, rationale: opts.rationale,
-            ...(opts.reviewer ? { reviewerId: opts.reviewer } : {}),
-          }).catch(rethrowForTerminal);
-          if (promoted?.error) throw new Error(promoted.error);
-          console.log(escapeTerminalText(`✅ Wrote Memory ${promoted.memoryId} (durability=persistent)`));
-          console.log(escapeTerminalText(`✅ Candidate ${candidateId} marked promoted → memory, reviewer=${promoted.reviewerId}`));
-          return;
-        }
-        // Fetch the candidate
-        const { candidate, signer } = await readForDecision(candidateId);
-        const reviewerId = named || signer?.agentId || "admin";
-        const candidateData = (candidate && !candidate.error) ? candidate : null;
-        const decision = decideCandidateAction(candidateData, "promote");
-        if (!decision.ok) {
-          const msg: string = (decision as { ok: false; message: string }).message;
-          console.error(`Error: candidate ${candidateId} ${escapeTerminalText(msg)}`);
-          process.exit(1);
-        }
-
-        // ADK tag-lineage: derive the promoted-claim tag set.
-        //
-        // #1205b-1: if the engine stamped an authoritative `scopeTag` on the
-        // candidate (scope:"tagged" distillation), consume it DIRECTLY and skip
-        // the source re-read — correctness no longer depends on the source
-        // memories still being readable (the #1205a seam closure). We only fall
-        // back to re-reading sources when there is NO stamp (a pre-#1205b
-        // candidate, or a non-tagged distillation).
-        const stampedScopeTag: string | undefined =
-          typeof candidate.scopeTag === "string" && candidate.scopeTag.length > 0 ? candidate.scopeTag : undefined;
-        const sourceFetches: SourceMemoryFetch[] = [];
-        if (!stampedScopeTag) {
-          // No authoritative stamp — re-read sources to classify. Fail-closed for
-          // ADK-sourced candidates whose per-user scope tag can't be confirmed;
-          // unchanged for non-ADK candidates. See derivePromotedTags for rules.
-          const sourceIds: string[] = Array.isArray(candidate.sourceMemoryIds) ? candidate.sourceMemoryIds : [];
-          for (const sid of sourceIds) {
-            try {
-              const mem = await api("GET", `/Memory/${encodeRecordId(String(sid))}`);
-              if (mem && !mem.error) {
-                sourceFetches.push({ ok: true, tags: Array.isArray(mem.tags) ? mem.tags : [] });
-              } else {
-                sourceFetches.push({ ok: false });
-              }
-            } catch {
-              sourceFetches.push({ ok: false });
-            }
-          }
-        }
-        const tagDecision = derivePromotedTags(candidateId, sourceFetches, stampedScopeTag);
-        if (!tagDecision.ok) {
-          console.error(escapeTerminalText(`Error: candidate ${candidateId} — ${(tagDecision as { ok: false; reason: string }).reason}`));
-          process.exit(1);
-        }
-        // Soul entries are agentId-scoped and cannot carry a per-user scope tag,
-        // so an ADK-sourced candidate promoted to Soul is a cross-user leak by
-        // construction — fail closed here and again on Soul.post/put so a
-        // scripted PUT /Soul cannot bypass the CLI.
-        if (opts.to === "soul" && (tagDecision as { adkSourced?: boolean }).adkSourced) {
-          console.error(
-            escapeTerminalText(`Error: candidate ${candidateId} is ADK-sourced (scope tag ${tagDecision.tags[0]}); Soul is agentId-scoped and cannot carry a per-user scope tag — refusing to promote to Soul (would leak across users). Promote ADK-sourced candidates to memory.`),
-          );
-          process.exit(1);
-        }
-        const promotedTags = tagDecision.tags;
-
-        const decidedAt = new Date().toISOString();
-
-        // Memory promotion is handled by the server workflow above.
-        const soulId = `${candidate.agentId}-${opts.key}`;
-        const soulWrite = await api("PUT", `/Soul/${encodeRecordId(soulId)}`, {
-          id: soulId,
-          agentId: candidate.agentId,
-          key: opts.key,
-          value: candidate.claim,
-          priority: "standard",
-          durability: "persistent",
-          createdAt: decidedAt,
-          updatedAt: decidedAt,
-        });
-        if (soulWrite?.error) {
-          console.error(escapeTerminalText(`Error writing Soul: ${soulWrite.error}`));
-          process.exit(1);
-        }
-        console.log(escapeTerminalText(`✅ Wrote Soul ${soulId} (key=${opts.key})`));
-        // Update the candidate row
-        await storeDecision(candidateId, { status: "promoted", target: opts.to, reviewerId, reviewRationale: opts.rationale, decidedAt }, signer)
-          .catch((err) => { console.error(escapeTerminalText(`The Soul entry ${soulId} was written and stays.`)); throw err; });
-        console.log(`✅ Candidate ${candidateId} marked promoted → ${opts.to}, reviewer=${reviewerId}`);
+        const promoted = await api("POST", "/PromoteMemoryCandidate", {
+          candidateId, rationale: opts.rationale,
+          ...(opts.reviewer ? { reviewerId: opts.reviewer } : {}),
+        }).catch(rethrowForTerminal);
+        if (promoted?.error) throw new Error(promoted.error);
+        console.log(escapeTerminalText(`✅ Wrote Memory ${promoted.memoryId} (durability=persistent)`));
+        console.log(escapeTerminalText(`✅ Candidate ${candidateId} marked promoted → memory, reviewer=${promoted.reviewerId}`));
       } catch (err: any) {
         if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
         console.error(escapeMessageLines(`Error: ${err.message}`));
@@ -1152,7 +1063,7 @@ export function register(program: Command): void {
         const { candidate, signer } = await readForDecision(candidateId);
         const reviewerId = opts.reviewer || process.env.FLAIR_AGENT_ID || signer?.agentId || "admin";
         const candidateData = (candidate && !candidate.error) ? candidate : null;
-        const decision = decideCandidateAction(candidateData, "reject");
+        const decision = decideCandidateAction(candidateData);
         if (!decision.ok) {
           const _d = decision as { ok: false; severity: "error" | "info"; message: string };
           if (_d.severity === "info") {

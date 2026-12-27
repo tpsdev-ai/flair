@@ -169,6 +169,7 @@ describe("rem candidates", () => {
       `  ${shown("id-1")}  ✓ promoted → ${shown("soul")} by ${shown("reviewer-1")} —\n    ${shown("first")}\n      id-9  ✓ promoted`,
       `  ${shown("id-2")}  ✗ rejected by ${shown("reviewer-2")} —`,
       `    (supersedes ${shown("id-0")} — recurring proposal)`,
+      `Promote: flair rem promote <id> --rationale "<why>" --to memory`,
     ], human);
     expect(output).toContain(`  ${shown("id-3")}  ○ pending — ${shown("model")} `);
   }, 40_000);
@@ -188,16 +189,12 @@ describe("rem candidates", () => {
 
 describe("rem promote and rem reject", () => {
   const stored = "GET /MemoryCandidate/c1";
-  const soul = ["promote", "c1", "--rationale", "r", "--to", "soul", "--key", "k"];
   const memory = ["promote", "c1", "--rationale", "r", "--to", "memory"];
   const reject = ["reject", "c1", "--reason", "r"];
-  const pending = { id: "c1", status: "pending", agentId: text("agent"), claim: "claim." };
-  const soulId = `${shown("agent")}-k`;
 
   test("the decision that a candidate already has", async () => {
-    await prints(soul, { [stored]: { body: { status: "promoted", target: text("soul"), reviewerId: `${text("reviewer")}\nnext` } } }, 1, [`Error: candidate c1 already promoted (target=${shown("soul")}, reviewer=${shown("reviewer")}\\u{0a}next)`]);
     await prints(reject, { [stored]: { body: { status: "rejected", decidedAt: text("time"), reviewerId: `${text("reviewer")}\nnext` } } }, 0, [`(candidate c1 already rejected on ${shown("time")} by ${shown("reviewer")}\\u{0a}next)`]);
-  }, 70_000);
+  }, 40_000);
 
   test("a promotion to memory", async () => {
     await prints(memory, { "POST /PromoteMemoryCandidate": { body: { memoryId: text("memory"), reviewerId: text("reviewer") } } }, 0, [
@@ -206,22 +203,9 @@ describe("rem promote and rem reject", () => {
     await prints(memory, { "POST /PromoteMemoryCandidate": error }, 1, [`Error: ${shown("no")}`]);
   }, 70_000);
 
-  test("the scope tags of a candidate and of its sources", async () => {
-    await prints(soul, { [stored]: { body: { ...pending, sourceMemoryIds: ["m1"] } }, "GET /Memory/m1": { body: { tags: [`adk:a:${text("x")}`, "adk:a:y"] } } }, 1, [
-      `Error: candidate c1 — ADK-sourced candidate spans multiple scope tags (adk:a:${shown("x")}, adk:a:y); refusing to promote — a merged cross-user claim would leak across users`,
-    ]);
-    const output = await prints(soul, { [stored]: { body: { ...pending, scopeTag: `adk:a:${text("x")}` } } }, 1, []);
-    expect(output).toContain(`Error: candidate c1 is ADK-sourced (scope tag adk:a:${shown("x")});`);
-  }, 70_000);
-
-  test("the Soul entry, and a refused read", async () => {
-    const put = `PUT /Soul/${encodeURIComponent(`${text("agent")}-k`)}`;
-    const token = { FLAIR_TOKEN: "t", FLAIR_URL: await fronts.front(url) };
-    await prints(soul, { [stored]: { body: pending } }, 0, [`✅ Wrote Soul ${soulId} (key=k)`], token);
-    await prints(soul, { [stored]: { body: pending }, [put]: error }, 1, [`Error writing Soul: ${shown("no")}`], token);
-    await prints(soul, { [stored]: { body: pending }, "PATCH /MemoryCandidate/c1": failure }, 1, [`The Soul entry ${soulId} was written and stays.`], token);
+  test("a refused read", async () => {
     await prints(reject, { [stored]: failure }, 1, [`Error: HTTP 500: ${refused("no")}`]);
-  }, 130_000);
+  }, 40_000);
 });
 
 test("rem nightly run-once", async () => {
