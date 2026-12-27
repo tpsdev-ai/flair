@@ -11,11 +11,13 @@ import { tempDir } from "../helpers/temp-dir.ts";
 
 let asked = 0;
 let active: boolean | null | Error = true;
+/** The address in the job file, when it is known. */
+let instance: string | undefined;
 mock.module("../../src/rem/scheduler.js", () => ({
   schedulerStatus: () => {
     asked++;
     if (active instanceof Error) throw active;
-    return { active };
+    return { active, instance };
   },
 }));
 mock.module("../../src/version-check.js", () => ({
@@ -37,6 +39,7 @@ const env = Object.fromEntries(["FLAIR_TARGET", "FLAIR_OUTPUT"].map((key) => [ke
 beforeEach(() => {
   asked = 0;
   active = true;
+  instance = undefined;
   delete process.env.FLAIR_TARGET;
   setSystemTime(NOW);
 });
@@ -45,7 +48,7 @@ afterEach(() => {
   for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
 });
 
-async function status(args: string[], opts: { baseUrl?: string; rem?: object | null; detail?: object | null } = {}): Promise<string> {
+async function status(args: string[], opts: { baseUrl?: string; port?: number; rem?: object | null; detail?: object | null } = {}): Promise<string> {
   const rem = opts.rem === undefined ? { nightlyEnabled: null, lastNightlyAt: hoursAgo(1), pendingCandidates: 0 } : opts.rem;
   const healthData = opts.detail === undefined ? { warnings: [{ level: "info", message: "from the server" }], rem } : opts.detail;
   bindCli({
@@ -54,7 +57,7 @@ async function status(args: string[], opts: { baseUrl?: string; rem?: object | n
     resolveSigningAgentId: () => ({ agentId: undefined, source: "none" }),
     sortSoulKeyEntries: () => [], defaultDataDir: () => "/fixture/data",
     readHarperConfig: () => null, readPortFromConfig: () => null, __pkgVersion: "fixture",
-    resolveHttpPort: () => 9926, assessInstallTree: () => null, credentialOpsUrl: () => undefined,
+    resolveHttpPort: () => opts.port ?? 9926, assessInstallTree: () => null, credentialOpsUrl: () => undefined,
   });
   const program = new Command();
   register(program);
@@ -176,6 +179,73 @@ test("the warning about the last run comes unless the nightly is reported as dis
   const rem = { nightlyEnabled: null, lastNightlyAt: hoursAgo(72), lastNightlyStatus: "failed" };
   expect(JSON.parse(await status(["--json"], { rem })).warnings.map((w: any) => w.message)).toEqual([FROM_SERVER.message, LATE, ended("failed")]);
   expect(await status(["--agent", "nightly"], { detail: { rem, warnings: [], agents: { perAgent: [] } } })).toContain(ended("failed"));
+});
+
+const HERE_HTTPS = "https://127.0.0.1:9926";
+/** A nightly that failed 72 hours ago: both warnings come when it is this instance's. */
+const FAILED = { nightlyEnabled: null, lastNightlyAt: hoursAgo(72), lastNightlyStatus: "failed", pendingCandidates: 0 };
+
+test.each([
+  ["http://127.0.0.1:9926", HERE, 9926], ["http://localhost:9926", HERE, 9926], ["http://[::1]:9926", HERE, 9926], ["https://localhost:9926", HERE, 9926],
+  ["http://127.0.0.1:9926", "http://[::1]:9926", 9926], ["http://localhost", "http://127.0.0.1:80", 80], ["https://localhost", "https://127.0.0.1:443", 443],
+  ["https://localhost:80", "http://127.0.0.1:80", 80], ["http://localhost:443", "https://127.0.0.1:443", 443],
+])("a job for %p is the job of the instance at %p: the output is the same as when the address is not known (flair#3653)", async (address, baseUrl, port) => {
+  for (const args of VIEWS.flatMap((view) => [view, [...view, "--json"]])) {
+    instance = undefined;
+    const before = await status(args, { baseUrl, port, rem: { ...FAILED } });
+    instance = address;
+    expect(await status(args, { baseUrl, port, rem: { ...FAILED } }), args.join()).toBe(before);
+    if (args.at(-1) === "--json") expect(JSON.parse(before).rem, args.join()).toEqual({ ...FAILED, nightlyEnabled: true });
+    else expect(nightly(before), args.join()).toBe("enabled");
+  }
+});
+
+test.each([
+  ["http://127.0.0.1:20641", HERE, false], ["http://localhost", HERE, false], ["http://[::1]:19926", HERE, false],
+  ["https://127.0.0.1:20641", HERE, null], ["http://192.0.2.5:9926", HERE, null], ["http://127.0.0.1.example:9926", HERE, null],
+  ["https://hub.example:9926", HERE, null], ["http://hub.example", HERE, null], ["https://hub.example", HERE, null],
+  ["https://localhost", HERE_HTTPS, false], ["http://localhost", HERE_HTTPS, null], ["http://hub.example", HERE_HTTPS, null], ["https://hub.example", HERE_HTTPS, null],
+  ["https://localhost", "http://127.0.0.1:80", null], ["http://localhost", "https://127.0.0.1:443", null],
+] as const)("an active job for %p, another address than the instance at %p: every view names it, and nightlyEnabled is %p (flair#3653)", async (address, baseUrl, enabled) => {
+  instance = address;
+  const port = Number(baseUrl.split(":")[2]);
+  const warnings = [FROM_SERVER, ...(enabled === null ? [{ level: "warn", message: ended("failed") }] : [])];
+  for (const [i, args] of VIEWS.entries()) {
+    const output = await status(args, { baseUrl, port, rem: { ...FAILED } });
+    expect(nightly(output), args.join()).toBe(`enabled for ${address}`);
+    expect(lineOf(output), args.join()).toBe([undefined, `Last nightly: t (${hoursAgo(72)}), failed`, `Last nightly 3d ago (${hoursAgo(72)}), failed`][i]);
+    expect(output, args.join()).not.toContain(LATE);
+    expect(output.includes("no recent complete distillation observed"), args.join()).toBe(enabled === null);
+    const json = JSON.parse(await status([...args, "--json"], { baseUrl, port, rem: { ...FAILED } }));
+    expect(json.rem, args.join()).toEqual({ ...FAILED, nightlyEnabled: enabled, nightlyInstance: address });
+    if (args[0] !== "rem") expect(json.warnings, args.join()).toEqual(warnings);
+  }
+});
+
+test.each([[false, "disabled"], [null, UNKNOWN]] as const)("a job for another address, and the service manager answers %p: every view says %p, and no address (flair#3653)", async (answer, text) => {
+  active = answer;
+  instance = "http://127.0.0.1:20641";
+  for (const args of VIEWS) {
+    expect(nightly(await status(args)), args.join()).toBe(text);
+    const { rem } = JSON.parse(await status([...args, "--json"]));
+    expect(rem.nightlyEnabled, args.join()).toBe(answer);
+    expect(rem, args.join()).not.toHaveProperty("nightlyInstance");
+  }
+});
+
+test.each([
+  ["a remote instance", REMOTE, true, undefined], ["a job for this instance", HERE, true, HERE], ["a job for another address", HERE, true, "http://127.0.0.1:20641"],
+  ["a job that is not known", HERE, true, undefined], ["a job that is not active", HERE, false, "http://127.0.0.1:20641"], ["no answer from the service manager", HERE, null, "http://127.0.0.1:20641"],
+  ["a lookup that throws", HERE, new Error("unsupported platform"), undefined],
+] as const)("%s: a nightlyInstance in the server's answer changes nothing in the output (flair#3653)", async (_what, baseUrl, answer, address) => {
+  active = answer;
+  instance = address;
+  for (const args of VIEWS.flatMap((view) => [view, [...view, "--json"]])) {
+    const without = await status(args, { baseUrl, rem: { ...FAILED } });
+    for (const nightlyInstance of ["https://user:secret@hub.example/private?q=1#frag", { toString: null }, 5]) {
+      expect(await status(args, { baseUrl, rem: { ...FAILED, nightlyInstance } }), JSON.stringify([args, nightlyInstance])).toBe(without);
+    }
+  }
 });
 
 test("no status from the server, or a word that is not known here: the human output has no trace of it, and --json has the server's value (flair#3652)", async () => {

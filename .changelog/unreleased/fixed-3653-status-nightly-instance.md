@@ -1,0 +1,2 @@
+- **`flair status` names the address that the REM nightly works for, when it finds another one than the instance's.** ([#3653](https://github.com/tpsdev-ai/flair/issues/3653))
+  It compares them when it asks this machine about an active nightly and can read the address in the job file. With `--json`, the other address is in `rem.nightlyInstance`, and `rem.nightlyEnabled` is `false` or `null`. `flair rem nightly status` shows the instance and the agent, and `flair rem nightly enable` prints at most the scheme, host and port of the address.
