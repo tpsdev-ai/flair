@@ -25,6 +25,8 @@ let candidateStore: Map<string, any>;
 let rowVersions: Map<string, number>;
 /** The contexts that the resource's own writes were given. */
 let writeContexts: any[];
+/** The fields that each update named. */
+let updates: any[];
 
 function matchesCondition(record: any, cond: any): boolean {
   if (cond.operator && Array.isArray(cond.conditions)) {
@@ -47,9 +49,8 @@ class BaseMemoryCandidate {
   }
   async post(content: any) {
     const id = content.id ?? `cand_${Math.random().toString(36).slice(2)}`;
-    content.id = id;
-    candidateStore.set(id, { ...content });
-    return { ...content };
+    candidateStore.set(id, { ...content, id });
+    return id;
   }
   async delete(id: any) {
     candidateStore.delete(id);
@@ -65,6 +66,7 @@ class BaseMemoryCandidate {
   }
   static async update(id: string, fields: any, ctx: any) {
     writeContexts.push(ctx);
+    updates.push(fields);
     stageWrite(ctx, BaseMemoryCandidate.primaryStore, id, () => candidateStore.set(id, { ...candidateStore.get(id), ...fields }));
   }
   static async delete(id: any, ctx: any) {
@@ -123,6 +125,7 @@ beforeEach(() => {
   candidateStore = new Map();
   rowVersions.clear();
   writeContexts = [];
+  updates = [];
 });
 
 // ─── allowRead() ────────────────────────────────────────────────────────────
@@ -303,6 +306,9 @@ describe("MemoryCandidate.search() — anonymous denied, owner-scoped for non-ad
 
 // ─── post() — no-forge attribution (owner self-attribution only) ──────────
 
+/** A candidate as Harper accepts it from a POST. */
+const newCandidate = (agentId: string) => ({ agentId, claim: "x", status: "pending", generatedAt: "2026-07-01T00:00:00.000Z" });
+
 describe("MemoryCandidate.post() — anonymous denied, non-admin can only self-attribute", () => {
   it("anonymous is denied with 401, nothing written", async () => {
     const r = makeCandidate(anonCtx());
@@ -314,9 +320,8 @@ describe("MemoryCandidate.post() — anonymous denied, non-admin can only self-a
 
   it("a non-admin agent may create a candidate attributed to itself", async () => {
     const r = makeCandidate(agentCtx("agent-1"));
-    const res: any = await r.post({ id: "cand-mine", agentId: "agent-1", claim: "x" });
-    expect(res instanceof Response).toBe(false);
-    expect(res.agentId).toBe("agent-1");
+    const id = await r.post(newCandidate("agent-1"));
+    expect([...candidateStore.values()]).toEqual([{ ...newCandidate("agent-1"), id }]);
   });
 
   it("a non-admin agent CANNOT create a candidate claiming another agent's id — 403, nothing written", async () => {
@@ -329,17 +334,34 @@ describe("MemoryCandidate.post() — anonymous denied, non-admin can only self-a
 
   it("an admin agent may create on behalf of another agentId — unfiltered", async () => {
     const r = makeCandidate(agentCtx("agent-admin", true));
-    const res: any = await r.post({ id: "cand-admin", agentId: "agent-other", claim: "x" });
-    expect(res instanceof Response).toBe(false);
-    expect(res.agentId).toBe("agent-other");
+    const id = await r.post(newCandidate("agent-other"));
+    expect([...candidateStore.values()]).toEqual([{ ...newCandidate("agent-other"), id }]);
   });
 
   it("an internal call passes agentId through unchanged — the FLAIR-NIGHTLY-REM staging writer's shape", async () => {
     const r: any = new (MemoryCandidate as any)();
     r.getContext = () => undefined;
-    const res: any = await r.post({ id: "cand-internal", agentId: "agent-internal", claim: "x" });
-    expect(res instanceof Response).toBe(false);
-    expect(res.agentId).toBe("agent-internal");
+    const id = await r.post(newCandidate("agent-internal"));
+    expect([...candidateStore.values()]).toEqual([{ ...newCandidate("agent-internal"), id }]);
+  });
+
+  it("a POST by an agent with an id or a decision is a 400, and nothing is stored; a null id, target or reviewerId is accepted (flair#3666)", async () => {
+    const decisions = { status: "rejected", target: "memory", reviewerId: "pending", reviewRationale: "it holds", decidedAt: "2026-07-03T00:00:00.000Z" };
+    for (const ctx of [agentCtx("agent-1"), agentCtx("agent-admin", true)]) {
+      const post = (fields: any) => makeCandidate(ctx).post({ ...newCandidate("agent-1"), ...fields });
+      for (const id of ["cand-chosen", "", ["a", "b"]]) {
+        const res: any = await post({ id });
+        expect([res.status, await res.json()]).toEqual([400, { error: "id of a new candidate is chosen by the server: leave it out", code: "candidate_id_not_accepted" }]);
+      }
+      for (const [field, value] of Object.entries(decisions)) {
+        const res: any = await post({ [field]: value });
+        expect([res.status, await res.json()]).toEqual([400, { error: `${field} is part of a decision: POST a pending candidate, then PATCH it`, code: "candidate_already_decided" }]);
+      }
+      expect(candidateStore.size).toBe(0);
+      const id = await post({ id: null, target: null, reviewerId: null });
+      expect([...candidateStore.values()]).toEqual([{ ...newCandidate("agent-1"), id, target: null, reviewerId: null }]);
+      candidateStore.clear();
+    }
   });
 });
 
@@ -392,7 +414,7 @@ describe("MemoryCandidate.put() — anonymous denied, non-admin cannot rewrite a
 // ─── put() and patch() — a stored decision stands (flair#3597) ────────────
 
 describe("MemoryCandidate PUT and PATCH store only over a pending candidate (flair#3597)", () => {
-  const DECISION = { status: "rejected", reviewerId: "agent-b", reviewRationale: "too narrow", decidedAt: "2026-07-03T00:00:00.000Z" };
+  const DECISION = { status: "rejected", reviewerId: "agent-owner", reviewRationale: "too narrow", decidedAt: "2026-07-03T00:00:00.000Z" };
   const REJECTED = { status: "rejected", reviewerId: "agent-a", decidedAt: "2026-07-02T00:00:00.000Z" };
   const callers: Record<string, any> = { "the owner": agentCtx("agent-owner"), "an administrator": agentCtx("agent-admin", true), "an internal call": undefined };
   /** The request as each verb sends it: PUT the whole row with `fields`, PATCH only `fields`. */
@@ -528,17 +550,18 @@ describe("MemoryCandidate PUT and PATCH store only over a pending candidate (fla
     it(`${verb}: a candidate that changes before each of the three commits is a 409 stored_row_changed`, async () => {
       candidateStore.set("cand_1", candidateRow());
       let n = 0;
-      const res = await changedBeforeCommit(() => candidateStore.set("cand_1", candidateRow({ scopeTag: `tag-${++n}` })), 9, () => write(callers["the owner"], verb, body(DECISION)));
+      const res = await changedBeforeCommit(() => candidateStore.set("cand_1", candidateRow({ target: `target-${++n}` })), 9, () => write(callers["the owner"], verb, body(DECISION)));
       expect(res.status).toBe(409);
       expect((await res.json()).error).toBe("stored_row_changed");
       expect(n).toBe(3);
-      expect(candidateStore.get("cand_1")).toEqual(candidateRow({ scopeTag: "tag-3" }));
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow({ target: "target-3" }));
     });
 
     it(`${verb} does not recreate a candidate removed after staging and before commit`, async () => {
       candidateStore.set("cand_1", candidateRow());
       const res = await changedBeforeCommit(() => candidateStore.delete("cand_1"), 1, () => write(callers["the owner"], verb, body(DECISION)));
-      expect(res.status).toBe(verb === "put" ? 409 : 404);
+      // The checks run again and find no candidate.
+      expect(res.status).toBe(404);
       expect(candidateStore.size).toBe(0);
     });
 
@@ -569,9 +592,9 @@ describe("MemoryCandidate PUT and PATCH store only over a pending candidate (fla
 
   it("a field that the body leaves out is removed by a put and kept by a patch", async () => {
     for (const [verb, body] of Object.entries(bodies)) {
-      candidateStore.set("cand_1", candidateRow({ rationalePrompt: "a prompt" }));
+      candidateStore.set("cand_1", candidateRow({ target: "memory" }));
       expect(await write(callers["the owner"], verb, body(DECISION))).toBeUndefined();
-      expect(candidateStore.get("cand_1")).toEqual(candidateRow(verb === "put" ? DECISION : { ...DECISION, rationalePrompt: "a prompt" }));
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow(verb === "put" ? DECISION : { ...DECISION, target: "memory" }));
     }
   });
 
@@ -580,6 +603,31 @@ describe("MemoryCandidate PUT and PATCH store only over a pending candidate (fla
     const res = await changedBeforeCommit(() => candidateStore.set("cand_1", candidateRow({ scopeTag: "tag-1" })), 1, () => write(callers["the owner"], "patch", { ...DECISION }));
     expect(res).toBeUndefined();
     expect(candidateStore.get("cand_1")).toEqual(candidateRow({ ...DECISION, scopeTag: "tag-1" }));
+  });
+
+  it("put: a text that changes before the commit is compared again: 409, and the changed row stays", async () => {
+    candidateStore.set("cand_1", candidateRow());
+    const changed = candidateRow({ scopeTag: "tag-1" });
+    const res = await changedBeforeCommit(() => candidateStore.set("cand_1", changed), 1, () => write(callers["the owner"], "put", candidateRow(DECISION)));
+    expect([res?.status, (await res?.json())?.code]).toEqual([409, "candidate_fixed"]);
+    expect(candidateStore.get("cand_1")).toEqual(changed);
+  });
+
+  it("patch: a decision without a reviewer, or with `admin`, that runs again names the agent", async () => {
+    for (const reviewerId of [undefined, "admin"]) {
+      candidateStore.set("cand_1", candidateRow());
+      expect(await changedBeforeCommit(() => candidateStore.set("cand_1", candidateRow({ target: "memory", reviewerId: "agent-a" })), 1, () => write(callers["the owner"], "patch", { ...DECISION, reviewerId }))).toBeUndefined();
+      expect(candidateStore.get("cand_1")).toEqual(candidateRow({ ...DECISION, target: "memory" }));
+    }
+  });
+
+  it("patch: an update names only the fields of the decision (flair#3666)", async () => {
+    for (const caller of Object.values(callers)) {
+      candidateStore.set("cand_1", candidateRow({ note: { a: [1] } }));
+      updates = [];
+      expect(await write(caller, "patch", { ...candidateStore.get("cand_1"), ...DECISION })).toBeUndefined();
+      expect(updates).toEqual([DECISION]);
+    }
   });
 
   it("patch of a candidate that is not stored: get()'s 404, and nothing is stored", async () => {
@@ -591,15 +639,77 @@ describe("MemoryCandidate PUT and PATCH store only over a pending candidate (fla
     expect(candidateStore.size).toBe(0);
   });
 
-  it("put of a candidate that is not stored creates it, a decided one too", async () => {
-    expect(await write(callers["the owner"], "put", candidateRow(DECISION))).toBeUndefined();
-    expect(candidateStore.get("cand_1")).toEqual(candidateRow(DECISION));
+  it("put of a candidate that is not stored is a 404 that names POST, and nothing is stored (flair#3666)", async () => {
+    for (const caller of Object.values(callers)) {
+      const res = await write(caller, "put", candidateRow());
+      expect([res.status, await res.json()]).toEqual([404, { error: "no candidate has this id: POST a new one to /MemoryCandidate, and the server chooses its id", code: "candidate_not_stored", id: "cand_1" }]);
+    }
+    expect(candidateStore.size).toBe(0);
   });
 
+  for (const [verb, body] of Object.entries(bodies)) {
+    it(`${verb}: ${verb === "put" ? "another or a missing value" : "another value"} for an ordinary field outside the decision is a 409 that names the field, for each caller; a null for an absent field is no change (flair#3666)`, async () => {
+      const full = candidateRow({ sourceMemoryIds: ["m1", "m2"], scopeTag: "tag-1", visibilityRuling: "shared", rationalePrompt: "a prompt", supersedes: null, note: { a: [1] } });
+      for (const caller of Object.values(callers)) {
+        for (const [field, value] of Object.entries({ claim: "another", sourceMemoryIds: ["m2", "m1"], scopeTag: null, visibilityRuling: undefined, generatedBy: "", generatedAt: "2026-07-01", supersedes: "cand_0", note: { a: [2] }, added: 0, toString: "text" })) {
+          candidateStore.set("cand_1", full);
+          const sent = body({ ...(verb === "put" ? full : {}), ...DECISION, [field]: value });
+          if (verb === "put" && value === undefined) delete sent[field];
+          const res = await write(caller, verb, sent);
+          expect([res.status, await res.json()], field).toEqual([409, { error: `${field} of a stored candidate cannot change: delete the candidate and POST a new one`, code: "candidate_fixed", id: "cand_1" }]);
+          expect(candidateStore.get("cand_1")).toEqual(full);
+        }
+        // The same values, a null or undefined for a field that the row lacks, and the reverse are no change, also for a name that an object literal inherits.
+        const { supersedes: _, ...same } = structuredClone(full) as any;
+        candidateStore.set("cand_1", { ...full, valueOf: null });
+        expect(await write(caller, verb, { ...same, ...DECISION, added: null, later: undefined, toString: null })).toBeUndefined();
+        expect(candidateStore.get("cand_1")).toMatchObject({ ...same, ...DECISION });
+      }
+    });
+
+    it(`${verb}: the owner's decision names the owner, another reviewer is a 403, and \`admin\` counts as the owner; an administrator or an internal call can name another (flair#3666)`, async () => {
+      const { reviewerId: _, ...unnamed } = DECISION;
+      const [named, asAdmin] = ["agent-b", "admin"].map((reviewerId) => ({ ...unnamed, reviewerId }));
+      for (const stored of [candidateRow(), candidateRow({ reviewerId: "agent-a" })]) {
+        for (const fields of [named, { reviewerId: "agent-b" }, { reviewerId: "" }]) {
+          candidateStore.set("cand_1", stored);
+          const res = await write(callers["the owner"], verb, body(fields));
+          expect([res.status, await res.json()]).toEqual([403, { error: "reviewerId names the agent that sends the decision: leave it out or send agent-owner", code: "reviewer_not_caller", id: "cand_1" }]);
+          expect(candidateStore.get("cand_1")).toEqual(stored);
+        }
+        for (const fields of [unnamed, { ...unnamed, reviewerId: null }, { ...unnamed, reviewerId: "admin" }]) {
+          candidateStore.set("cand_1", stored);
+          expect(await write(callers["the owner"], verb, body(fields))).toBeUndefined();
+          expect(candidateStore.get("cand_1")).toEqual(candidateRow(DECISION));
+        }
+        candidateStore.set("cand_1", stored);
+        expect(await write(callers["the owner"], verb, body({ reviewRationale: "a note" }))).toBeUndefined();
+        expect(candidateStore.get("cand_1")).toEqual({ ...(verb === "put" ? candidateRow() : stored), reviewRationale: "a note" });
+        candidateStore.set("cand_1", stored);
+        expect(await write(callers["the owner"], verb, body({ reviewerId: "admin" }))).toBeUndefined();
+        expect(candidateStore.get("cand_1")).toEqual(candidateRow({ reviewerId: "agent-owner" }));
+      }
+      // An earlier refusal comes before the one of the reviewer.
+      for (const [stored, fields, error] of [
+        [candidateRow({ status: "rejected" }), named, "candidate is not pending: rejected"],
+        [candidateRow(), { ...named, promotedRowId: "mem-1" }, "forbidden: promotedRowId is set by the promotion workflow"],
+      ] as const) {
+        candidateStore.set("cand_1", stored);
+        expect((await (await write(callers["the owner"], verb, body(fields))).json()).error).toBe(error);
+      }
+      for (const name of ["an administrator", "an internal call"]) for (const fields of [named, asAdmin]) {
+        candidateStore.set("cand_1", candidateRow());
+        expect(await write(callers[name], verb, body(fields))).toBeUndefined();
+        expect(candidateStore.get("cand_1")).toEqual(candidateRow(fields));
+      }
+    });
+  }
+
   it("put of a row without an id stores it under the id of the URL", async () => {
-    const { id: _id, ...withoutId } = candidateRow();
+    candidateStore.set("cand_2", candidateRow({ id: "cand_2" }));
+    const { id: _id, ...withoutId } = candidateRow(DECISION);
     expect(await write(callers["the owner"], "put", withoutId, "cand_2")).toBeUndefined();
-    expect([...candidateStore]).toEqual([["cand_2", candidateRow({ id: "cand_2" })]]);
+    expect([...candidateStore]).toEqual([["cand_2", candidateRow({ ...DECISION, id: "cand_2" })]]);
   });
 
   it("patch by an administrator changes the candidate of the URL, not one that the body names", async () => {
@@ -609,12 +719,14 @@ describe("MemoryCandidate PUT and PATCH store only over a pending candidate (fla
   });
 
   it("the server's record of a promoted row is kept, and a write that changes it is a 403", async () => {
-    for (const [verb, body] of Object.entries(bodies)) {
+    for (const [verb, body] of Object.entries(bodies)) for (const caller of [callers["the owner"], callers["an administrator"]]) {
       const stored = candidateRow({ promotedRowId: "mem-1", promotedRowInstanceToken: "token-1" });
       candidateStore.set("cand_1", stored);
-      expect((await write(callers["the owner"], verb, body({ promotedRowId: "mem-2" }))).status).toBe(403);
-      expect(candidateStore.get("cand_1")).toEqual(stored);
-      expect(await write(callers["the owner"], verb, body(DECISION))).toBeUndefined();
+      for (const changed of [{ promotedRowId: "mem-2" }, { promotedRowInstanceToken: "token-2" }]) {
+        expect((await write(caller, verb, body(changed))).status).toBe(403);
+        expect(candidateStore.get("cand_1")).toEqual(stored);
+      }
+      expect(await write(caller, verb, body(DECISION))).toBeUndefined();
       expect(candidateStore.get("cand_1")).toEqual({ ...stored, ...DECISION });
     }
   });

@@ -362,6 +362,7 @@ describe("the sweep", () => {
   test("a promotion without an error is reported as it was stored, whatever is written to the candidate after it", async () => {
     afterCommit = () => { candidates.get("cand-1").reviewerId = "reviewer-a"; };
     expect([(await sweep()).promoted, lines]).toEqual([[...harnessState.memoryStore.keys()], []]);
+    expect(candidates.get("cand-1")).toMatchObject({ status: "promoted", reviewerId: "reviewer-a" });
   });
 
   for (const [change, found] of [

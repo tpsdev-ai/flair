@@ -97,7 +97,9 @@ async function whileHeld<T>(point: string, run: () => Promise<T>, meanwhile: () 
 
 const theirs = { status: "rejected", reviewerId: "reviewer-a", reviewRationale: "too narrow", decidedAt: "2026-02-01T00:00:00.000Z" };
 const promote = (id: string, reviewerId: string) => send("admin", "POST", "/PromoteMemoryCandidate", { candidateId: id, rationale: "it holds", reviewerId });
-const patch = async (owner: Agent, id: string, fields: Record<string, unknown>) => expect((await send(owner, "PATCH", `/MemoryCandidate/${id}`, fields)).status).toBe(204);
+/** Another writer's change to a field that no PATCH changes, past every resource. */
+const change = (id: string, fields: Record<string, unknown>) => op({ operation: "update", table: "MemoryCandidate", records: [{ id, ...fields }] });
+const patch = async (caller: Agent | "admin", id: string, fields: Record<string, unknown>) => expect((await send(caller, "PATCH", `/MemoryCandidate/${id}`, fields)).status).toBe(204);
 
 beforeAll(async () => {
   if (process.env.HARPER_HTTP_URL) throw new Error("requires an isolated Harper; unset HARPER_HTTP_URL");
@@ -142,7 +144,7 @@ for (const [when, point] of points) {
   test(`a rejection that is stored ${when} stands: 409 names it, and no memory is left`, async () => {
     const { owner, id } = await seed();
     const [before, size] = [await candidate(id), await indexSize()];
-    const answer = await whileHeld(point, () => promote(id, "reviewer-b"), () => patch(owner, id, theirs));
+    const answer = await whileHeld(point, () => promote(id, "reviewer-b"), () => patch("admin", id, theirs));
     expect(answer).toEqual({ status: 409, body: { error: "candidate is not pending: rejected by reviewer-a at 2026-02-01T00:00:00.000Z", code: "candidate_not_pending", id } });
     expect(await candidate(id)).toEqual({ ...before, ...theirs });
     expect(await memories(owner)).toEqual([]);
@@ -165,7 +167,7 @@ for (const [when, point] of points) {
     const { owner, id } = await seed();
     const [before, size] = [await candidate(id), await indexSize()];
     const claim = "The changed claim.";
-    const answer = await whileHeld(point, () => promote(id, "reviewer-b"), () => patch(owner, id, { claim }));
+    const answer = await whileHeld(point, () => promote(id, "reviewer-b"), () => change(id, { claim }));
     expect([answer.status, answer.body.error]).toEqual([409, "stored_row_changed"]);
     expect(await candidate(id)).toEqual({ ...before, claim });
     expect(await memories(owner)).toEqual([]);
@@ -204,7 +206,7 @@ test("a candidate whose tag would make the memory a skill: 400 that names the ta
 
 test("a decided candidate gets the same answer as from PATCH", async () => {
   const { owner, id } = await seed();
-  await patch(owner, id, theirs);
+  await patch("admin", id, theirs);
   const answer = await promote(id, "reviewer-b");
   expect(answer.status).toBe(409);
   expect(answer).toEqual(await send(owner, "PATCH", `/MemoryCandidate/${id}`, theirs));
@@ -249,7 +251,7 @@ for (const [when, point] of points) {
   test(`a rejection that is stored ${when.replace("the call", "the sweep")} stands: the candidate is skipped, and no memory is left`, async () => {
     const { owner, id } = await seed();
     const [before, size] = [await candidate(id), await indexSize()];
-    const answer = await whileHeld(point, () => sweep(owner), () => patch(owner, id, theirs));
+    const answer = await whileHeld(point, () => sweep(owner), () => patch("admin", id, theirs));
     expect(answer).toEqual(swept(owner, { skipped: { id, reason: "candidate_not_pending" } }));
     expect(await candidate(id)).toEqual({ ...before, ...theirs });
     expect(await memories(owner)).toEqual([]);
@@ -260,7 +262,7 @@ for (const [when, point] of points) {
     const { owner, id } = await seed();
     const [before, size] = [await candidate(id), await indexSize()];
     const claim = "The changed claim.";
-    const answer = await whileHeld(point, () => sweep(owner), () => patch(owner, id, { claim }));
+    const answer = await whileHeld(point, () => sweep(owner), () => change(id, { claim }));
     expect(answer).toEqual(swept(owner, { skipped: { id, reason: "stored_row_changed" } }));
     expect(await candidate(id)).toEqual({ ...before, claim });
     expect(await memories(owner)).toEqual([]);
@@ -287,7 +289,7 @@ for (const [when, point] of points) {
 for (const [verdict, point] of [["with a verdict", "staged-write-guarded"], ["without a verdict", "promotion-stamp-committed"]] as const) {
   for (const [change, fields, reason] of [
     ["a rejection", theirs, "candidate_not_pending"],
-    ["a changed field", { rationalePrompt: "another prompt" }, "stored_row_changed"],
+    ["a changed field", { reviewRationale: "a note" }, "stored_row_changed"],
   ] as const) test(`a candidate that names a memory ${verdict}: ${change} that is stored meanwhile stands, and the candidate is skipped`, async () => {
     const { owner, id } = await seed();
     const [{ claim }, memory, instanceToken] = [await candidate(id), `memory-of-${id}`, randomUUID()];
@@ -298,7 +300,7 @@ for (const [verdict, point] of [["with a verdict", "staged-write-guarded"], ["wi
     }] });
     await op({ operation: "update", table: "MemoryCandidate", records: [{ id, promotedRowId: memory, promotedRowInstanceToken: instanceToken }] });
     const before = await candidate(id);
-    const answer = await whileHeld(point, () => sweep(owner), () => patch(owner, id, fields));
+    const answer = await whileHeld(point, () => sweep(owner), () => patch("admin", id, fields));
     expect(answer).toEqual(swept(owner, { skipped: { id, reason } }));
     expect(await candidate(id)).toEqual({ ...before, ...fields });
     expect((await memories(owner)).map((row) => row.id)).toEqual([memory]);

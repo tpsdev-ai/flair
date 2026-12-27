@@ -43,6 +43,13 @@ async function authSend(harper: HarperInstance, agent: TestAgent, method: string
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
+async function adminSend(harper: HarperInstance, method: string, path: string, body: unknown): Promise<Response> {
+  return fetch(`${harper.httpURL}${path}`, {
+    method,
+    headers: { Authorization: "Basic " + btoa(`${harper.admin.username}:${harper.admin.password}`), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
 // `Connection: close`: one case sends nothing for about 31 s, and Harper closes an
 // idle connection at about that time (30 s keep-alive, closed after 31 s). A request
 // sent on it at that moment is reset. `versionProbe` sends it for the same reason.
@@ -1157,17 +1164,18 @@ describe("flair#2354 — the promotion stamp write-back under a concurrent chang
     const put = await authSend(harper, agent, "PUT", `/MemoryCandidate/${candidateId}`, { ...stored, promotedRowId: "forged-row" });
     expect(put.status, (await put.clone().text()).slice(0, 300)).toBe(403);
     const post = await authSend(harper, agent, "POST", "/MemoryCandidate", {
-      id: "wbc-stamp-cand-identity-create", agentId, claim: "A staged claim.", status: "pending",
+      agentId, claim: "A staged claim.", status: "pending",
       generatedAt: new Date().toISOString(), generatedBy: "test-seed",
       promotedRowId: "forged-row", promotedRowInstanceToken: "forged-token",
     });
     expect(post.status, (await post.clone().text()).slice(0, 300)).toBe(403);
     expect((await readCandidate(harper, candidateId))?.promotedRowId ?? null, "the refused write changed nothing").toBeNull();
-    expect(await readCandidate(harper, "wbc-stamp-cand-identity-create")).toBeNull();
+    const ofAgent = await adminOp(harper, { operation: "search_by_value", database: "flair", table: "MemoryCandidate", search_attribute: "agentId", search_value: agentId, get_attributes: ["id"] });
+    expect(await ofAgent.json(), "the refused POST stored nothing").toEqual([{ id: candidateId }]);
   }, 60_000);
 
   /** A pending candidate that records a promoted row, and the owner's view of it. */
-  async function recordedIdentityCandidate(slug: string) {
+  async function recordedIdentityCandidate(slug: string, fields: Record<string, unknown> = {}) {
     const agentId = `wbc-stamp-agent-identity-${slug}`;
     const agent = mkAgent(agentId);
     await seedAgent(harper, agent);
@@ -1176,7 +1184,7 @@ describe("flair#2354 — the promotion stamp write-back under a concurrent chang
     const recordedToken = randomUUID();
     await seedCandidate(harper, agentId, {
       id: candidateId, claim: `promotion stamp claim with a recorded identity (${slug})`, scopeTag: `adk:app:${agentId}`,
-      sourceMemoryIds: [], promotedRowId: recordedId, promotedRowInstanceToken: recordedToken,
+      sourceMemoryIds: [], promotedRowId: recordedId, promotedRowInstanceToken: recordedToken, ...fields,
     });
     const before = await authSend(harper, agent, "GET", `/MemoryCandidate/${candidateId}`);
     expect(before.status).toBe(200);
@@ -1187,7 +1195,7 @@ describe("flair#2354 — the promotion stamp write-back under a concurrent chang
     return { agent, candidateId, recordedId, recordedToken, withoutIdentity };
   }
 
-  for (const verb of ["PUT", "PATCH"] as const) {
+  for (const verb of ["PUT", "PATCH"] as const) for (const sender of ["owner", "administrator"] as const) {
     for (const forgery of [
       { slug: "token", name: "promotedRowInstanceToken only", fields: () => ({ promotedRowInstanceToken: randomUUID() }), refused: /^forbidden: promotedRowInstanceToken is set by the promotion workflow$/ },
       { slug: "id", name: "promotedRowId only", fields: () => ({ promotedRowId: "wbc-stamp-row-identity-forged" }), refused: /^forbidden: promotedRowId is set by the promotion workflow$/ },
@@ -1197,10 +1205,10 @@ describe("flair#2354 — the promotion stamp write-back under a concurrent chang
         refused: /^forbidden: promotedRow(Id|InstanceToken) is set by the promotion workflow$/,
       },
     ]) {
-      it(`refuses an owner ${verb} that sets ${forgery.name} on a candidate and keeps the recorded identity`, async () => {
-        const c = await recordedIdentityCandidate(`${verb.toLowerCase()}-${forgery.slug}`);
+      it(`refuses the ${sender}'s ${verb} that sets ${forgery.name} on a candidate and keeps the recorded identity`, async () => {
+        const c = await recordedIdentityCandidate(`${verb.toLowerCase()}-${forgery.slug}-${sender}`);
         const body = verb === "PUT" ? { ...c.withoutIdentity, ...forgery.fields() } : forgery.fields();
-        const res = await authSend(harper, c.agent, verb, `/MemoryCandidate/${c.candidateId}`, body);
+        const res = await (sender === "owner" ? authSend(harper, c.agent, verb, `/MemoryCandidate/${c.candidateId}`, body) : adminSend(harper, verb, `/MemoryCandidate/${c.candidateId}`, body));
         const text = await res.text();
         // The stored candidate is read back before the response is judged.
         const after = await readCandidate(harper, c.candidateId);
@@ -1214,30 +1222,31 @@ describe("flair#2354 — the promotion stamp write-back under a concurrent chang
 
   it("accepts an owner PUT or PATCH that leaves the recorded promoted-row identity out, and keeps it", async () => {
     const c = await recordedIdentityCandidate("unchanged");
-    const put = await authSend(harper, c.agent, "PUT", `/MemoryCandidate/${c.candidateId}`, { ...c.withoutIdentity, rationalePrompt: "owner edit by PUT" });
+    const put = await authSend(harper, c.agent, "PUT", `/MemoryCandidate/${c.candidateId}`, { ...c.withoutIdentity, reviewRationale: "owner edit by PUT" });
     expect(put.status, (await put.clone().text()).slice(0, 300)).toBeLessThan(300);
     const afterPut = await readCandidate(harper, c.candidateId);
-    expect(afterPut?.rationalePrompt).toBe("owner edit by PUT");
+    expect(afterPut?.reviewRationale).toBe("owner edit by PUT");
     expect(afterPut?.promotedRowId, "a PUT that omits the identity keeps the recorded id").toBe(c.recordedId);
     expect(afterPut?.promotedRowInstanceToken, "a PUT that omits the identity keeps the recorded token").toBe(c.recordedToken);
-    const patch = await authSend(harper, c.agent, "PATCH", `/MemoryCandidate/${c.candidateId}`, { rationalePrompt: "owner edit by PATCH" });
+    const patch = await authSend(harper, c.agent, "PATCH", `/MemoryCandidate/${c.candidateId}`, { reviewRationale: "owner edit by PATCH" });
     expect(patch.status, (await patch.clone().text()).slice(0, 300)).toBeLessThan(300);
     const afterPatch = await readCandidate(harper, c.candidateId);
-    expect(afterPatch?.rationalePrompt).toBe("owner edit by PATCH");
+    expect(afterPatch?.reviewRationale).toBe("owner edit by PATCH");
     expect(afterPatch?.promotedRowId, "a PATCH without the identity keeps the recorded id").toBe(c.recordedId);
     expect(afterPatch?.promotedRowInstanceToken, "a PATCH without the identity keeps the recorded token").toBe(c.recordedToken);
   }, 60_000);
 
   for (const verb of ["PUT", "PATCH"] as const) {
     it(`accepts an owner ${verb} that carries content and leaves the recorded promoted-row identity out, and keeps it`, async () => {
-      const c = await recordedIdentityCandidate(`${verb.toLowerCase()}-content`);
-      const edit = { content: `owner content edit by ${verb}`, rationalePrompt: `owner edit with content by ${verb}` };
+      const content = "the stored content";
+      const c = await recordedIdentityCandidate(`${verb.toLowerCase()}-content`, { content });
+      const edit = { content, reviewRationale: `owner edit with content by ${verb}` };
       const body = verb === "PUT" ? { ...c.withoutIdentity, ...edit } : edit;
       const res = await authSend(harper, c.agent, verb, `/MemoryCandidate/${c.candidateId}`, body);
       expect(res.status, (await res.clone().text()).slice(0, 300)).toBeLessThan(300);
       const after = await readCandidate(harper, c.candidateId);
-      expect(after?.rationalePrompt, `the ${verb} was applied`).toBe(edit.rationalePrompt);
-      expect(after?.content, `the ${verb}'s content was stored`).toBe(edit.content);
+      expect(after?.reviewRationale, `the ${verb} was applied`).toBe(edit.reviewRationale);
+      expect(after?.content, `the ${verb}'s content is stored`).toBe(edit.content);
       expect(after?.promotedRowId, `a ${verb} carrying content keeps the recorded id`).toBe(c.recordedId);
       expect(after?.promotedRowInstanceToken, `a ${verb} carrying content keeps the recorded token`).toBe(c.recordedToken);
     }, 60_000);

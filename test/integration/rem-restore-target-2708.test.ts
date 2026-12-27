@@ -20,7 +20,8 @@
  * drifted state, uses only --admin-pass. A third holds one candidate more than
  * restore's page size (CANDIDATE_LIST_LIMIT, the route's maximum `limit`), so
  * the listing takes two pages; the candidate on the second page carries the
- * snapshot Soul's value as its claim.
+ * snapshot Soul's value as its claim. The last runs `rem nightly run-once` after a
+ * restore, with a model that answers from a file: what it stages can be decided.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -28,6 +29,7 @@ import { basename } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import nacl from "tweetnacl";
 import { startHarper, stopHarpers, type HarperInstance, HARPER_STOP_BUDGET_MS } from "../helpers/harper-lifecycle";
 import { nodeBin } from "../helpers/node-runtime";
 import { createSnapshot } from "../../src/rem/snapshot.ts";
@@ -60,6 +62,8 @@ let a: HarperInstance;
 let home: string;
 let passDir: string;
 let passFile: string;
+/** What the model of `a` answers: test/fixtures/stub-generative-backend.mjs reads it for each call. */
+let modelAnswer: string;
 /** The snapshot's file name without `.tar.gz`: a prefix only it matches, unlike the pre-restore snapshots restores add. */
 let snapshotStem: string;
 
@@ -110,8 +114,12 @@ function candidateRow(id: string, claim: string) {
   return { id, agentId: AGENT_ID, claim, generatedAt: new Date().toISOString(), status: "pending" };
 }
 
-/** With `fetchLog`, the CLI loads the request-log preload, which appends each `fetch` the CLI sends to that file. */
 function runRestore(env: Record<string, string | undefined>, credential: string[], date: string, fetchLog?: string) {
+  return runFlair(["rem", "restore", date, "--agent", AGENT_ID, "--apply", ...credential], env, fetchLog);
+}
+
+/** With `fetchLog`, the CLI loads the request-log preload, which appends each `fetch` the CLI sends to that file. */
+function runFlair(args: string[], env: Record<string, string | undefined>, fetchLog?: string) {
   const childEnv: Record<string, string | undefined> = {
     ...process.env,
     HOME: home,
@@ -131,7 +139,7 @@ function runRestore(env: Record<string, string | undefined>, credential: string[
   for (const [key, value] of Object.entries(childEnv)) if (value === undefined) delete childEnv[key];
   const preload = fetchLog ? ["--import", pathToFileURL(FETCH_LOG_PRELOAD).href] : [];
   const child = Bun.spawn(
-    [nodeBin({ env: childEnv as Record<string, string> }), ...preload, CLI, "rem", "restore", date, "--agent", AGENT_ID, "--apply", ...credential],
+    [nodeBin({ env: childEnv as Record<string, string> }), ...preload, CLI, ...args],
     // The deadline below is RESTORE_CHILD_TIMEOUT_MS, written as a number so the CLI spawn-budget gate can read it.
     { env: childEnv as Record<string, string>, timeout: 90_000, stdout: "pipe", stderr: "pipe" },
   );
@@ -152,10 +160,15 @@ function restoreFailure(result: { stdout: string; stderr: string }): string {
 }
 
 beforeAll(async () => {
-  a = await startHarper({ serverEnv: { ...PROVIDER_BOUND_ENV } });
-  assertOwnInstance(a);
   home = mkdtempSync(join(tmpdir(), "flair-2708-real-"));
   mkdirSync(join(home, ".flair"), { recursive: true });
+  modelAnswer = join(home, "model-answer.json");
+  writeFileSync(modelAnswer, JSON.stringify({ candidates: [] }));
+  a = await startHarper({
+    serverEnv: { ...PROVIDER_BOUND_ENV },
+    appendRootConfigYaml: `models:\n  generative:\n    default:\n      backend: ${join(process.cwd(), "test/fixtures/stub-generative-backend.mjs")}\n      responseFile: ${modelAnswer}`,
+  });
+  assertOwnInstance(a);
   // The admin password lives OUTSIDE the test HOME, read only through --admin-pass-file.
   passDir = mkdtempSync(join(tmpdir(), "flair-2708-pass-"));
   passFile = join(passDir, "restore-admin-pass");
@@ -274,4 +287,28 @@ describe("flair#2708 — rem restore on a real instance", () => {
     expect(await agentRows(a, "Memory", ["id", "content"])).toEqual([{ id: MEMORY_ID, content: "restored memory" }]);
     expect(await agentRows(a, "Soul", ["id", "key", "value"])).toEqual([{ id: SOUL_ID, key: "identity", value: SNAPSHOT_SOUL_VALUE }]);
   }, 120_000);
+
+  test("after a restore, a nightly run stages a new pending candidate, and its agent rejects it (flair#3666)", async () => {
+    const keys = nacl.sign.keyPair();
+    mkdirSync(join(home, ".flair", "keys"), { recursive: true });
+    writeFileSync(join(home, ".flair", "keys", `${AGENT_ID}.key`), Buffer.from(keys.secretKey.slice(0, 32)), { mode: 0o600 });
+    await ops(a, { operation: "insert", table: "Agent", records: [{ id: AGENT_ID, name: AGENT_ID, role: "agent", publicKey: Buffer.from(keys.publicKey).toString("base64"), createdAt }] });
+    await ops(a, { operation: "insert", table: "MemoryCandidate", records: [candidateRow("c-before", "a claim from before the restore")] });
+    const env = { FLAIR_URL: a.httpURL, FLAIR_OPS_PORT: new URL(a.opsURL).port };
+    const credential = ["--admin-pass", a.admin.password];
+    const restored = await runRestore(env, credential, snapshotStem);
+    expect(restored.code, restoreFailure(restored)).toBe(0);
+    expect(await agentRows(a, "MemoryCandidate", ["id"])).toEqual([]);
+
+    writeFileSync(modelAnswer, JSON.stringify({ candidates: [{ claim: "a distilled claim", sourceMemoryIds: [MEMORY_ID] }] }));
+    const nightly = await runFlair(["rem", "nightly", "run-once", "--agent", AGENT_ID, ...credential], env);
+    expect(nightly.code, restoreFailure(nightly)).toBe(0);
+    const [staged, ...others] = await agentRows(a, "MemoryCandidate", ["id", "claim", "sourceMemoryIds", "status"]);
+    expect([staged, others]).toEqual([{ id: expect.stringMatching(/^cand_[0-9a-f]{16}$/), claim: "a distilled claim", sourceMemoryIds: [MEMORY_ID], status: "pending" }, []]);
+    expect(JSON.parse((await runFlair(["rem", "candidates", "--agent", AGENT_ID, "--json", ...credential], env)).stdout)).toMatchObject({ status: "pending", count: 1, candidates: [{ id: staged.id }] });
+
+    const rejected = await runFlair(["rem", "reject", staged.id, "--reason", "too narrow"], { ...env, FLAIR_AGENT_ID: AGENT_ID });
+    expect(rejected.code, restoreFailure(rejected)).toBe(0);
+    expect(await agentRows(a, "MemoryCandidate", ["id", "claim", "status", "reviewerId"])).toEqual([{ id: staged.id, claim: "a distilled claim", status: "rejected", reviewerId: AGENT_ID }]);
+  }, 300_000);
 });

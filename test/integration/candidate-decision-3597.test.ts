@@ -7,6 +7,9 @@
  * the other decision is stored meanwhile. `rem promote --to soul` is covered
  * against a listener: test/unit/rem-promote-reject-unknown-2789.test.ts.
  *
+ * A PUT or PATCH of a stored memory candidate can change only its decision, and a
+ * non-admin agent decides in its own name (flair#3666).
+ *
  * Build prerequisite: dist/ (`bun run build && bun run build:cli`).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -80,7 +83,12 @@ async function seed(fields: Record<string, unknown> = {}): Promise<string> {
   return id;
 }
 const theirs = { status: "rejected", reviewerId: "reviewer-a", reviewRationale: "too narrow", decidedAt: "2026-02-01T00:00:00.000Z" };
-const decision = { status: "promoted", target: "soul", reviewerId: "reviewer-b", reviewRationale: "it holds", decidedAt: "2026-02-02T00:00:00.000Z" };
+const decision = { status: "promoted", target: "soul", reviewerId: owner.id, reviewRationale: "it holds", decidedAt: "2026-02-02T00:00:00.000Z" };
+const FIXED = "of a stored candidate cannot change: delete the candidate and POST a new one";
+const fixed = (id: string, field: string) => ({ status: 409, body: { error: `${field} ${FIXED}`, code: "candidate_fixed", id } });
+const absent = (id: string) => ({ status: 404, body: { error: "no candidate has this id: POST a new one to /MemoryCandidate, and the server chooses its id", code: "candidate_not_stored", id } });
+const promote = (id: string, reviewerId = "reviewer-a") => send("admin", "POST", "/PromoteMemoryCandidate", { candidateId: id, rationale: "it holds", reviewerId });
+const memories = (): Promise<any[]> => op({ operation: "search_by_value", database: "flair", table: "Memory", search_attribute: "agentId", search_value: owner.id, get_attributes: ["*"] });
 const refusal = (id: string) => ({ error: "candidate is not pending: rejected by reviewer-a at 2026-02-01T00:00:00.000Z", code: "candidate_not_pending", id });
 
 /** The two forms of a decision: its fields, and the whole row as releases up to v0.64.0 send it. */
@@ -208,7 +216,8 @@ for (const [name, form] of Object.entries(forms)) describe(name, () => {
     const id = await seed();
     const [method, body] = await form(id);
     const answer = await whileHeld(() => send(owner, method, `/MemoryCandidate/${id}`, body), () => candidates("delete", { ids: [id] }));
-    expect(answer.status).toBe(method === "PUT" ? 409 : 404);
+    // The checks run again and find no candidate.
+    expect(answer.status).toBe(404);
     expect(await stored(id)).toBeUndefined();
   }, 60_000);
 
@@ -230,14 +239,144 @@ test("a field that another writer changes before the commit of a PATCH stays, an
   expect(await stored(id)).toMatchObject(row(id, { ...decision, scopeTag: "tag-a" }));
 }, 60_000);
 
-test("a pending candidate can be edited, and a PUT creates one", async () => {
-  const id = await seed();
-  expect((await send(owner, "PUT", `/MemoryCandidate/${id}`, (await send(owner, "GET", `/MemoryCandidate/${id}`)).body)).status).toBeLessThan(300);
-  expect((await send(owner, "PATCH", `/MemoryCandidate/${id}`, { claim: "a clearer claim" })).status).toBeLessThan(300);
-  expect(await stored(id)).toMatchObject(row(id, { claim: "a clearer claim" }));
-  const created = `cand-${sfx}-${++seq}`;
-  expect((await send(owner, "PUT", `/MemoryCandidate/${created}`, row(created))).status).toBeLessThan(300);
-  expect(await stored(created)).toMatchObject(row(created));
+// Harper can apply a value such as { __op__: "add", value: 1 } in an update as an operation.
+test("a decision that sends the whole candidate back leaves its other fields as they are, a `note` in the shape of a Harper operation too", async () => {
+  for (const caller of [owner, "admin"] as const) for (const method of ["PATCH", "PUT"]) {
+    const { id: _, ...fields } = row("posted", { claim: `posted ${randomUUID()}`, note: { __op__: "add", value: 1 } });
+    const posted = await send(caller, "POST", "/MemoryCandidate", fields);
+    expect(posted.status, JSON.stringify(posted.body)).toBe(201);
+    const { body: before } = await send(caller, "GET", `/MemoryCandidate/${posted.body}`);
+    expect(before).toMatchObject(fields);
+    expect((await send(caller, "PATCH", `/MemoryCandidate/${posted.body}`, { claim: before.claim, note: before.note })).status).toBeLessThan(300);
+    const answer = await send(caller, method, `/MemoryCandidate/${posted.body}`, { ...before, ...decision });
+    expect((await send(caller, "GET", `/MemoryCandidate/${posted.body}`)).body, `${method}: ${JSON.stringify(answer)}`).toEqual({ ...before, ...decision });
+    expect(answer.status, method).toBeLessThan(300);
+  }
+}, 60_000);
+
+test("a PUT or PATCH that names the old `rationalePrompt` is refused when another writer changes it before the commit", async () => {
+  for (const method of ["PUT", "PATCH"]) {
+    const id = await seed({ rationalePrompt: "a prompt" });
+    const body = { ...(method === "PUT" ? await stored(id) : {}), ...decision, rationalePrompt: "a prompt" };
+    expect(await whileHeld(() => send(owner, method, `/MemoryCandidate/${id}`, body), () => change(id, { rationalePrompt: "another prompt" }))).toEqual(fixed(id, "rationalePrompt"));
+    expect(await stored(id)).toEqual(row(id, { rationalePrompt: "another prompt" }));
+  }
+}, 60_000);
+
+/** Fields outside the decision, each with another value; `note` is not declared. */
+const otherValues: Record<string, unknown> = {
+  claim: "another claim", sourceMemoryIds: ["mem-a", "mem-c"], scopeTag: "tag-b", visibilityRuling: "private", visibilityRationale: "another ground",
+  generatedBy: "another-model", generatedAt: "2026-01-03T00:00:00.000Z", supersedes: "cand-z", rationalePrompt: "another prompt", note: { a: [2] },
+};
+const full = { scopeTag: "tag-a", visibilityRuling: "shared", visibilityRationale: "a ground", supersedes: "cand-y", rationalePrompt: "a prompt", note: { a: [1] } };
+
+for (const caller of [owner, "admin"] as const) describe(`the text of a stored candidate, for ${caller === "admin" ? "an administrator" : "its owner"}`, () => {
+  test("another value for one of these fields, a null in a PATCH, or a PUT without it is a 409 that names the field; a promotion then stores the staged claim, sources and tag", async () => {
+    const id = await seed(full);
+    const before = await stored(id);
+    for (const [field, value] of Object.entries({ ...otherValues, ...(caller === "admin" ? { agentId: other.id } : {}) })) {
+      const { [field]: _, ...without } = before;
+      for (const [method, body] of [
+        ["PATCH", { [field]: value }], ["PATCH", { ...decision, [field]: value }], ["PATCH", { [field]: null }],
+        ["PUT", { ...before, [field]: value }], ["PUT", { ...without, ...decision }],
+      ] as const) expect(await send(caller, method, `/MemoryCandidate/${id}`, body), `${method} ${field} ${JSON.stringify(body)}`).toEqual(fixed(id, field));
+    }
+    expect(await stored(id)).toEqual(before);
+    const { status, body } = await promote(id);
+    expect(status, JSON.stringify(body)).toBe(200);
+    expect((await memories()).find((memory) => memory.id === body.memoryId)).toMatchObject({ content: before.claim, derivedFrom: before.sourceMemoryIds, tags: expect.arrayContaining(["tag-a"]) });
+  }, 60_000);
+
+  test("a value for an ordinary field that the candidate lacks is a 409 too, and a null for it is no change", async () => {
+    const id = await seed();
+    const before = await stored(id);
+    for (const field of Object.keys(full)) expect(await send(caller, "PATCH", `/MemoryCandidate/${id}`, { [field]: otherValues[field] }), field).toEqual(fixed(id, field));
+    expect(await stored(id)).toEqual(before);
+    expect((await send(caller, "PUT", `/MemoryCandidate/${id}`, { ...before, scopeTag: null, ...decision })).status).toBeLessThan(300);
+    expect(await stored(id)).toMatchObject(row(id, decision));
+    // An object literal inherits `toString`. The PUT leaves out a `note` that is stored as null.
+    for (const method of ["PATCH", "PUT"]) {
+      const id = await seed({ note: null });
+      expect(await send(caller, method, `/MemoryCandidate/${id}`, { ...row(id), toString: "text" })).toEqual(fixed(id, "toString"));
+      expect((await send(caller, method, `/MemoryCandidate/${id}`, { ...row(id, decision), toString: null })).status, method).toBeLessThan(300);
+      expect(await stored(id)).toMatchObject(row(id, decision));
+    }
+  }, 60_000);
+
+  test("another claim that arrives while an administrator's promotion or rejection is being committed is a 409, and the decision is stored with the staged claim", async () => {
+    for (const [decide, status] of [[(id: string) => promote(id), "promoted"], [(id: string) => send("admin", "PATCH", `/MemoryCandidate/${id}`, theirs), "rejected"]] as const) {
+      const id = await seed();
+      const answer = await whileHeld(() => decide(id), async () => {
+        for (const [method, body] of [["PATCH", {}], ["PUT", row(id)]] as const) expect(await send(caller, method, `/MemoryCandidate/${id}`, { ...body, claim: "another claim" })).toEqual(fixed(id, "claim"));
+      });
+      expect(answer.status, JSON.stringify(answer.body)).toBeLessThan(300);
+      expect(await stored(id)).toMatchObject(row(id, { status, reviewerId: "reviewer-a" }));
+    }
+  }, 60_000);
+
+  test("after a delete, a PUT, POST or PATCH with its id and a promotion of it store nothing", async () => {
+    for (const fields of [{}, theirs]) {
+      const id = await seed(fields);
+      expect((await send(caller, "DELETE", `/MemoryCandidate/${id}`)).status).toBeLessThan(300);
+      const count = (await memories()).length;
+      for (const who of [owner, "admin"] as const) {
+        expect(await send(who, "PUT", `/MemoryCandidate/${id}`, row(id, { claim: "another claim" }))).toEqual(absent(id));
+        expect(await send(who, "POST", "/MemoryCandidate", row(id, { claim: "another claim" }))).toMatchObject({ status: 400, body: { code: "candidate_id_not_accepted" } });
+        expect((await send(who, "PATCH", `/MemoryCandidate/${id}`, theirs)).status).toBe(404);
+      }
+      expect((await promote(id)).status).toBe(404);
+      expect(await stored(id)).toBeUndefined();
+      expect(await memories()).toHaveLength(count);
+    }
+  }, 60_000);
+
+  test("a POST stores a pending candidate under an id that the server chooses; one with an id, a decision or only a reviewer, or without a status, is a 400 and stores nothing", async () => {
+    const { id: _, ...fields } = row("posted", { claim: `posted ${randomUUID()}` });
+    const nulls = { id: null, target: null, reviewerId: null, reviewRationale: null, decidedAt: null };
+    const posted = async () => (await candidates("search_by_value", { search_attribute: "claim", search_value: fields.claim, get_attributes: ["*"] })) as any[];
+    for (const [refused, code] of [
+      [{ id: "cand-chosen" }, "candidate_id_not_accepted"], [{ id: ["cand", "chosen"] }, "candidate_id_not_accepted"],
+      [decision, "candidate_already_decided"], [{ reviewerId: owner.id }, "candidate_already_decided"], [{ status: undefined }, "ValidationError"], [{ status: null }, "ValidationError"],
+    ] as const) {
+      const answer = await send(caller, "POST", "/MemoryCandidate", { ...fields, ...refused });
+      expect([answer.status, answer.body.code], JSON.stringify(answer.body)).toEqual([400, code]);
+      expect(await posted()).toEqual([]);
+    }
+    for (const sent of [fields, { ...fields, ...nulls }]) expect((await send(caller, "POST", "/MemoryCandidate", sent)).status).toBe(201);
+    const rows = await posted();
+    expect(rows.map(({ id, ...rest }) => [/^[0-9a-f-]{36}$/.test(id), Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== null))])).toEqual([[true, fields], [true, fields]]);
+  }, 60_000);
+});
+
+test("another reviewer in the owner's PATCH or PUT is a 403; without one, or with `admin`, the decision names the owner, also over a stored reviewer; an administrator can name another", async () => {
+  const { reviewerId: _, ...unnamed } = decision;
+  for (const method of ["PATCH", "PUT"]) {
+    const id = await seed();
+    const body = (of: string, fields: object) => ({ ...(method === "PUT" ? row(of) : {}), ...fields });
+    for (const fields of [{ ...decision, reviewerId: "reviewer-a" }, { reviewerId: "reviewer-a" }]) {
+      expect(await send(owner, method, `/MemoryCandidate/${id}`, body(id, fields))).toEqual({ status: 403, body: { error: `reviewerId names the agent that sends the decision: leave it out or send ${owner.id}`, code: "reviewer_not_caller", id } });
+    }
+    expect(await stored(id)).toEqual(row(id));
+    for (const fields of [unnamed, { ...decision, reviewerId: "admin" }]) for (const of of [await seed(), await seed({ reviewerId: "reviewer-a" })]) {
+      expect((await send(owner, method, `/MemoryCandidate/${of}`, body(of, fields))).status).toBeLessThan(300);
+      expect(await stored(of)).toMatchObject(row(of, decision));
+    }
+    const byAdmin = await seed();
+    expect((await send("admin", method, `/MemoryCandidate/${byAdmin}`, body(byAdmin, theirs))).status).toBeLessThan(300);
+    expect(await stored(byAdmin)).toMatchObject(row(byAdmin, theirs));
+  }
+}, 60_000);
+
+test("a PUT that names another id in its body does not write that candidate", async () => {
+  const [id, named] = [await seed(), await seed()];
+  const before = await stored(named);
+  expect(await send(owner, "PUT", `/MemoryCandidate/${id}`, { ...row(id, decision), id: named })).toMatchObject({ status: 403, body: { error: "write_id_not_addressed" } });
+  expect(await stored(id)).toEqual(row(id));
+  // The URL decides for an administrator.
+  expect(await send("admin", "PUT", `/MemoryCandidate/${id}`, { ...row(named, decision) })).toEqual(fixed(id, "claim"));
+  expect((await send("admin", "PUT", `/MemoryCandidate/${id}`, { ...row(id, decision), id: named })).status).toBeLessThan(300);
+  expect(await stored(id)).toMatchObject(row(id, decision));
+  expect(await stored(named)).toEqual(before);
 }, 60_000);
 
 test("a PATCH of a candidate that is not stored answers as a GET of it does, and stores nothing", async () => {
@@ -259,6 +398,19 @@ test("a list PUT with a decided candidate is a 409 that names it; that candidate
   expect(await send("admin", "PUT", "/MemoryCandidate/", [row(pending, decision), row(decided, decision)])).toEqual({ status: 409, body: refusal(decided) });
   expect(await stored(decided)).toMatchObject(row(decided, theirs));
   expect(await stored(pending)).toMatchObject(row(pending, decision));
+}, 60_000);
+
+test("an administrator's list PUT stores the decision of its first element and refuses a second one with another claim, or without a stored candidate", async () => {
+  for (const [bad, answer] of [
+    [(id: string) => row(id, { ...decision, claim: "another claim" }), (id: string) => fixed(id, "claim")],
+    [() => row(`none-put-${sfx}`), () => absent(`none-put-${sfx}`)],
+  ] as const) {
+    const [good, kept] = [await seed(), await seed()];
+    expect(await send("admin", "PUT", "/MemoryCandidate/", [row(good, decision), bad(kept)])).toEqual(answer(kept));
+    expect(await stored(good)).toMatchObject(row(good, decision));
+    expect(await stored(kept)).toEqual(row(kept));
+  }
+  expect(await stored(`none-put-${sfx}`)).toBeUndefined();
 }, 60_000);
 
 test("a list PATCH stores nothing: 400 for an administrator, 403 for a non-admin agent", async () => {
@@ -292,13 +444,13 @@ describe("flair rem reject", () => {
   test("sends only the decision; repeated, it says that the candidate is already rejected; both exit 0", async () => {
     const id = await seed();
     sent.length = 0;
-    const first = await flair("rem", "reject", id, "--reason", "too narrow", "--reviewer", "reviewer-a");
+    const first = await flair("rem", "reject", id, "--reason", "too narrow", "--reviewer", owner.id);
     expect(first.code, first.stderr).toBe(0);
-    expect(sent).toEqual([{ method: "PATCH", path: `/MemoryCandidate/${id}`, body: { ...theirs, decidedAt: expect.any(String) } }]);
+    expect(sent).toEqual([{ method: "PATCH", path: `/MemoryCandidate/${id}`, body: { ...theirs, reviewerId: owner.id, decidedAt: expect.any(String) } }]);
     expect(await stored(id)).toMatchObject(row(id, sent[0].body));
     const second = await flair("rem", "reject", id, "--reason", "another reason", "--reviewer", "reviewer-b");
     expect(second.code, second.stderr).toBe(0);
-    expect(second.stdout + second.stderr).toContain(`already rejected on ${sent[0].body.decidedAt} by reviewer-a`);
+    expect(second.stdout + second.stderr).toContain(`already rejected on ${sent[0].body.decidedAt} by ${owner.id}`);
     expect(sent).toHaveLength(1);
   }, 90_000);
 
@@ -312,5 +464,13 @@ describe("flair rem reject", () => {
       expect(run.stdout).not.toContain("rejected by");
     } finally { beforeWrite = undefined; }
     expect(await stored(id)).toMatchObject(row(id, theirs));
+  }, 60_000);
+
+  test("of a pending candidate, signed by its owner, a non-admin agent, with a --reviewer other than the owner or admin: exit 1 with the server's sentence, and the candidate stays pending", async () => {
+    const id = await seed();
+    const run = await flair("rem", "reject", id, "--reason", "too narrow", "--reviewer", "reviewer-b");
+    expect(run.code, run.stderr).toBe(1);
+    expect(run.stderr).toContain(`reviewerId names the agent that sends the decision: leave it out or send ${owner.id}`);
+    expect(await stored(id)).toEqual(row(id));
   }, 60_000);
 });
