@@ -12,7 +12,7 @@
   >   pending candidate, reject it first and, only if that succeeds, `POST` a new one.
   >   A `DELETE` can erase a completed review.
   > - `404` `candidate_not_stored`: a `PUT` to an id without a candidate.
-  > - `400` `candidate_id_not_accepted`: a `POST` with an id. The server chooses it.
+  > - `400` `candidate_id_not_accepted`: a `POST` with an id in its body or path. The server chooses it.
   > - `400` `candidate_already_decided`: a `POST` with a decision.
   > - `403` `reviewer_not_caller`: a non-admin agent names a reviewer other than itself
   >   or `admin`.

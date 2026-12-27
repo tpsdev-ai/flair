@@ -342,7 +342,11 @@ for (const caller of [owner, "admin"] as const) describe(`the text of a stored c
       expect([answer.status, answer.body.code], JSON.stringify(answer.body)).toEqual([400, code]);
       expect(await posted()).toEqual([]);
     }
-    for (const sent of [fields, { ...fields, ...nulls }]) expect((await send(caller, "POST", "/MemoryCandidate", sent)).status).toBe(201);
+    for (const path of ["/MemoryCandidate/cand-chosen", "/MemoryCandidate/cand-chosen/"]) for (const who of [owner, "admin"] as const) {
+      const answer = await send(who, "POST", path, fields);
+      expect([path, answer.status, answer.body.code, await posted()]).toEqual([path, 400, "candidate_id_not_accepted", []]);
+    }
+    for (const [path, sent] of [["/MemoryCandidate", fields], ["/MemoryCandidate/", { ...fields, ...nulls }]] as const) expect((await send(caller, "POST", path, sent)).status).toBe(201);
     const rows = await posted();
     expect(rows.map(({ id, ...rest }) => [/^[0-9a-f-]{36}$/.test(id), Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== null))])).toEqual([[true, fields], [true, fields]]);
   }, 60_000);

@@ -100,8 +100,9 @@ mock.module("harper", () => ({ server: { http: () => {}, getUser: async () => nu
 
 const { MemoryCandidate } = await import("../../resources/MemoryCandidate.ts");
 
-function makeCandidate(ctxRequest: any) {
+function makeCandidate(ctxRequest: any, urlId: string | null = "cand_1") {
   const r: any = new (MemoryCandidate as any)();
+  r.urlId = urlId;
   r.getContext = () => ({ request: ctxRequest });
   return r;
 }
@@ -311,7 +312,7 @@ const newCandidate = (agentId: string) => ({ agentId, claim: "x", status: "pendi
 
 describe("MemoryCandidate.post() — anonymous denied, non-admin can only self-attribute", () => {
   it("anonymous is denied with 401, nothing written", async () => {
-    const r = makeCandidate(anonCtx());
+    const r = makeCandidate(anonCtx(), null);
     const res: any = await r.post({ id: "cand-anon", agentId: "agent-1", claim: "x" });
     expect(res instanceof Response).toBe(true);
     expect(res.status).toBe(401);
@@ -319,13 +320,13 @@ describe("MemoryCandidate.post() — anonymous denied, non-admin can only self-a
   });
 
   it("a non-admin agent may create a candidate attributed to itself", async () => {
-    const r = makeCandidate(agentCtx("agent-1"));
+    const r = makeCandidate(agentCtx("agent-1"), null);
     const id = await r.post(newCandidate("agent-1"));
     expect([...candidateStore.values()]).toEqual([{ ...newCandidate("agent-1"), id }]);
   });
 
   it("a non-admin agent CANNOT create a candidate claiming another agent's id — 403, nothing written", async () => {
-    const r = makeCandidate(agentCtx("agent-attacker"));
+    const r = makeCandidate(agentCtx("agent-attacker"), null);
     const res: any = await r.post({ id: "cand-forged", agentId: "agent-victim", claim: "x" });
     expect(res instanceof Response).toBe(true);
     expect(res.status).toBe(403);
@@ -333,7 +334,7 @@ describe("MemoryCandidate.post() — anonymous denied, non-admin can only self-a
   });
 
   it("an admin agent may create on behalf of another agentId — unfiltered", async () => {
-    const r = makeCandidate(agentCtx("agent-admin", true));
+    const r = makeCandidate(agentCtx("agent-admin", true), null);
     const id = await r.post(newCandidate("agent-other"));
     expect([...candidateStore.values()]).toEqual([{ ...newCandidate("agent-other"), id }]);
   });
@@ -341,6 +342,7 @@ describe("MemoryCandidate.post() — anonymous denied, non-admin can only self-a
   it("an internal call passes agentId through unchanged — the FLAIR-NIGHTLY-REM staging writer's shape", async () => {
     const r: any = new (MemoryCandidate as any)();
     r.getContext = () => undefined;
+    r.urlId = null;
     const id = await r.post(newCandidate("agent-internal"));
     expect([...candidateStore.values()]).toEqual([{ ...newCandidate("agent-internal"), id }]);
   });
@@ -348,9 +350,10 @@ describe("MemoryCandidate.post() — anonymous denied, non-admin can only self-a
   it("a POST by an agent with an id or a decision is a 400, and nothing is stored; a null id, target or reviewerId is accepted (flair#3666)", async () => {
     const decisions = { status: "rejected", target: "memory", reviewerId: "pending", reviewRationale: "it holds", decidedAt: "2026-07-03T00:00:00.000Z" };
     for (const ctx of [agentCtx("agent-1"), agentCtx("agent-admin", true)]) {
-      const post = (fields: any) => makeCandidate(ctx).post({ ...newCandidate("agent-1"), ...fields });
-      for (const id of ["cand-chosen", "", ["a", "b"]]) {
-        const res: any = await post({ id });
+      const post = (fields: any) => makeCandidate(ctx, null).post({ ...newCandidate("agent-1"), ...fields });
+      const inPath = () => makeCandidate(ctx, "cand-chosen/").post(newCandidate("agent-1"));
+      for (const refused of [inPath, ...["cand-chosen", "", ["a", "b"]].map((id) => () => post({ id }))]) {
+        const res: any = await refused();
         expect([res.status, await res.json()]).toEqual([400, { error: "id of a new candidate is chosen by the server: leave it out", code: "candidate_id_not_accepted" }]);
       }
       for (const [field, value] of Object.entries(decisions)) {

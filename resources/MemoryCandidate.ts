@@ -263,8 +263,8 @@ export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
     const attr = stampAttribution(auth, content, RECORD_TYPES.MemoryCandidate.ownerField, RECORD_TYPES.MemoryCandidate.attribution.post, "forbidden: cannot stage a memory candidate for another agent");
     if (attr.denied) return attr.denied;
 
-    // A POST with an id or a decision is refused; `status: "pending"` is not a decision (flair#3666).
-    if (content.id != null) return refusal(400, "candidate_id_not_accepted", "id of a new candidate is chosen by the server: leave it out");
+    // A POST with an id (in the body, or in the path as `/<id>/`) or a decision is refused; `status: "pending"` is not a decision (flair#3666).
+    if (content.id != null || (this as any).getId?.()) return refusal(400, "candidate_id_not_accepted", "id of a new candidate is chosen by the server: leave it out");
     const decided = DECISION_FIELDS.find((field) => content[field] != null && !(field === "status" && content.status === "pending"));
     if (decided) return refusal(400, "candidate_already_decided", `${decided} is part of a decision: POST a pending candidate, then PATCH it`);
 
