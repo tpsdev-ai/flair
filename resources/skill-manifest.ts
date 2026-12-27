@@ -71,7 +71,7 @@ export interface SkillRow {
 
 /** The Memory fields the bootstrap skill-row query selects. */
 export const SKILL_ROW_SELECT = [
-  "id", "agentId", "visibility", "tags", "metadata", "archived", "validTo", "expiresAt", "skillSubjectId",
+  "id", "agentId", "visibility", "source", "tags", "metadata", "archived", "validTo", "expiresAt", "skillSubjectId",
 ];
 
 export type SkillRefResolution =

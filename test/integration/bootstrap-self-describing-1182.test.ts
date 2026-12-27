@@ -224,4 +224,95 @@ describe("flair#1182 part 1 — self-describing bootstrap empty-state (+ resolve
     const impersonation = await bootstrapRaw(harper, alice, { agentId: bob.id, maxTokens: 8000 });
     expect(impersonation.status, "a non-admin must not bootstrap another agent's id").toBe(403);
   }, 60_000);
+
+  test("ownMemoryFilter: a left-out own row is in no memory section, skill or memory count, a teammate's row stays, a malformed filter is a 400 (flair#3664)", async () => {
+    const agent = mkAgent(`bootstrap-3664-own-${randomUUID()}`);
+    const mate = mkAgent(`bootstrap-3664-mate-${randomUUID()}`);
+    await registerAgent(harper, agent);
+    await registerAgent(harper, mate);
+    const inId = (name: string) => `${agent.id}-in-${name}`;
+    const outId = (name: string) => `${agent.id}-out-${name}`;
+    const put = async (owner: TestAgent, id: string, content: string, fields: Record<string, any>) => {
+      const res = await putMemory(harper, owner, id, { agentId: owner.id, content, durability: "standard", ...fields });
+      expect(res.status, `seed ${id} → ${res.status}: ${await res.text()}`).toBe(200);
+    };
+    const old = { createdAt: "2020-01-01T00:00:00.000Z" };
+    const hourAgo = { createdAt: new Date(Date.now() - 3600_000).toISOString() };
+    const kept = { source: "chan:one" };
+    const leftOut = { source: "dm:two" };
+
+    await put(agent, inId("permanent"), "Kept principle.", { durability: "permanent", ...kept });
+    await put(agent, outId("permanent"), "Left-out principle.", { durability: "permanent", ...leftOut });
+    await put(agent, inId("recent"), "Kept recent note.", { ...kept, ...hourAgo });
+    await put(agent, outId("recent"), "Left-out recent note.", { ...leftOut, ...hourAgo });
+    await put(agent, inId("unlabelled"), "Kept note without a source.", { visibility: "shared", ...hourAgo });
+    await put(agent, outId("unlabelled"), "Left-out note without a source.", { visibility: "private", ...hourAgo });
+    await put(agent, inId("predicted"), "Kept note on a subject.", { subject: "topic", ...kept, ...old });
+    await put(agent, outId("predicted"), "Left-out note on a subject.", { subject: "topic", ...leftOut, ...old });
+    // The read for recent and predicted memories is limited to 500 rows; 501 left-out rows are newer than the kept ones.
+    const newer = Array.from({ length: 501 }, (_, i) => outId(`newer-${i}`));
+    const now = new Date().toISOString();
+    const inserted = await adminOp(harper, {
+      operation: "insert", database: "flair", table: "Memory",
+      records: newer.map((id) => ({
+        id, agentId: agent.id, content: "Left-out newer note.", durability: "standard", visibility: "private", archived: false, createdAt: now, ...leftOut,
+      })),
+    });
+    expect(inserted.status, "insert of the newer rows").toBe(200);
+    // At this maxTokens the vector search asks for 50 rows. 60 left-out rows are nearer to the task than the
+    // kept one, which shares no word with it, so only the vector search can find it.
+    const task = "rotate production database credentials";
+    await Promise.all(Array.from({ length: 60 }, (_, i) =>
+      put(agent, outId(`pool-${i}`), `How to rotate production database credentials, part ${i}.`, { ...leftOut, ...old })));
+    await put(agent, inId("pool"), "Postgres passwords change quarterly.", { ...kept, ...old });
+    await put(mate, `${mate.id}-finding`, "Teammate: production database credentials rotate monthly.", { visibility: "shared", ...leftOut, ...old });
+    for (const [id, name, source] of [[inId("skill"), "kept-skill", "chan:one"], [outId("skill"), "left-skill", "dm:two"]]) {
+      const skill = await adminOp(harper, {
+        operation: "insert", database: "flair", table: "Memory",
+        records: [{ id, agentId: agent.id, content: `steps of ${name}`, tags: ["skill"], metadata: JSON.stringify({ name }), durability: "persistent", visibility: "shared", source, ...old }],
+      });
+      expect(skill.status, `skill insert ${id}`).toBe(200);
+      const assignment = await adminOp(harper, {
+        operation: "insert", database: "flair", table: "Soul",
+        records: [{ id: `${agent.id}:${name}`, agentId: agent.id, key: "skill-assignment", value: name, priority: "standard", ...old }],
+      });
+      expect(assignment.status, `assignment insert ${name}`).toBe(200);
+    }
+
+    const ownMemoryFilter = { v: 1, sources: ["chan:one"], unlabelled: "shared" };
+    const body = { agentId: agent.id, maxTokens: 900, includeContext: false, currentTask: task, subjects: ["topic"] };
+    const contentOf = (res: any) => ({
+      memories: res.memories, predicted: res.predicted, teammateFindings: res.teammateFindings, skills: res.skills,
+      skillDiagnostics: res.skillDiagnostics, included: res.memoriesIncluded, available: res.memoriesAvailable,
+      truncated: res.memoriesTruncated, taskRetrievalHint: res.taskRetrievalHint,
+    });
+
+    const unfiltered = await bootstrap(harper, agent, body);
+    expect(unfiltered).not.toHaveProperty("ownMemoryFilter");
+    expect(JSON.stringify(unfiltered)).toContain(outId("permanent"));
+    expect(unfiltered.skills.map((s: any) => s.skillId)).toEqual([inId("skill"), outId("skill")]);
+
+    const plain = await bootstrap(harper, agent, { ...body, ownMemoryFilter });
+    const trusted = await bootstrap(harper, agent, { ...body, includeTrust: true, ownMemoryFilter });
+    expect(plain.ownMemoryFilter).toEqual(ownMemoryFilter);
+    expect(JSON.stringify([plain, trusted])).not.toContain(`${agent.id}-out-`);
+    expect([...plain.memories, ...plain.predicted].map((m: any) => `${m.section}:${m.id}`).sort()).toEqual([
+      `permanent:${inId("permanent")}`, `predicted:${inId("predicted")}`, `recent:${inId("recent")}`,
+      `recent:${inId("unlabelled")}`, `relevant:${inId("pool")}`,
+    ]);
+    expect(plain.memoriesAvailable).toBe(6);
+    expect(plain.teammateFindings.map((m: any) => m.id)).toContain(`${mate.id}-finding`);
+    expect(plain.skills.map((s: any) => s.skillId)).toEqual([inId("skill")]);
+    expect(plain.skillDiagnostics.map((d: any) => `${d.name}:${d.decision}`)).toEqual(["left-skill:unresolved"]);
+
+    const refused = await bootstrapRaw(harper, agent, { ...body, ownMemoryFilter: { ...ownMemoryFilter, sources: "chan:one" } });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toStartWith("ownMemoryFilter.sources is not an array; the accepted form is ");
+
+    // The same request once the left-out rows do not exist.
+    const names = ["permanent", "recent", "unlabelled", "predicted", "skill", ...Array.from({ length: 60 }, (_, i) => `pool-${i}`)];
+    const deleted = await adminOp(harper, { operation: "delete", database: "flair", table: "Memory", ids: [...names.map(outId), ...newer] });
+    expect(deleted.status).toBe(200);
+    expect(contentOf(await bootstrap(harper, agent, { ...body, ownMemoryFilter }))).toEqual(contentOf(plain));
+  }, 120_000);
 });
