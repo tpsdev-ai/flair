@@ -227,7 +227,7 @@ export function isMachineReviewerId(id: string | undefined | null): boolean {
 /** The human `flair rem promote` path must not record a reviewerId in the
  *  reserved machine namespace — that would launder automated attribution onto
  *  a human-operated promotion. Returns an error string, or null if allowed. */
-export function validateHumanReviewerId(reviewerId: string): string | null {
+export function validateHumanReviewerId(reviewerId: string | undefined): string | null {
   if (isMachineReviewerId(reviewerId)) {
     return `--reviewer '${reviewerId}' uses the reserved '${MACHINE_REVIEWER_PREFIX}' namespace (reserved for automated promotion); use a human/agent reviewer id`;
   }
