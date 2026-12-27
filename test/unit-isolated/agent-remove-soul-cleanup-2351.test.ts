@@ -28,10 +28,8 @@ const originalPass = process.env.FLAIR_ADMIN_PASS;
 const originalOpsPort = process.env.FLAIR_OPS_PORT;
 const originalUrl = process.env.FLAIR_URL;
 
-const CONFIGURATION = {
-  http: { port: "127.0.0.1:19926" },
-  operationsApi: { network: { port: "127.0.0.1:19925" } },
-};
+/** The operations port the instance serves. */
+let opsPort = 19925;
 
 let operations: string[];
 let mutations: any[];
@@ -91,6 +89,7 @@ let restoreGuards: () => void;
 beforeEach(() => {
   setInstancePairOsReadsForTests(SIMULATED_LISTENER_TABLE);
   restoreGuards = simulateProvableInstances();
+  opsPort = 19925;
   operations = [];
   mutations = [];
   mutation = null;
@@ -139,11 +138,13 @@ beforeEach(() => {
       }
       return Response.json({ error: "invalid_agent_command" }, { status: 400 });
     }
-    expect(String(url)).toBe("http://127.0.0.1:19925/");
+    expect(String(url)).toBe(`http://127.0.0.1:${opsPort}/`);
     const b = JSON.parse(init.body);
     requested.push(b);
     operations.push(`${b.operation}:${b.table ?? ""}`);
-    if (b.operation === "get_configuration") return Response.json(CONFIGURATION);
+    if (b.operation === "get_configuration") {
+      return Response.json({ http: { port: "127.0.0.1:19926" }, operationsApi: { network: { port: `127.0.0.1:${opsPort}` } } });
+    }
     if (b.table === "MemoryHostSource") {
       if (pointerScan) return pointerScan();
       return Response.json(pointerRows.filter(row => row.authorId === b.conditions?.[0]?.search_value));
@@ -532,15 +533,18 @@ for (const [label, answer] of [
     const keys = keysFor();
     memoryStore.set("memory-a", { id: "memory-a", agentId: "owner", content: "plain", createdAt: new Date().toISOString() });
     mutation = (body) => (body.op === "remove" ? answer() : Response.json({ op: "prepare", for: "remove", id: body.id, protocol: 1, mode: null, version: "1" }));
-    await invokeAgentRemoveWith("owner", ["--keys-dir", keys.dir]);
+    opsPort = 29925;
+    await invokeAgentRemoveWith("owner", ["--keys-dir", keys.dir, "--ops-port", "29925", "--admin-user", "ops admin"]);
     expect(process.exitCode).toBe(1);
     expect(readFileSync(keys.privateKey)).toEqual(Buffer.alloc(32, 0x07));
     expect(output()).not.toContain("removed successfully");
     expect(errors()).toContain("removing the Agent row for 'owner' failed");
     expect(errors()).toContain("were already deleted");
     expect(errors()).toContain("The Agent row may remain, and its key files were kept");
-    expect(errors()).toContain(`${LOOK_FOR_NEW} If a row is stored, recheck on the same worker before anything else, also when it is a new agent: flair principal recheck`);
-    expect(errors()).toEndWith(` -- owner. ${MAY_HAVE_LANDED}`);
+    expect(errors()).toEndWith(
+      `${LOOK_FOR_NEW.replace("19925", "29925").replace("'admin'", "'ops admin'")} If a row is stored, recheck on the same worker before anything else, also when it is a new agent: ` +
+        `flair principal recheck --ops-port 29925 --admin-user 'ops admin' --admin-pass-file '<path>' -- owner. ${MAY_HAVE_LANDED}`,
+    );
   });
 }
 
@@ -987,7 +991,7 @@ for (const [reply, kept] of [["yes", false], ["y", true]] as const) {
 const PAIRED = "Note: this instance is paired with flair_a, flair_b. The removal applies to this instance only.\n" +
   "   A paired instance that still has the agent and syncs to this one can create it here again:\n" +
   "   when the agent's record changes there, or when that sync starts again from an older point.\n";
-const DISABLE = "   If the agent must not sign in here again, use `flair principal disable --ops-port 19925 owner` instead.\n";
+const DISABLE = "   If the agent must not sign in here again, use `flair principal disable --ops-port 19925 --admin-user admin --admin-pass-file '<path>' -- owner` instead.\n";
 const EVERYWHERE = "   To remove it for good, remove it on every paired instance too, first on those that sync to this one.";
 const twoPeers = () => ({ peers: [{ id: "flair_a", role: "spoke", status: "paired" }, { id: "flair_b", role: "hub", status: "connected" }] });
 /** Everything printed, prompt included, in order. */
@@ -1064,7 +1068,7 @@ for (const [label, answer, reason] of [
     await invokeAgentRemove();
     expect(log.mock.calls[0]).toEqual([
       `Note: the paired instances could not be read (${reason}). A paired instance that still has the agent can create it here again; ` +
-        "if the agent must not sign in here again, use `flair principal disable --ops-port 19925 owner` instead.",
+        "if the agent must not sign in here again, use `flair principal disable --ops-port 19925 --admin-user admin --admin-pass-file '<path>' -- owner` instead.",
     ]);
     expect(process.exitCode).toBe(0);
     expect(output()).toContain("removed successfully");
@@ -1086,8 +1090,10 @@ test("agent remove names no command for an id with no Agent row, which cannot be
 });
 
 for (const [label, id, flags, command] of [
-  ["the operations port, when the HTTP port was given", "owner", ["--port", "19926"], "flair principal disable --ops-port 19925 owner"],
-  ["an id that starts with a dash", "-owner", [], "flair principal disable --ops-port 19925 -- -owner"],
+  ["the operations port, when the HTTP port was given", "owner", ["--port", "19926"], "flair principal disable --ops-port 19925 --admin-user admin --admin-pass-file '<path>' -- owner"],
+  ["the administrator, when a name was given", "owner", ["--admin-user", "ops admin"],
+    "flair principal disable --ops-port 19925 --admin-user 'ops admin' --admin-pass-file '<path>' -- owner"],
+  ["an id that starts with a dash", "-owner", [], "flair principal disable --ops-port 19925 --admin-user admin --admin-pass-file '<path>' -- -owner"],
 ] as const) {
   test(`agent remove names the command that disables the agent with ${label}`, async () => {
     agentIds.add(id);
@@ -1104,7 +1110,7 @@ for (const [label, answer] of [["with the notice", twoPeers], ["when the peers c
     process.env.FLAIR_URL = "https://flair.example.com";
     peersAnswer = answer;
     await invokeAgentRemove();
-    expect(output()).toContain("use `flair principal disable --ops-port 19925 owner` instead.");
+    expect(output()).toContain("use `flair principal disable --ops-port 19925 --admin-user admin --admin-pass-file '<path>' -- owner` instead.");
   });
 }
 

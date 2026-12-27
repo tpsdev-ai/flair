@@ -261,7 +261,7 @@ describe("flair#2921 — a failed Peer read is an error, not an empty list", () 
     expect(res.code, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
     expect(res.stdout.split("\n")[0]).toBe(
       "Note: the paired instances could not be read (HTTP 503). A paired instance that still has the agent can create it here again; " +
-        `if the agent must not sign in here again, use \`flair principal disable --ops-port ${opsPort} ${id}\` instead.`,
+        `if the agent must not sign in here again, use \`flair principal disable --ops-port ${opsPort} --admin-user ${harper.admin.username} --admin-pass-file '<path>' -- ${id}\` instead.`,
     );
     expect(res.stdout.split("\n")[1]).toStartWith(`Removing agent '${id}'`);
     expect(`${res.stdout}\n${res.stderr}`).not.toContain("peers_unreadable");

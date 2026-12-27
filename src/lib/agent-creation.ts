@@ -347,7 +347,16 @@ export async function removeAgentViaAdminMutation(
   return { kind: "deleted" };
 }
 
-export type RecoveryHint = { readonly remote: boolean; readonly target: string };
+/** The instance and the administrator a printed `flair principal` command names. */
+export type RecoveryHint = { readonly remote: boolean; readonly target: string; readonly adminUser: string };
+
+/** The hint for a command's own target: the operations port over http, the served origin over https. */
+export function recoveryHint(target: { httpUrl: string; opsUrl: string; adminUser: string }): RecoveryHint {
+  const url = new URL(target.httpUrl);
+  return url.protocol === "http:"
+    ? { remote: false, target: new URL(target.opsUrl).port || "80", adminUser: target.adminUser }
+    : { remote: true, target: url.origin, adminUser: target.adminUser };
+}
 
 /** One shell-safe argument for a printed command. */
 function shellArg(value: string): string {
@@ -355,14 +364,17 @@ function shellArg(value: string): string {
 }
 
 /**
- * `--` keeps an id beginning with `-` positional. Use a placeholder
- * for the password, or for its file, so the hint does not disclose it.
+ * A `flair principal` command to print. Locally, `recheck` and `disable` read a
+ * password only from `--admin-pass`, `--admin-pass-file` and `FLAIR_ADMIN_PASS`,
+ * so the command names the file option; `<path>` stands for the file. `=` ties an
+ * administrator's name beginning with `-` to its option, and `--` keeps an id
+ * beginning with `-` positional.
  */
-export function recheckCommandFor(id: string, hint: RecoveryHint, adminUser?: string): string {
-  const flags = hint.remote ? `--instance ${shellArg(hint.target)}` : `--ops-port ${hint.target}`;
-  const user = adminUser === undefined ? "" : ` --admin-user ${shellArg(adminUser)}`;
-  const pass = hint.remote || adminUser !== undefined ? " --admin-pass '<password>'" : " --admin-pass-file '<path>'";
-  return `flair principal recheck ${flags}${user}${pass} -- ${shellArg(id)}`;
+export function principalCommandFor(verb: "recheck" | "disable", id: string, hint: RecoveryHint): string {
+  const target = hint.remote ? `--instance ${shellArg(hint.target)}` : `--ops-port ${hint.target}`;
+  const user = `--admin-user${hint.adminUser.startsWith("-") ? "=" : " "}${shellArg(hint.adminUser)}`;
+  const args = `${target} ${user} --admin-pass-file '<path>' -- ${shellArg(id)}`;
+  return `flair principal ${verb} ${args}`;
 }
 
 export function printCreationNotSent(what: string, remedy?: string): void {
@@ -372,14 +384,9 @@ export function printCreationNotSent(what: string, remedy?: string): void {
 
 /** The recheck hint a creation's unconfirmed message carries, from "Inspect" to the end. */
 export function creationRecheckText(id: string, target: AgentCreationTarget, observed: string): string {
-  const url = new URL(target.httpUrl);
-  const local = url.protocol === "http:";
-  const hint = local
-    ? { remote: false, target: new URL(target.opsUrl).port || "80" }
-    : { remote: true, target: url.origin };
-  const command = recheckCommandFor(id, hint, target.adminUser);
+  const hint = recoveryHint(target);
   return (
-    `Inspect the principal's state, then recheck on the same worker: ${local ? "env -u FLAIR_URL " : ""}${command}` +
+    `Inspect the principal's state, then recheck on the same worker: ${hint.remote ? "" : "env -u FLAIR_URL "}${principalCommandFor("recheck", id, hint)}` +
     (observed === "HTTP 503 write_outcome_unknown" ? "\nIf the row is absent and fenced, inspect the outcome before restarting the worker." : "")
   );
 }

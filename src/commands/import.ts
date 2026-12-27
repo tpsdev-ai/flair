@@ -230,7 +230,7 @@ addAdminPassOptions(
       process.exit(1);
     }
     const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
-    if (!adminPass) { console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required"); process.exit(1); }
+    if (!adminPass) { console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS (local instance only) required"); process.exit(1); }
 
     if (!existsSync(importPath)) { console.error(`File not found: ${importPath}`); process.exit(1); }
     const data = JSON.parse(readFileSync(importPath, "utf-8"));

@@ -25,6 +25,7 @@ import {
   type InstanceIdentityRow,
   type OpsEndpoint,
 } from "./instance-identity-row.js";
+import { principalCommandFor, recoveryHint } from "./agent-creation.js";
 import { isValidAgentId } from "./agent-id-rule.js";
 import {
   AGENT_HOME_STAMP_FIELD,
@@ -551,14 +552,11 @@ function isRepeatedStampRefusal(status: number, text: string): boolean {
   return (status === 503 && name === "agent_busy") || (status === 409 && name === "stored_row_changed");
 }
 
-/**
- * The two lines that tell an operator how to confirm an unconfirmed write. The
- * password file is a placeholder: `recheck` does not read ~/.flair/admin-pass, as this command does.
- */
-function stampUnknownRemedy(opsUrl: string, id: string): string {
+/** The two lines that tell an operator how to confirm an unconfirmed write. */
+function stampUnknownRemedy(target: Parameters<typeof recoveryHint>[0], id: string): string {
   return [
     "The outcome of an earlier write to this agent is not confirmed. Confirm it, then run this command again:",
-    `env -u FLAIR_URL flair principal recheck --ops-port ${new URL(opsUrl).port} --admin-pass-file '<path>' -- ${id}`,
+    `env -u FLAIR_URL ${principalCommandFor("recheck", id, recoveryHint(target))}`,
   ].join("\n");
 }
 
@@ -586,6 +584,8 @@ function stampUnknownRemedy(opsUrl: string, id: string): string {
 export async function runAgentHomeStamp(args: {
   opsUrl: string;
   httpUrl: string;
+  /** The administrator in `authHeader`, for the command that confirms an unknown outcome. */
+  adminUser: string;
   authHeader: string;
   localInstanceId: string | null;
   apply: boolean;
@@ -655,7 +655,7 @@ export async function runAgentHomeStamp(args: {
       // A known-unknown outcome names the command that confirms it first.
       const failure = `Failed to stamp the home on agent '${id}' (${res.status}): ${text}`;
       const unconfirmed = res.status === 503 && refusalName(text) === "write_outcome_unknown";
-      throw new Error(unconfirmed ? `${failure}\n${stampUnknownRemedy(args.opsUrl, id)}` : failure);
+      throw new Error(unconfirmed ? `${failure}\n${stampUnknownRemedy(args, id)}` : failure);
     }
     // The resource confirms whether IT applied the stamp (`stamped: true`), and
     // the decision is made there, under the agent write lock. A read-back that

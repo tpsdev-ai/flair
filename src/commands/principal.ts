@@ -37,7 +37,7 @@ import { keyFingerprint } from "../lib/agent-key-register.js";
 import { resolveOpsUrl } from "../lib/mcp-enable.js";
 import { instanceTargetFault, isMalformedMappingTarget, MAPPING_TARGET_FORM_MESSAGE, SCHEME_HOST_TARGET_MESSAGE } from "../lib/instance-target-form.js";
 import { planAgentHomeWrite, readStoredAgentRow, resolveTargetInstanceId, type StoredAgentHomeRead } from "../lib/agent-home.js";
-import { type RecoveryHint, recheckCommandFor, addPrincipalViaAdminMutation, prepareAgentCreation, printCreationNotSent, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
+import { type RecoveryHint, principalCommandFor, addPrincipalViaAdminMutation, prepareAgentCreation, printCreationNotSent, printCreationUnconfirmed, printServerUpgradeRequired } from "../lib/agent-creation.js";
 import { escapeTerminalText } from "../lib/terminal-text.js";
 import { redactUrl } from "./federation.js";
 import { proveLocalInstancePair } from "../lib/local-instance-pair.js";
@@ -166,7 +166,7 @@ function printUnconfirmed(verb: Verb, id: string, instance: string, observed: st
     );
   } else {
     console.error(
-      `Error: outcome not confirmed for ${id} on ${instance} (${observed}); check it with: ${recheckCommandFor(id, hint)}`,
+      `Error: outcome not confirmed for ${id} on ${instance} (${observed}); check it with: ${principalCommandFor("recheck", id, hint)}`,
     );
   }
   process.exitCode = 1;
@@ -242,7 +242,7 @@ function resolveAdminDestination(
     // A local env/file credential must never silently cross to another host.
     const adminPass = resolveLocalAdminPass(opts.adminPass, true);
     if (!adminPass) {
-      console.error("Error: --admin-pass <pass> is required for a remote --instance. Pass that instance's own admin password explicitly; FLAIR_ADMIN_PASS and ~/.flair/admin-pass are local credentials.");
+      console.error("Error: --admin-pass <pass> or --admin-pass-file <path> is required for a remote --instance. Pass that instance's own admin password explicitly; FLAIR_ADMIN_PASS and ~/.flair/admin-pass are local credentials.");
       process.exitCode = 1;
       return { kind: "refused" };
     }
@@ -397,8 +397,8 @@ async function setPrincipalStatus(id: string, status: "active" | "deactivated", 
 
   const verb: Verb = status === "active" ? "enable" : "disable";
   const hint: RecoveryHint = destination.kind === "remote"
-    ? { remote: true, target: httpUrl }
-    : { remote: false, target: String(destination.opsPort) };
+    ? { remote: true, target: httpUrl, adminUser }
+    : { remote: false, target: String(destination.opsPort), adminUser };
   const command = { op: "status", id, status } as const;
   const result = await postAgentAdminMutation({ httpUrl, opsUrl, adminUser, adminPass, command });
 
@@ -521,7 +521,7 @@ export function register(program: Command): void {
 
       if (!adminPass) {
         return failWithDiagnostic(
-          "Error: --admin-pass or FLAIR_ADMIN_PASS required (or ensure ~/.flair/admin-pass exists, " +
+          "Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required (or ensure ~/.flair/admin-pass exists, " +
           "created by `flair init`)"
         );
       }
@@ -690,7 +690,7 @@ export function register(program: Command): void {
       const opsPort = resolveOpsPort(opts);
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
       if (!adminPass) {
-        console.error(`${render.icons.error} --admin-pass or FLAIR_ADMIN_PASS required`);
+        console.error(`${render.icons.error} --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required`);
         process.exit(1);
       }
 
@@ -838,7 +838,7 @@ export function register(program: Command): void {
       const httpUrl = await proveLocalServedOrigin(opsPort, adminUser, adminPass, "promote the principal");
       if (httpUrl === null) return;
       const opsUrl = `http://127.0.0.1:${opsPort}`;
-      const hint: RecoveryHint = { remote: false, target: String(opsPort) };
+      const hint: RecoveryHint = { remote: false, target: String(opsPort), adminUser };
       const command = { op: "promote", id, defaultTrustTier: tier as (typeof validTiers)[number] } as const;
       const result = await postAgentAdminMutation({ httpUrl, opsUrl, adminUser, adminPass, command });
 
@@ -880,8 +880,8 @@ export function register(program: Command): void {
       if (httpUrl === null) return;
       const opsUrl = destination.kind === "remote" ? destination.opsUrl : `http://127.0.0.1:${destination.opsPort}`;
       const hint: RecoveryHint = destination.kind === "remote"
-        ? { remote: true, target: httpUrl }
-        : { remote: false, target: String(destination.opsPort) };
+        ? { remote: true, target: httpUrl, adminUser }
+        : { remote: false, target: String(destination.opsPort), adminUser };
       const command = { op: "recheck", id } as const;
       const result = await postAgentAdminMutation({ httpUrl, opsUrl, adminUser, adminPass, command });
       if (result.kind === "ok") {
@@ -951,7 +951,7 @@ export function register(program: Command): void {
     const adminPass = resolveLocalAdminPass(opts.adminPass, /* isRemoteTarget */ true);
     if (!adminPass) {
       console.error(
-        "Error: --admin-pass <pass> is required for a REMOTE target " +
+        "Error: --admin-pass <pass> or --admin-pass-file <path> is required for a REMOTE target " +
           "(the command authenticates to the target instance's operations API with it).\n" +
           "  FLAIR_ADMIN_PASS and ~/.flair/admin-pass are deliberately NOT used here: they are THIS machine's " +
           "local admin credentials, and sending them to another instance is how a local secret ends up on " +

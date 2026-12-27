@@ -294,7 +294,7 @@ export class AgentKeyRegister extends Resource {
       return jsonRefusal(503, REGISTRATION_UNAVAILABLE, "this instance's Agent store has no per-key lock, so the registration was refused");
     }
     if (outcome.kind === "outcome_unknown") {
-      return jsonRefusal(503, "write_outcome_unknown", `the outcome of an earlier write to this agent is not known; nothing was changed; run \`flair principal recheck -- ${agentId}\`, then retry`);
+      return jsonRefusal(503, "write_outcome_unknown", `the outcome of an earlier write to this agent is not known; nothing was changed; run \`flair principal recheck -- ${agentId}\` with the options for this instance, then retry`);
     }
 
     const value = outcome.value;

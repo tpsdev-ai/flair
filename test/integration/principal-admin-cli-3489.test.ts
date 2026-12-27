@@ -734,9 +734,11 @@ test("mcp revoke on a Harper without the route keeps the row, the key files and 
   expect(existsSync(pubKeyFile)).toBe(true);
   expect(JSON.parse(readFileSync(manifest, "utf8"))).toEqual([entry]);
 
-  const printed = `flair principal disable --ops-port ${opsPort} ${id}`;
+  const printed = `flair principal disable --ops-port ${opsPort} --admin-user ${main().admin.username} --admin-pass-file '<path>' -- ${id}`;
   expect(result.stderr).toContain(`\`${printed}\``);
-  const disabled = await runCli([...printed.split(" ").slice(1), "--admin-user", main().admin.username, "--admin-pass", main().admin.password]);
+  const passFile = join(dir, "admin-pass");
+  writeFileSync(passFile, `${main().admin.password}\n`, { mode: 0o600 });
+  const disabled = await runCli(printed.replace("'<path>'", passFile).split(" ").slice(1));
   expect(disabled.code, disabled.stderr).toBe(0);
   expect((await storedAgent(id)).status).toBe("deactivated");
 }, 120_000);
@@ -796,7 +798,7 @@ describe("a create held past the waiter budget is refused, not admitted (slice 2
       expect(second.code, second.stderr.slice(0, 400)).toBe(1);
       expect(second.stderr).toContain("could not confirm that the agent creation");
       expect(second.stderr).toContain("HTTP 503 agent_busy");
-      expect(second.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} --admin-user admin --admin-pass '<password>' -- agent-gate-b`);
+      expect(second.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} --admin-user admin --admin-pass-file '<path>' -- agent-gate-b`);
       expect(second.stdout, "the refused create prints no success line").not.toContain("registered");
       releasePoint(GATE_POINT);
       released = true;
@@ -848,7 +850,7 @@ describe("a create held past the waiter budget is refused, not admitted (slice 2
       expect(refused.code, refused.stderr.slice(0, 400)).toBe(1);
       expect(refused.stderr).toContain("could not confirm that the principal write");
       expect(refused.stderr).toContain("HTTP 503 agent_busy");
-      expect(refused.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} --admin-user admin --admin-pass '<password>' -- ${id}`);
+      expect(refused.stderr).toContain(`flair principal recheck --ops-port ${new URL(h.opsURL).port} --admin-user admin --admin-pass-file '<path>' -- ${id}`);
       expect(refused.stdout).not.toContain(`Principal '${id}'`);
       releasePoint("agent-key-register");
       released = true;

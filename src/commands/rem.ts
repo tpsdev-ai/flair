@@ -891,7 +891,7 @@ export function register(program: Command): void {
       const opsPort = resolveOpsPort(opts);
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
       if (!adminPass) {
-        console.error(`${render.icons.error} --admin-pass or FLAIR_ADMIN_PASS required`);
+        console.error(`${render.icons.error} --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required`);
         process.exit(1);
       }
       const auth = `Basic ${Buffer.from(`${resolveAdminUser(opts.adminUser)}:${adminPass}`).toString("base64")}`;

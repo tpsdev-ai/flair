@@ -2380,7 +2380,7 @@ describe("first use: BUSY, UNCONFIRMED, and a deactivated new principal", () => 
       const id = puts.find((p) => p.table === "Agent")!.record.id;
       expect(log.mock.calls.map((call) => String(call[0]))).toEqual([
         `[flair] mcp first use: could not confirm the new principal ${id}. Admin promote and rotate-key commands for it are refused until ` +
-          `\`flair principal recheck -- ${id}\` is run against this instance, or the server restarts.`,
+          `\`flair principal recheck -- ${id}\`, run with the options for this instance, has read the row on this worker, or the worker restarts.`,
       ]);
     } finally {
       log.mockRestore();

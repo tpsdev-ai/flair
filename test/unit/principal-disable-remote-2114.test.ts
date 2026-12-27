@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { bindCli, register } from "../../src/commands/principal.ts";
+import { principalCommandFor, recoveryHint } from "../../src/lib/agent-creation.ts";
 import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
 import { simulateProvableInstances } from "../helpers/simulated-instance-guard.ts";
@@ -683,7 +684,7 @@ describe("target and credential handling (restored from #2114)", () => {
     expect(result.exited).toBe(true);
     expect(Date.now() - started).toBeLessThan(18_000);
     expect(result.errors).toContain("timeout");
-    expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-pass '<password>' -- alice");
+    expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-user admin --admin-pass-file '<path>' -- alice");
     expect(result.logs).not.toContain("deactivated");
   }, 25_000);
 });
@@ -806,7 +807,7 @@ describe("fallback boundaries and refusal dispatch (B3, B5)", () => {
     expect(result.errors).not.toContain("DETAIL-MARKER");
     expect(result.errors).not.toContain("CONFIG-MARKER");
     expect(result.errors).toContain("HTTP 503 write_outcome_unknown");
-    expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-pass '<password>' -- alice");
+    expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-user admin --admin-pass-file '<path>' -- alice");
   });
 });
 
@@ -939,7 +940,7 @@ describe("refusal hygiene", () => {
     expect(result.errors).not.toContain("no change was made");
     expect(result.logs).toBe("");
     expect(result.errors).not.toContain("REMEDY-MARKER");
-    expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-pass '<password>' -- alice");
+    expect(result.errors).toContain("flair principal recheck --instance https://flair-remote.example:19926 --admin-user admin --admin-pass-file '<path>' -- alice");
   });
 
   test("a release failure after a committed write is unconfirmed, never a no-write claim", async () => {
@@ -1090,7 +1091,7 @@ describe("the closed outcome table, all four verbs (B8)", () => {
         }
         const observed = pair.code === "teapot_error" || pair.code === "untyped"
           ? `HTTP ${pair.status}, unrecognized code` : `HTTP ${pair.status} ${pair.code}`;
-        const hint = local ? `--ops-port ${LOCAL_OPS_PORT} --admin-pass-file '<path>'` : `--instance ${ORIGIN} --admin-pass '<password>'`;
+        const hint = `${local ? `--ops-port ${LOCAL_OPS_PORT}` : `--instance ${ORIGIN}`} --admin-user admin --admin-pass-file '<path>'`;
         if (known) {
           const subject = pair.status === 404 && pair.code === "agent_not_found" ? `no principal alice on ${origin}` : pair.code;
           const lines = [`Error: ${verb} refused for alice on ${origin}: ${subject}; no change was made`];
@@ -1213,7 +1214,7 @@ function shellWords(command: string): string[] {
 
 /**
  * B3: for the disable, promote and option-like-id cases below, the printed
- * recovery command names the selected instance and replays through the
+ * recovery command names the selected instance and administrator and replays through the
  * real Commander registration; the remote recheck cases render the stored
  * trust tier. Ambient target variables are decoys in the replays.
  */
@@ -1237,8 +1238,10 @@ describe("the recovery command replays against the selected instance (B3)", () =
   const dir = mkdtempSync(join(tmpdir(), "flair-recheck-pass-"));
   const passFile = join(dir, "admin-pass");
   writeFileSync(passFile, "local-pass\n", { mode: 0o600 });
+  const remotePassFile = join(dir, "remote-admin-pass");
+  writeFileSync(remotePassFile, "target-pass-2114\n", { mode: 0o600 });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
-  const LOCAL_BASIC = `Basic ${Buffer.from("admin:local-pass").toString("base64")}`;
+  const basic = (user: string, pass = "local-pass") => `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
 
   for (const [verb, action, args] of [
     ["enable", "enable", ["alice"]],
@@ -1287,14 +1290,14 @@ describe("the recovery command replays against the selected instance (B3)", () =
     const result = await invoke(["recheck", "alice", "--instance", REMOTE_INSTANCE], () => Response.json({}), { FLAIR_ADMIN_PASS: "local-pass" });
     expect(result.code).toBe(1);
     expect(result.calls).toHaveLength(0);
-    expect(result.errors).toContain("--admin-pass <pass> is required for a remote --instance");
+    expect(result.errors).toContain("--admin-pass <pass> or --admin-pass-file <path> is required for a remote --instance");
   });
 
   test("a local disable's printed command replays to the local instance and reports its stored state", async () => {
-    const first = await invoke(["disable", "alice", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"],
+    const first = await invoke(["disable", "alice", "--ops-port", String(LOCAL_OPS_PORT), "--admin-user", "ops admin", "--admin-pass", "local-pass"],
       (call) => config(call) ?? Response.json({ error: "write_outcome_unknown" }, { status: 503 }));
     const command = printed(first.errors);
-    expect(command).toBe(`flair principal recheck --ops-port ${LOCAL_OPS_PORT} --admin-pass-file '<path>' -- alice`);
+    expect(command).toBe(`flair principal recheck --ops-port ${LOCAL_OPS_PORT} --admin-user 'ops admin' --admin-pass-file '<path>' -- alice`);
     const words = shellWords(command).map((word) => (word === "<path>" ? passFile : word));
     expect(words.slice(0, 2)).toEqual(["flair", "principal"]);
     const replay = await invoke(words.slice(2), (call) =>
@@ -1304,16 +1307,16 @@ describe("the recovery command replays against the selected instance (B3)", () =
     expect(commands).toHaveLength(1);
     expect(commands[0].url).toBe(`http://127.0.0.1:${LOCAL_HTTP_PORT}/AgentAdminMutation`);
     expect(commands[0].body).toEqual({ op: "recheck", id: "alice" });
-    expect(new Headers(commands[0].init.headers).get("authorization")).toBe(LOCAL_BASIC);
+    expect(new Headers(commands[0].init.headers).get("authorization")).toBe(basic("ops admin"));
     expect(replay.calls.some((call) => call.url.includes("sink.example") || call.url.includes(":1/"))).toBe(false);
     expect(replay.logs).toContain("stored status: deactivated");
   });
 
   test("a local promote's printed command replays to the local instance under an ambient FLAIR_URL", async () => {
     const first = await invoke(["promote", "alice", "endorsed", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"],
-      (call) => config(call) ?? Response.json({ error: "write_outcome_unknown" }, { status: 503 }), LOCAL_DECOYS);
+      (call) => config(call) ?? Response.json({ error: "write_outcome_unknown" }, { status: 503 }), { ...LOCAL_DECOYS, FLAIR_ADMIN_USER: "ops" });
     const command = printed(first.errors);
-    expect(command).toBe(`flair principal recheck --ops-port ${LOCAL_OPS_PORT} --admin-pass-file '<path>' -- alice`);
+    expect(command).toBe(`flair principal recheck --ops-port ${LOCAL_OPS_PORT} --admin-user ops --admin-pass-file '<path>' -- alice`);
     const words = shellWords(command).map((word) => (word === "<path>" ? passFile : word));
     expect(words.slice(0, 2)).toEqual(["flair", "principal"]);
     const replay = await invoke(words.slice(2), (call) =>
@@ -1324,18 +1327,18 @@ describe("the recovery command replays against the selected instance (B3)", () =
       `http://127.0.0.1:${LOCAL_HTTP_PORT}/AgentAdminMutation`,
     ]);
     expect(replay.calls[1].body).toEqual({ op: "recheck", id: "alice" });
-    expect(new Headers(replay.calls[1].init.headers).get("authorization")).toBe(LOCAL_BASIC);
+    expect(new Headers(replay.calls[1].init.headers).get("authorization")).toBe(basic("ops"));
     expect(replay.logs).toContain("stored trust tier: endorsed");
   });
 
   test("a remote disable of an option-like id prints a command that replays with that id and destination", async () => {
-    const first = await invoke(["disable", "--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114", "--", "-alice"],
+    const first = await invoke(["disable", "--instance", REMOTE_INSTANCE, "--admin-user", "hub-admin", "--admin-pass", "target-pass-2114", "--", "-alice"],
       () => Response.json({ error: "write_outcome_unknown" }, { status: 503 }));
     const command = printed(first.errors);
     expect(command).toBe(
-      `flair principal recheck --instance ${REMOTE_INSTANCE} --admin-pass '<password>' -- -alice`,
+      `flair principal recheck --instance ${REMOTE_INSTANCE} --admin-user hub-admin --admin-pass-file '<path>' -- -alice`,
     );
-    const words = shellWords(command).map((word) => (word === "<password>" ? "target-pass-2114" : word));
+    const words = shellWords(command).map((word) => (word === "<path>" ? remotePassFile : word));
     expect(words.slice(0, 2)).toEqual(["flair", "principal"]);
     const replay = await invoke(words.slice(2), () =>
       Response.json({ op: "recheck", fence_cleared: true, stored: { id: "-alice", status: "active", defaultTrustTier: "unverified" } }), REMOTE_DECOYS);
@@ -1343,7 +1346,26 @@ describe("the recovery command replays against the selected instance (B3)", () =
     expect(replay.calls).toHaveLength(1);
     expect(replay.calls[0].url).toBe(REMOTE_POST);
     expect(replay.calls[0].body).toEqual({ op: "recheck", id: "-alice" });
+    expect(new Headers(replay.calls[0].init.headers).get("authorization")).toBe(basic("hub-admin", "target-pass-2114"));
     expect(replay.logs).toContain("stored trust tier: unverified");
+  });
+
+  test("a printed disable signs in as the administrator it names, with the password in the file", async () => {
+    const command = principalCommandFor("disable", "alice", recoveryHint({
+      httpUrl: `http://127.0.0.1:${LOCAL_HTTP_PORT}`, opsUrl: `http://127.0.0.1:${LOCAL_OPS_PORT}/`, adminUser: "ops admin",
+    }));
+    expect(command).toBe(`flair principal disable --ops-port ${LOCAL_OPS_PORT} --admin-user 'ops admin' --admin-pass-file '<path>' -- alice`);
+    const words = shellWords(command).map((word) => (word === "<path>" ? passFile : word));
+    expect(words.slice(0, 2)).toEqual(["flair", "principal"]);
+    const replay = await invoke(words.slice(2), (call) => config(call) ?? okBody("alice", "deactivated"),
+      { ...LOCAL_DECOYS, FLAIR_ADMIN_USER: "decoy-user" });
+    expect(replay.code, replay.errors).toBe(0);
+    expect(replay.calls.map((call) => call.url)).toEqual([
+      `http://127.0.0.1:${LOCAL_OPS_PORT}/`,
+      `http://127.0.0.1:${LOCAL_HTTP_PORT}/AgentAdminMutation`,
+    ]);
+    expect(replay.calls[1].body).toEqual({ op: "status", id: "alice", status: "deactivated" });
+    for (const call of replay.calls) expect(new Headers(call.init.headers).get("authorization")).toBe(basic("ops admin"));
   });
 });
 

@@ -65,7 +65,8 @@ import {
   printCreationNotSent,
   printCreationUnconfirmed,
   printServerUpgradeRequired,
-  recheckCommandFor,
+  principalCommandFor,
+  recoveryHint,
   removeAgentViaAdminMutation,
   rotateAgentKey,
 } from "../lib/agent-creation.js";
@@ -773,7 +774,7 @@ export function register(program: Command): void {
         if (agentId) {
           const keyPath = resolveKeyPath(agentId) ?? agentKeyPath(keysDir, agentId);
           if (!existsSync(keyPath)) {
-            console.error(`${render.icons.error} no key for agent '${agentId}' (looked in ${keysDir}). Pass --admin-pass, --keys-dir, or a registered --agent.`);
+            console.error(`${render.icons.error} no key for agent '${agentId}' (looked in ${keysDir}). Pass --admin-pass, --admin-pass-file, --keys-dir, or a registered --agent.`);
             process.exit(1);
           }
           ({ res, sent } = await authFetchWithSentCredentials(baseUrl, agentId, keyPath, "GET", "/Agent"));
@@ -788,7 +789,7 @@ export function register(program: Command): void {
           if (res.status === 403 && !agentId) {
             console.error(`${render.icons.error} 403 — listing agents requires authentication.`);
             console.error(`   Use ${render.wrap(render.c.cyan, "--agent <id>")} (or set FLAIR_AGENT_ID) to authenticate as a registered agent,`);
-            console.error(`   or ${render.wrap(render.c.cyan, "--admin-pass")} / FLAIR_ADMIN_PASS for the admin view.`);
+            console.error(`   or ${render.wrap(render.c.cyan, "--admin-pass")} / ${render.wrap(render.c.cyan, "--admin-pass-file")} / FLAIR_ADMIN_PASS for the admin view.`);
           } else {
             console.error(`${render.icons.error} ${describeHttpFailure(res.status, text, sent.values, sent.withhold)}`);
           }
@@ -879,7 +880,7 @@ export function register(program: Command): void {
       const keysDir = writtenKeysDir === "" || isAbsolute(writtenKeysDir) ? writtenKeysDir : `${process.cwd()}${sep}${writtenKeysDir}`;
 
       if (!adminPass) {
-        console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for key rotation");
+        console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required for key rotation");
         process.exit(1);
       }
 
@@ -1169,7 +1170,7 @@ export function register(program: Command): void {
       const keysDir: string = opts.keysDir ?? defaultKeysDir();
 
       if (!adminPass) {
-        console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for agent remove");
+        console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required for agent remove");
         process.exit(1);
       }
 
@@ -1406,7 +1407,7 @@ export function register(program: Command): void {
       // A sync never creates an id outside the rule, and `principal disable` refuses one.
       if (isValidAgentId(id)) {
         // Always with the port: without one, `principal disable` acts on the instance FLAIR_URL names.
-        const disable = `flair principal disable --ops-port ${new URL(instance.opsUrl).port} ${id.startsWith("-") ? "-- " : ""}${id}`;
+        const disable = principalCommandFor("disable", id, recoveryHint(mutationTarget));
         const notice = await pairedInstancesNotice(() => api("GET", "/FederationPeers", undefined, {
           baseUrl: instance.baseUrl, opsUrl: instance.opsUrl, explicitAdminPass: adminPass, adminUser, agentId: null, deadlineMs: 10_000,
         }), absentRow ? "" : disable);
@@ -1574,12 +1575,11 @@ export function register(program: Command): void {
         let next: string;
         if (removal.kind === "unconfirmed") {
           detail = `its answer was not a confirmed deletion (${removal.observed})`;
-          const hint = { remote: false, target: new URL(instance.opsUrl).port || "80" };
           // A fence on the id refuses later commands for a new agent too, so the
           // recheck is for any stored row.
           next = `${lookForNewAgent} ` +
             (isValidAgentId(id)
-              ? `If a row is stored, recheck on the same worker before anything else, also when it is a new agent: ${recheckCommandFor(id, hint, adminUser)}. `
+              ? `If a row is stored, recheck on the same worker before anything else, also when it is a new agent: ${principalCommandFor("recheck", id, recoveryHint(mutationTarget))}. `
               : "Recheck cannot take this id (it is outside the agent-ID rule). ") +
             "If no row is stored, the removal may have landed: delete the key files yourself if the agent must not return; an id left fenced needs a worker restart before it can be added again.";
         } else if (removal.kind === "refused" && removal.status === 404 && removal.code === "agent_not_found") {
@@ -1650,7 +1650,7 @@ export function register(program: Command): void {
       }
       if (!adminPass) {
         console.error(
-          "Error: --admin-pass or FLAIR_ADMIN_PASS required (or ensure ~/.flair/admin-pass exists, created by `flair init`)",
+          "Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required (or ensure ~/.flair/admin-pass exists, created by `flair init`)",
         );
         process.exit(1);
       }
@@ -1662,10 +1662,16 @@ export function register(program: Command): void {
       const result = await runAgentHomeStamp({
         opsUrl,
         httpUrl,
+        adminUser,
         authHeader: auth,
         localInstanceId,
         apply: Boolean(opts.apply),
+      }).catch((err: any) => {
+        console.error(`Error: ${err.message}`);
+        process.exitCode = 1;
+        return null;
       });
+      if (result === null) return;
       if (result.reason === "roster-unreadable") {
         console.error("Error: could not read the stored Agent roster; nothing was changed.");
         process.exit(1);

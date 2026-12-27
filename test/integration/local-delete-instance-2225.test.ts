@@ -902,11 +902,15 @@ describe("flair#2351 — agent remove confirms the agent's Soul rows are gone", 
       expect(out.indexOf("Removing agent 'Agent B'")).toBeGreaterThan(out.indexOf("remove it on every paired instance too"));
       expect(out).not.toContain("flair_revoked");
 
-      // The row is back, as after a sync. Run the command as printed, where FLAIR_URL names another address.
+      // The row is back, as after a sync. Run the command as printed, with the
+      // password file filled in, where the environment names another address and administrator.
       const printed = /use `flair (principal disable [^`]+)` instead/.exec(out);
-      expect(printed?.[1]).toBe(`principal disable --ops-port ${opsPort()} ${agentId}`);
+      expect(printed?.[1]).toBe(`principal disable --ops-port ${opsPort()} --admin-user ${harper.admin.username} --admin-pass-file '<path>' -- ${agentId}`);
       await insertAgent(agentId);
-      const disabled = await runCli(printed![1].split(" "), home, { FLAIR_URL: "http://127.0.0.1:1" });
+      const passFile = join(home, "admin-pass-for-disable");
+      writeFileSync(passFile, `${harper.admin.password}\n`, { mode: 0o600 });
+      const disabled = await runCli(printed![1].replace("'<path>'", passFile).split(" "), home,
+        { FLAIR_URL: "http://127.0.0.1:1", FLAIR_ADMIN_USER: "someone-else", FLAIR_ADMIN_PASS: "another-password" });
       expect(disabled.code, disabled.out).toBe(0);
       expect(await ops({
         operation: "search_by_value", database: "flair", table: "Agent",

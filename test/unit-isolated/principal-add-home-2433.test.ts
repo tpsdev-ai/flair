@@ -190,7 +190,7 @@ describe("flair#2433/#2473 — principal add's home assignment on insert is crea
     expect(await principalAdd("partial", opsPort())).toBe(1);
     expect(updates).toHaveLength(1);
     expect(lastErrors.join(" ")).toContain("malformed success answer");
-    expect(lastErrors.join(" ")).toContain("env -u FLAIR_URL flair principal recheck --ops-port 24330 --admin-user admin --admin-pass '<password>' -- partial");
+    expect(lastErrors.join(" ")).toContain("env -u FLAIR_URL flair principal recheck --ops-port 24330 --admin-user admin --admin-pass-file '<path>' -- partial");
     expect(requests).toEqual(["sql", "search_by_id", "prepare", "addPrincipal"]);
     expect(seed?.length).toBe(32);
     expect(readFileSync(join(keysDir, "partial.key")).equals(seed!)).toBe(true);

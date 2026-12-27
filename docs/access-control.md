@@ -492,10 +492,11 @@ fallback is described under the outcomes below.
     `recheck` reports the unconfirmed outcome.
   - **Not confirmed:** a write that receives `503 agent_busy`, for example,
     reports `outcome not confirmed` and exits 1. Use the printed
-    `flair principal recheck` command for the selected instance. Its target
-    flags are `--instance <origin> --admin-pass '<password>'` for a remote
-    target and `--ops-port <port> --admin-pass-file '<path>'` for a local one;
-    put the password, or the path of its file, in place of the quoted text. If
+    `flair principal recheck` command for the selected instance. It names a
+    remote target with `--instance <origin>` and a local one with
+    `--ops-port <port>`, then the administrator with `--admin-user` and the
+    password file with `--admin-pass-file '<path>'`. Put the path of that
+    administrator's password file in place of `<path>`. If
     `recheck` receives `503 agent_busy`, retry it or inspect the principal.
   - **The excluded 503 pairs:** `agent_busy`, `agent_lookup_failed` and
     `agent_write_unavailable` are unconfirmed outcomes, not "no change was

@@ -57,7 +57,7 @@ addAdminPassOptions(
     const scope: string = opts.scope ?? "read";
 
     if (!adminPass) {
-      console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for grant");
+      console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required for grant");
       process.exit(1);
     }
 
@@ -113,7 +113,7 @@ addAdminPassOptions(
     const adminUser = resolveAdminUser(opts.adminUser);
 
     if (!adminPass) {
-      console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for revoke");
+      console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required for revoke");
       process.exit(1);
     }
 

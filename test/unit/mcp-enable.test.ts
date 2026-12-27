@@ -805,7 +805,7 @@ describe("an IdP principal create through the administrator command", () => {
     `Identity mapping: could not confirm that principal 'self' was created on ${ORIGIN} (${observed}). ` +
     `No Credential row was written. Re-run the command: it uses the row if it exists. ` +
     `Inspect the principal's state, then recheck on the same worker: ` +
-    `flair principal recheck --instance ${ORIGIN} --admin-user admin --admin-pass '<password>' -- self`;
+    `flair principal recheck --instance ${ORIGIN} --admin-user admin --admin-pass-file '<path>' -- self`;
   const INSERT = { commands: ["prepare", "insertIdpPrincipal"], revalidated: true };
 
   const rows: Row[] = [
