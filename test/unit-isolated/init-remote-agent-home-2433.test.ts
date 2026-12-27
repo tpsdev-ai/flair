@@ -859,7 +859,11 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
         expect(result.ops.filter((op) => op.op === "insertAgent")).toHaveLength(1);
       }, 60_000);
     }
+  }
 
+  // `-v` is an option of flair too: `--admin-user -v` prints the version.
+  const dashed = { name: "dashed", principal: { username: "-v", password: "cluster-root-pass", created: false } };
+  for (const { name, principal } of [...outcomes, dashed]) {
     test(`remote-init:resume-registration (${name} administrator)`, () => {
       const home = tempDir(`irh-2d-resume-${name}-`);
       const lost = refuse(home, principal, { insert: "closed" });
@@ -963,6 +967,13 @@ describe("flair#3489 — the provisioning leg creates its agent through the admi
       expect(result.ops.filter((op) => op.op !== undefined)).toEqual([]);
     }, 60_000);
   }
+
+  test("remote-init:recovery-endpoint-remedy (dashed administrator)", () => {
+    const home = tempDir("irh-2d-remedy-dashed-");
+    const result = refuse(home, dashed.principal, { insert: "confirmed" }, ineligible[0]);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toContain(" and no --remote as this run, --admin-user=-v and --admin-pass-file naming a file (mode 0600) ");
+  }, 60_000);
 
   // The recovery is several lines written just before init exits. Under node
   // with stderr held, all of it arrives only because the command waits.

@@ -598,7 +598,8 @@ describe("principal add: command classification, refusals and reporting (#3452)"
     const hook = writeCorkHook();
     const result = await runCli(addArgs(join(scratch, "cork-sql-insert")), { HOME: scratch }, ["--import", hook]);
     expect(result.code, result.stderr).toBe(1);
-    expect(result.stderr).toContain("Instance read via ops API failed (500)");
+    expect(result.stderr).toMatch(/^Agent home: .+: HTTP 500\)$/m);
+    expect(result.stderr).not.toContain("zzzzzzzzzz");
     expect(result.stderr.trimEnd().endsWith("Remove only that verified pair. If unsure, keep both."), result.stderr).toBe(true);
   }, 25_000);
 
@@ -607,7 +608,8 @@ describe("principal add: command classification, refusals and reporting (#3452)"
     const hook = writeCorkHook();
     const result = await runCli(addArgs(join(scratch, "cork-sql-patch")), { HOME: scratch }, ["--import", hook]);
     expect(result.code, result.stderr).toBe(1);
-    expect(result.stderr).toContain("Instance read via ops API failed (500)");
+    expect(result.stderr).toMatch(/^Agent home: .+: HTTP 500\)$/m);
+    expect(result.stderr).not.toContain("zzzzzzzzzz");
     expect(result.stderr.trimEnd().endsWith("Remove only that verified pair. If unsure, keep both."), result.stderr).toBe(true);
   }, 25_000);
 

@@ -464,6 +464,11 @@ describe("a printed flair principal command", () => {
       expect(principalCommandFor("recheck", id, recoveryHint({ httpUrl, opsUrl, adminUser }))).toBe(command);
     });
   }
+
+  test("an operations port that the shell would change is quoted", () => {
+    expect(principalCommandFor("disable", "alice", { remote: false, target: "29925; id", adminUser: "admin" }))
+      .toBe("flair principal disable --ops-port '29925; id' --admin-user admin --admin-pass-file '<path>' -- alice");
+  });
 });
 
 describe("the refusals that prove no write, and the upgrade answer (R2, R5)", () => {

@@ -21,6 +21,7 @@ import {
   resolveInitAdminPasswordSource,
 } from "../lib/init-admin-pass.js";
 import {
+  adminUserArg,
   checkCreationDestination,
   creationDestinationProblem,
   insertAgentViaAdminMutation,
@@ -577,13 +578,13 @@ export function unverifiedRegistrationRecovery(principal: RemoteInitPrincipal, o
       `  No resume command is printed: flair would refuse to send the --admin-pass-file password to ${decision.destination}: ${decision.actor} ${decision.state}.`,
       `  Do not repeat provisioning. ${decision.endpointRemedy ?? decision.remedy}`,
       `  After correcting the endpoints, resume against the existing instance: run flair init with --target and --ops-target naming them, --force, the same ${same[0]}, ${same[1]} and ${same[2]} as this run, ` +
-        `--admin-user ${shellArg(principal.username)} and --admin-pass-file ${principal.created ? shellArg(savedPassFile) : `naming ${reusedPassFile}`}.`,
+        `${adminUserArg(principal.username)} and --admin-pass-file ${principal.created ? shellArg(savedPassFile) : `naming ${reusedPassFile}`}.`,
       omit,
     ];
   }
   const command = ["FLAIR_CLUSTER_ADMIN_USER= FLAIR_CLUSTER_ADMIN_PASS= flair init", `--target ${shellArg(opts.baseUrl)}`, `--ops-target ${shellArg(opts.opsUrl)}`, `--agent-id ${shellArg(opts.agentId ?? "")}`,
     ...(opts.keysDir ? [`--keys-dir ${shellArg(opts.keysDir)}`] : []), ...(opts.remote ? ["--remote"] : []),
-    "--force", `--admin-user ${shellArg(principal.username)}`,
+    "--force", adminUserArg(principal.username),
     `--admin-pass-file ${principal.created ? shellArg(savedPassFile) : CLUSTER_ADMIN_PASSWORD_FILE_ARG}`].join(" ");
   return [
     lead,
