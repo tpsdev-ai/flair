@@ -1,8 +1,10 @@
 /**
  * rem-promote-reject-unknown-2789.test.ts — `flair rem promote` and
  * `flair rem reject` print `Unknown outcome` and exit 3 when a write gets no
- * answer before the request deadline (flair#2789), and print the server's error
- * and exit 1 for the refusals and errors below (flair#3597).
+ * answer before the request deadline (flair#2789). In the flair#3597 cases, server
+ * refusals and errors are printed and exit 1; an accepted decision exits 0. The
+ * flair#3667 cases check the agent in the Authorization header of a decision's
+ * PATCH and the decision's reviewer separately.
  *
  * Each case runs the built CLI against a local HTTP listener. For exit 3 it
  * accepts the named write and never answers, so FLAIR_REQUEST_TIMEOUT_MS
@@ -11,9 +13,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import nacl from "tweetnacl";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { childOverranDeadline, cliLeg } from "../helpers/child-deadline.js";
 import { nodeBin } from "../helpers/node-runtime.js";
@@ -65,17 +69,36 @@ let unanswered = "";
 /** The answer to a decision on the candidate or to its promotion to memory; `{}` with 200 when unset. */
 let decisionAnswer: { status: number; body: unknown } | undefined;
 
+/** With it, the listener accepts only requests that name one of these agents; it does not verify the signature. A request without a credential gets a 403 for a GET, else a 401. */
+let accepted: readonly string[] | undefined;
+/** The listener redirects a decision. */
+let redirectDecision = false;
+
 async function startListener() {
   const seen: string[] = [];
   const decisions: unknown[] = [];
+  /** The credential of each decision, without its scheme. */
+  const credentials: string[] = [];
+  /** Each write with the agent that its Authorization header names; another credential by its scheme. */
+  const writes: string[] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const line = `${req.method} ${req.url ?? "/"}`;
     seen.push(line);
+    const [scheme, credential = ""] = (req.headers.authorization ?? "none").split(" ");
+    const caller = scheme === "TPS-Ed25519" ? credential.split(":")[0] : scheme;
+    if (req.method !== "GET") writes.push(`${line} as ${caller}`);
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
-      if (line === CANDIDATE_PATCH) decisions.push(JSON.parse(body));
+      if (line === CANDIDATE_PATCH) { decisions.push(JSON.parse(body)); credentials.push(credential); }
       if (line === unanswered) return; // accept, never answer: the client's deadline decides
+      if (accepted !== undefined && !accepted.includes(caller)) {
+        return caller === "none" ? sendJson(res, { error: "authentication required" }, req.method === "GET" ? 403 : 401) : sendJson(res, { error: "unknown_agent" }, 401);
+      }
+      if (line === CANDIDATE_PATCH && redirectDecision) {
+        res.writeHead(307, { location: "/moved" });
+        return void res.end();
+      }
       if (req.method === "GET" && req.url === `/MemoryCandidate/${CANDIDATE_ID}`) {
         return sendJson(res, { id: CANDIDATE_ID, agentId: AGENT_ID, claim: "claim-a", status: "pending" });
       }
@@ -90,6 +113,8 @@ async function startListener() {
     server,
     seen,
     decisions,
+    credentials,
+    writes,
     port,
     close: async () => {
       server.closeAllConnections();
@@ -112,9 +137,11 @@ afterAll(async () => {
   if (home) rmSync(home, { recursive: true, force: true });
 });
 
-async function runAgainstListener(args: string[], hang: string, answer?: typeof decisionAnswer) {
+async function runAgainstListener(args: string[], hang: string, answer?: typeof decisionAnswer, env: Record<string, string> = {}) {
   listener.seen.length = 0;
   listener.decisions.length = 0;
+  listener.credentials.length = 0;
+  listener.writes.length = 0;
   unanswered = hang;
   decisionAnswer = answer;
   const result = await runCli(args, {
@@ -122,6 +149,7 @@ async function runAgainstListener(args: string[], hang: string, answer?: typeof 
     FLAIR_URL: `http://127.0.0.1:${listener.port}`,
     FLAIR_REQUEST_TIMEOUT_MS: String(DEADLINE_MS),
     NO_COLOR: "1",
+    ...env,
   });
   return { ...result, detail: `stdout:\n${result.stdout}\nstderr:\n${result.stderr}\nrequests:\n${listener.seen.join("\n")}` };
 }
@@ -224,5 +252,74 @@ describe("flair#3597 — the server's answer to a decision", () => {
     expect(r.code, r.detail).toBe(0);
     expect(r.stderr, r.detail).not.toContain(SOUL_STAYS);
     expect(r.stdout, r.detail).toContain(`Candidate ${CANDIDATE_ID} marked promoted`);
+  }, 30_000);
+});
+
+describe("flair#3667 — the Authorization header and the reviewer of a decision", () => {
+  const OWNER = AGENT_ID;
+  const seeds: Record<string, Buffer> = { "agent-0": randomBytes(32), [OWNER]: randomBytes(32) };
+  /** Run a command with a key for each of `keys` in ~/.flair/keys, against a listener that accepts the agents in `agents`. */
+  async function withKeys(args: string[], keys: string[], agents: string[], env: Record<string, string> = {}) {
+    const HOME = mkdtempSync(join(home, "keys-"));
+    mkdirSync(join(HOME, ".flair", "keys"), { recursive: true });
+    for (const name of keys) writeFileSync(join(HOME, ".flair", "keys", `${name}.key`), seeds[name], { mode: 0o600 });
+    accepted = agents;
+    try { return await runAgainstListener(args, "", undefined, { HOME, ...env }); } finally { accepted = undefined; }
+  }
+
+  for (const [name, args, before] of [["rem promote --to soul", PROMOTE_TO_SOUL, [`${SOUL_PUT} as ${OWNER}`]], ["rem reject", REJECT, []]] as const) {
+    for (const [what, agents, more, env, caller, reviewerId] of [
+      ["only the owner is accepted: the PATCH and the reviewer name the owner", [OWNER], [], {}, OWNER, OWNER],
+      ["another agent is accepted for the read: the PATCH and the reviewer name that agent", ["agent-0", OWNER], [], {}, "agent-0", "agent-0"],
+      ["--reviewer changes only the reviewer", [OWNER], ["--reviewer", "reviewer-b"], {}, OWNER, "reviewer-b"],
+      ["the PATCH and the reviewer name the agent in FLAIR_AGENT_ID", ["agent-0", OWNER], [], { FLAIR_AGENT_ID: OWNER }, OWNER, OWNER],
+      ["--reviewer comes before FLAIR_AGENT_ID as the reviewer", [OWNER], ["--reviewer", "reviewer-b"], { FLAIR_AGENT_ID: OWNER }, OWNER, "reviewer-b"],
+    ] as const) {
+      test(`${name}: ${what}`, async () => {
+        const r = await withKeys([...args, ...more], ["agent-0", OWNER], [...agents], env);
+        expect(r.code, r.detail).toBe(0);
+        expect(listener.writes, r.detail).toEqual([...before, `${CANDIDATE_PATCH} as ${caller}`]);
+        expect(listener.decisions).toEqual([expect.objectContaining({ reviewerId })]);
+        expect(r.stdout, r.detail).toMatch(name === "rem reject" ? /^✅ Candidate \S+ rejected\n/ : `reviewer=${reviewerId}\n`);
+      }, 30_000);
+    }
+
+    test(`${name}: with another key under the reader's name in FLAIR_KEY_DIR, the reader's own key signs the decision, and a redirect of it is not followed`, async () => {
+      const FLAIR_KEY_DIR = mkdtempSync(join(home, "other-keys-"));
+      writeFileSync(join(FLAIR_KEY_DIR, "agent-0.key"), randomBytes(32), { mode: 0o600 });
+      for (const [redirect, code, stderr] of [[false, 0, ""], [true, 1, "HTTP 307"]] as const) {
+        redirectDecision = redirect;
+        const r = await withKeys([...args], ["agent-0", OWNER], ["agent-0", OWNER], { FLAIR_KEY_DIR }).finally(() => { redirectDecision = false; });
+        expect(r.code, r.detail).toBe(code);
+        expect(r.stderr, r.detail).toContain(stderr);
+        expect(listener.writes, r.detail).toEqual([...before, `${CANDIDATE_PATCH} as agent-0`]);
+        const [id, ts, nonce, signature] = listener.credentials[0].split(":");
+        const message = Buffer.from(`${id}:${ts}:${nonce}:${CANDIDATE_PATCH.replace(" ", ":")}`);
+        expect(nacl.sign.detached.verify(message, Buffer.from(signature, "base64"), nacl.sign.keyPair.fromSeed(seeds["agent-0"]).publicKey), r.detail).toBe(true);
+      }
+    }, 60_000);
+  }
+
+  test("rem promote: the command itself refuses a --reviewer in the namespace of automated promotion, exit 1", async () => {
+    const r = await withKeys([...PROMOTE_TO_SOUL, "--reviewer", "machine:reviewer-b"], [OWNER], [OWNER]);
+    expect(r.code, r.detail).toBe(1);
+    expect(r.stderr, r.detail).toContain("reserved for automated promotion");
+    expect(listener.seen, r.detail).toEqual([]);
+  }, 30_000);
+
+  test("rem reject: FLAIR_AGENT_ID names an agent without a key and there is no admin credential: the PATCH has no Authorization header, exit 1", async () => {
+    const r = await withKeys(REJECT, ["agent-0"], ["agent-0"], { FLAIR_AGENT_ID: OWNER });
+    expect(r.code, r.detail).toBe(1);
+    expect(r.stderr, r.detail).toContain("HTTP 401: authentication required");
+    expect(listener.writes, r.detail).toEqual([`${CANDIDATE_PATCH} as none`]);
+    expect(listener.decisions).toEqual([expect.objectContaining({ reviewerId: OWNER })]);
+  }, 30_000);
+
+  test("rem reject: with a FLAIR_ADMIN_PASS that the command refuses to send, the PATCH and the reviewer name the agent", async () => {
+    const r = await withKeys(REJECT, [OWNER], [OWNER], { FLAIR_ADMIN_PASS: "stub-pass" });
+    expect(r.code, r.detail).toBe(0);
+    expect(r.stderr, r.detail).toContain("refusing to send the admin credential");
+    expect(listener.writes, r.detail).toEqual([`${CANDIDATE_PATCH} as ${OWNER}`]);
+    expect(listener.decisions).toEqual([expect.objectContaining({ reviewerId: OWNER })]);
   }, 30_000);
 });

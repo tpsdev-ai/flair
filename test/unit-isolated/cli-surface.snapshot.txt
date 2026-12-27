@@ -1479,7 +1479,7 @@ flair rem promote
       description: Soul key (required when --to=soul; e.g. 'lessons', 'preference-X')
       attr: key
     --reviewer <id>
-      description: Reviewer agent id (default: FLAIR_AGENT_ID or 'admin')
+      description: Reviewer agent id (default with --to soul: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin'; with --to memory: the caller)
       attr: reviewer
 
 flair rem reject
@@ -1496,7 +1496,7 @@ flair rem reject
       description: Why this candidate is being rejected (required)
       attr: reason
     --reviewer <id>
-      description: Reviewer agent id (default: FLAIR_AGENT_ID or 'admin')
+      description: Reviewer agent id (default: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin')
       attr: reviewer
 
 flair rem nightly
@@ -4827,7 +4827,9 @@ Options:
   --to <target>       Promotion target: 'soul' or 'memory'
   --key <key>         Soul key (required when --to=soul; e.g. 'lessons',
                       'preference-X')
-  --reviewer <id>     Reviewer agent id (default: FLAIR_AGENT_ID or 'admin')
+  --reviewer <id>     Reviewer agent id (default with --to soul: FLAIR_AGENT_ID,
+                      else the agent whose key signed the read, else 'admin';
+                      with --to memory: the caller)
   -h, --help          display help for command
 
 Global Options:
@@ -4844,7 +4846,8 @@ Arguments:
 Options:
   --port <port>    Harper HTTP port
   --reason <text>  Why this candidate is being rejected (required)
-  --reviewer <id>  Reviewer agent id (default: FLAIR_AGENT_ID or 'admin')
+  --reviewer <id>  Reviewer agent id (default: FLAIR_AGENT_ID, else the agent
+                   whose key signed the read, else 'admin')
   -h, --help       display help for command
 
 Global Options:

@@ -1922,6 +1922,8 @@ export interface AuthedRequestOptions {
   opsUrl?: string;
   /** Called with the agent and key file whose signed request got a 2xx answer, when a refused credential was replaced by a signed request (flair#3232). */
   onSignedFallback?: (signer: AgentSigner) => void;
+  /** Called with the agent and key file whose signed request got a 2xx answer, when tier 5 found that key (flair#3667). */
+  onFloorSigner?: (signer: AgentSigner) => void;
 }
 
 /** The agent and key file of a signed request that got a 2xx answer. */
@@ -2100,6 +2102,7 @@ export async function authedRequest(
         deadlineMs: opts.deadlineMs,
         deadlineSource: opts.deadlineSource,
         tolerateUnparsedSuccessBody: opts.tolerateUnparsedSuccessBody,
+        onSigner: opts.onFloorSigner,
       });
       if (floorResult !== undefined) return floorResult;
     }
