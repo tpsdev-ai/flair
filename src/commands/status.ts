@@ -327,6 +327,30 @@ export function isLocalhostUrl(url: string): boolean {
   return isLoopbackUrl(url);
 }
 
+/** Whether the CLI reads the instance that it resolves on this machine. With `--target` or FLAIR_TARGET it never does. */
+function queriesThisMachine(opts: any, baseUrl: string): boolean {
+  if (!isLocalhostUrl(baseUrl) || opts.target || process.env.FLAIR_TARGET) return false;
+  const { port, protocol } = new URL(baseUrl); // `port` is empty for the default port of the protocol
+  return Number(port || (protocol === "https:" ? 443 : 80)) === resolveHttpPort(opts);
+}
+
+/**
+ * The server does not ask launchd or systemd about the REM nightly (flair#3641). For an instance on
+ * this machine, this puts their answer into `rem.nightlyEnabled`, and a warning about an active
+ * nightly that does not run beside the server's.
+ */
+async function askNightly(opts: any, baseUrl: string, healthData: any): Promise<void> {
+  const rem = healthData?.rem;
+  try {
+    if (!rem || !queriesThisMachine(opts, baseUrl)) return;
+    const { schedulerStatus } = await import("../rem/scheduler.js");
+    rem.nightlyEnabled = schedulerStatus().active;
+  } catch { return; } // no port, or a lookup that throws: the server's answer stays
+  if (rem.nightlyEnabled && Date.now() - Date.parse(rem.lastNightlyAt) > 48 * 3600 * 1000) {
+    healthData.warnings = [...(Array.isArray(healthData.warnings) ? healthData.warnings : []), { level: "warn", message: "nightly REM hasn't run in >48h" }];
+  }
+}
+
 /**
  * When a configured-localhost URL is unreachable, probe a small candidate-port
  * set to detect a daemon listening on a different port (config drift). Returns
@@ -420,6 +444,7 @@ const statusCmd = program
   .action(async (opts) => {
     const { agentId: statusAgentId, source: statusSource } = resolveSigningAgentId(opts, "status");
     const { healthy, baseUrl, healthData, unauthorizedUrl } = await fetchHealthDetail(opts, statusAgentId, statusSource);
+    await askNightly(opts, baseUrl, healthData);
 
     // Local ops-API bind (flair#852). `flair doctor` reads this from the same
     // harper-config.yaml; the two commands must not disagree. A bare ops port
@@ -456,11 +481,8 @@ const statusCmd = program
     if (healthy) {
       try {
         const port = resolveHttpPort(opts);
-        let urlPort: number | null = null;
-        try { urlPort = Number(new URL(baseUrl).port) || null; } catch { urlPort = null; }
-        const local = isLocalhostUrl(baseUrl) && urlPort === port && !opts.target && !process.env.FLAIR_TARGET;
         treeAssessment = cli.assessInstallTree(defaultDataDir(), port, {
-          local,
+          local: queriesThisMachine(opts, baseUrl),
           queryUrl: baseUrl,
           respondingPid: typeof healthData?.pid === "number" ? healthData.pid : null,
           runningVersion,
@@ -783,7 +805,8 @@ statusCmd
   .description("Show REM (memory hygiene) subsystem status")
   .action(async function (this: Command) {
     const opts = this.optsWithGlobals();
-    const { healthy, healthData } = await fetchHealthDetail(opts);
+    const { healthy, baseUrl, healthData } = await fetchHealthDetail(opts);
+    await askNightly(opts, baseUrl, healthData);
     const mode = render.resolveOutputMode(opts);
     if (mode === "json") {
       console.log(render.asJSON({ healthy, rem: healthData?.rem ?? null }));
@@ -796,7 +819,7 @@ statusCmd
     }
     const r = healthData?.rem;
     if (!r) {
-      console.log(`${render.wrap(render.c.bold, "REM")}  ${render.wrap(render.c.dim, "not configured (no log entries or platform timers found)")}`);
+      console.log(`${render.wrap(render.c.bold, "REM")}  ${render.wrap(render.c.dim, "unknown (the server gave no REM state)")}`);
       return;
     }
     console.log(render.wrap(render.c.bold, "REM"));
@@ -991,6 +1014,7 @@ statusCmd
   .action(async function (this: Command) {
     const opts = this.optsWithGlobals();
     const { healthy, baseUrl, healthData, detailSigner } = await fetchHealthDetail(opts);
+    await askNightly(opts, baseUrl, healthData);
 
     // `flair status deep` reports the same local install warnings as plain status.
     const localWarnings = [...localOpsApiWarnings(baseUrl), ...localKeyModeWarnings(baseUrl)];

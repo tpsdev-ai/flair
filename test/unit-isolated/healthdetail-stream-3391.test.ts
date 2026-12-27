@@ -127,7 +127,6 @@ mock.module("../../src/lib/instance-identity-row.js", () => ({
   decideInstanceAnswer: () => ({ kind: "absent" }), INSTANCE_ROW_PRUNE_REMEDY: "fixture",
 }));
 mock.module("../../resources/Federation.js", () => ({ readAllInstanceRows: async () => [] }));
-mock.module("../../src/rem/scheduler.js", () => ({ queryActiveStateAsync: async () => false }));
 mock.module("../../src/lib/auth-resolve.js", () => ({
   ApiHttpError: class ApiHttpError extends Error {},
   resolveAdminUser: () => "fixture",

@@ -110,7 +110,6 @@ mock.module("../../src/lib/instance-identity-row.js", () => ({
   decideInstanceAnswer: () => ({ kind: "absent" }), INSTANCE_ROW_PRUNE_REMEDY: "fixture",
 }));
 mock.module("../../resources/Federation.js", () => ({ readAllInstanceRows: async () => [] }));
-mock.module("../../src/rem/scheduler.js", () => ({ queryActiveStateAsync: async () => false }));
 class FixtureApiHttpError extends Error {
   readonly status: number;
   constructor(status: number) { super(`HTTP ${status}`); this.status = status; }
@@ -762,6 +761,26 @@ test("deep status escapes a REM last-distilled timestamp read from a real nightl
     realRemLog = null;
   }
 });
+
+test("HealthDetail takes the time of the last nightly from the line that the nightly runner writes (flair#3641)", async () => {
+  const home = tempDir("rem-3641-");
+  const log = join(home, ".flair", "logs", "rem-nightly.jsonl");
+  // In a child process, because this file replaces node:fs. FLAIR_REM_PAUSE ends the cycle after its log line.
+  const runner = Bun.spawnSync([process.execPath, "-e", `
+    const { runNightlyCycle } = await import(${JSON.stringify(join(import.meta.dir, "..", "..", "src", "rem", "runner.ts"))});
+    await runNightlyCycle({ agentId: "agent-a", flairVersion: "0.0.0", apiCall: async () => ({}), logPath: ${JSON.stringify(log)}, nowOverride: new Date("2026-11-20T03:00:00Z") });
+  `], { cwd: home, env: { ...process.env, HOME: home, FLAIR_REM_PAUSE: "1" }, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  expect(runner.exitCode, runner.stderr.toString()).toBe(0);
+  realHome = home;
+  realRemLog = log;
+  try {
+    const detail: any = await new HealthDetail().get();
+    expect(detail.rem.lastNightlyAt).toBe("2026-11-20T03:00:00.000Z");
+  } finally {
+    realHome = null;
+    realRemLog = null;
+  }
+}, 40_000);
 
 test("plain and deep status escape a BM25 summary from the real HealthDetail", async () => {
   bm25Status = { state: "ready", summary: "ready · 817 docs" + H };

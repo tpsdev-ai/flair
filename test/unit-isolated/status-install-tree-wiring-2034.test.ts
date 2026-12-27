@@ -18,6 +18,7 @@ mock.module("../../src/version-check.js", () => ({
   FLAIR_PKG_NAME: "@tpsdev-ai/flair",
 }));
 mock.module("../../src/lib/npm-registry.js", () => ({ resolveRegistryNotice: async () => ({}) }));
+mock.module("../../src/rem/scheduler.js", () => ({ schedulerStatus: () => ({ active: false }) }));
 
 const { Command } = await import("commander");
 const { bindCli, register } = await import("../../src/commands/status.ts");
@@ -43,7 +44,7 @@ const diverged = assessTreeDivergence({
   samePath: (a, b) => a === b,
 });
 
-async function status(args: string[], baseUrl = "http://127.0.0.1:9926", rem?: Record<string, unknown>) {
+async function status(args: string[], baseUrl = "http://127.0.0.1:9926", rem?: Record<string, unknown>, port = 9926) {
   const asked: any[] = [];
   bindCli({
     fetchHealthDetail: async () => ({ healthy: true, baseUrl, healthData: { version: "0.57.0", pid: 4242, ...(rem ? { rem } : {}) } }),
@@ -54,7 +55,7 @@ async function status(args: string[], baseUrl = "http://127.0.0.1:9926", rem?: R
     defaultDataDir: () => "/u/.flair/data",
     readHarperConfig: () => null,
     readPortFromConfig: () => null,
-    resolveHttpPort: () => 9926,
+    resolveHttpPort: () => port,
     assessInstallTree: (_dataDir: string, _port: number, query: unknown) => {
       asked.push(query);
       return diverged;
@@ -91,6 +92,16 @@ describe("flair status wiring (#2034)", () => {
   test("--target is never a local query", async () => {
     const { asked } = await status(["--target", "https://hub.example"], "https://hub.example");
     expect((asked[0] as { local: boolean }).local).toBe(false);
+  });
+
+  test("a URL without a port has the default port of its protocol", async () => {
+    for (const [url, port, local] of [
+      ["http://127.0.0.1", 80, true], ["https://localhost", 443, true],
+      ["http://127.0.0.1", 443, false], ["https://localhost", 80, false],
+    ] as const) {
+      const { asked } = await status([], url, undefined, port);
+      expect([url, port, asked[0].local]).toEqual([url, port, local]);
+    }
   });
 
   test("status --json carries the same comparison", async () => {

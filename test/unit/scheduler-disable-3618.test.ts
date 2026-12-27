@@ -517,13 +517,6 @@ it.each([
   expect(interpretActiveResult(platform, code, stdout, stderr)).toBe(active);
 });
 
-it("the health endpoint's question reads a missing user bus as unknown too", async () => {
-  const s = scene(DRIVERS[1], HOST);
-  s.manager.answers("no-bus");
-  expect(await rem.queryActiveStateAsync(HOST)).toBeNull();
-  expect(s.manager.calls()).toEqual([s.check]);
-});
-
 describe("the reports of status", () => {
   const now = Date.parse("2026-12-25T12:00:00Z");
   const status = { platform: "linux" as const, installed: false, schedulerPath: "/x/driver.timer", shimPath: "/x/shim", shimExists: true, intervalSeconds: null };
