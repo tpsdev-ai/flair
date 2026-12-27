@@ -13,7 +13,7 @@
  */
 import { encodeRecordId } from "../lib/record-id-path.js";
 import { Command } from "commander";
-import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 
 import { dirname, resolve } from "node:path";
 import * as render from "../render.js";
@@ -31,6 +31,7 @@ import {
 } from "../rem/promote-policy.js";
 import { resolveHome } from "../lib/home.js";
 import { escapeMessageLines, escapeTerminalText } from "../lib/terminal-text.js";
+import { lastNightlyRow, nightlyStatus } from "../lib/nightly-log.js";
 
 export {
   validatePromoteOpts,
@@ -559,6 +560,19 @@ export function summarizeNightlyOutcome(row: { errors: string[]; skips: string[]
   // ordinary failure exits with.
   const exitCode = (row.outcomeUnknown?.length ?? 0) > 0 ? 3 : row.errors.length > 0 ? 1 : 0;
   return { lines: lines.map((line) => escapeMessageLines(line)), exitCode };
+}
+
+/** The last run in the nightly log, for `flair rem nightly status`: its time, how it ended and what it reported. */
+function lastRunLines(log: string): string[] {
+  let text: string;
+  try { text = readFileSync(log, "utf-8"); }
+  catch (err: any) { return err.code === "ENOENT" ? [] : [`  Last run:    unknown (cannot read ${escapeTerminalText(log)}: ${err.code})`]; }
+  const row = lastNightlyRow(text.split("\n").map((line) => { try { return JSON.parse(line); } catch { return null; } }));
+  if (!row) return [];
+  const list = (value: unknown): string[] => Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : []; // older rows have no `skips`
+  const { lines } = summarizeNightlyOutcome({ errors: list(row.errors), skips: list(row.skips), outcomeUnknown: list(row.outcomeUnknown) });
+  const run = [typeof row.runAt === "string" ? row.runAt : "unknown time", nightlyStatus(row.status)].filter(Boolean).join(", ");
+  return [`Last run:    ${run}`, ...lines].flatMap((line) => line.split("\n")).map((line) => `  ${escapeTerminalText(line)}`);
 }
 
 const REM_PAUSE_FLAG = resolve(resolveHome(), ".flair", "rem.paused");
@@ -1224,12 +1238,12 @@ export function register(program: Command): void {
 
   remNightly
     .command("status")
-    .description("Show whether the nightly scheduler is installed and genuinely active")
+    .description("Show whether the nightly scheduler is installed and genuinely active, and how the last run ended")
     .action(async () => {
       const { schedulerStatus, formatStatusReport } = await import("../rem/scheduler.js");
       try {
         const s = schedulerStatus();
-        const { lines } = formatStatusReport(s);
+        const { lines } = formatStatusReport(s, lastRunLines((await import("../rem/runner.js")).REM_NIGHTLY_LOG));
         for (const line of lines) console.log(line);
       } catch (err: any) {
         console.error(`Error: ${err.message}`);

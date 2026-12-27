@@ -139,6 +139,86 @@ test("the 48 h warning stays with --agent, and comes when the server sent no lis
   expect(await status([], { detail: { rem: rem(), warnings: { message: "not a list" } } })).toContain(LATE);
 });
 
+const ended = (status: string) => `Last REM nightly: ${status}. See why on its host: flair rem nightly status`;
+const REMOTE = "https://hub.example:9926";
+const FROM_SERVER = { level: "info", message: "from the server" };
+/** The "Last nightly" line of each view for a run an hour ago, with this end. */
+const lastNightly = (end: string) => [`Last nightly 1h ago${end}`, `Last nightly: t (${hoursAgo(1)})${end}`, `Last nightly 1h ago (${hoursAgo(1)})${end}`];
+const lineOf = (output: string) => output.split("\n").find((line) => /^\s*Last nightly/.test(line))?.trim().replace(/\s+/g, " ");
+
+test.each([
+  ["completed", false], ["paused", false], ["failed", true], ["unresolved", true], ["refused", true],
+] as const)("a last run that is %p is named on the line of each view, with a warning: %p (flair#3652)", async (word, warns) => {
+  const rem = () => ({ nightlyEnabled: null, lastNightlyAt: hoursAgo(1), lastNightlyStatus: word });
+  const warnings = [FROM_SERVER, ...(warns ? [{ level: "warn", message: ended(word) }] : [])];
+  for (const [i, args] of VIEWS.entries()) {
+    const output = await status(args, { rem: rem() });
+    expect(lineOf(output), args.join()).toBe(lastNightly(`, ${word}`)[i]);
+    expect(output.includes(`⚠ ${ended(word)}`), args.join()).toBe(warns && args[0] !== "rem");
+    const json = JSON.parse(await status([...args, "--json"], { rem: rem() }));
+    expect(json.rem.lastNightlyStatus, args.join()).toBe(word);
+    if (args[0] !== "rem") expect(json.warnings, args.join()).toEqual(warnings);
+  }
+  expect((await status([], { rem: rem() })).split("\n")[0]).toContain(warns ? "⚠" : "✓");
+});
+
+test("the warning about the last run comes unless the nightly is reported as disabled, after the 48 h warning, and stays with --agent (flair#3652)", async () => {
+  const cases: Array<[boolean | null | Error, string, boolean | null, boolean]> = [
+    [true, HERE, null, true], [null, HERE, null, true], [false, HERE, null, false], [new Error("unsupported platform"), HERE, null, true],
+    [true, REMOTE, null, true], [true, REMOTE, false, false],
+  ];
+  for (const [answer, baseUrl, server, expected] of cases) {
+    active = answer;
+    const { warnings } = JSON.parse(await status(["--json"], { baseUrl, rem: { nightlyEnabled: server, lastNightlyAt: hoursAgo(1), lastNightlyStatus: "failed" } }));
+    expect(warnings, `${answer} ${baseUrl} ${server}`).toEqual([FROM_SERVER, ...(expected ? [{ level: "warn", message: ended("failed") }] : [])]);
+  }
+  active = true;
+  const rem = { nightlyEnabled: null, lastNightlyAt: hoursAgo(72), lastNightlyStatus: "failed" };
+  expect(JSON.parse(await status(["--json"], { rem })).warnings.map((w: any) => w.message)).toEqual([FROM_SERVER.message, LATE, ended("failed")]);
+  expect(await status(["--agent", "nightly"], { detail: { rem, warnings: [], agents: { perAgent: [] } } })).toContain(ended("failed"));
+});
+
+test("no status from the server, or a word that is not known here: the human output has no trace of it, and --json has the server's value (flair#3652)", async () => {
+  for (const [i, args] of VIEWS.entries()) {
+    const rem = { nightlyEnabled: null, lastNightlyAt: hoursAgo(1), pendingCandidates: 0 };
+    const before = await status(args, { rem: { ...rem } });
+    expect(lineOf(before)).toBe(lastNightly("")[i]);
+    for (const value of [undefined, null, "dry-run", "Failed", "failed\x1b[31m", 5, ["failed"]]) {
+      expect(await status(args, { rem: { ...rem, lastNightlyStatus: value } }), JSON.stringify([args, value])).toBe(before);
+    }
+    const at = hoursAgo(1);
+    for (const sent of [{}, { lastNightlyStatus: null }, { lastNightlyStatus: "gone" }, { lastNightlyStatus: ["failed"] }]) {
+      const json = JSON.parse(await status([...args, "--json"], { baseUrl: REMOTE, rem: { nightlyEnabled: null, lastNightlyAt: hoursAgo(1), ...structuredClone(sent) } }));
+      expect(json.rem, JSON.stringify([args, sent])).toStrictEqual({ nightlyEnabled: null, lastNightlyAt: at, ...sent });
+      if (args[0] !== "rem") expect(json.warnings).toEqual([FROM_SERVER]);
+    }
+  }
+});
+
+test.each([[null, 1], [false, 0]] as const)("a remote instance that reports %p for the nightly: %p warnings, and the detailed views name the status (flair#3652)", async (nightlyEnabled, count) => {
+  for (const [i, args] of VIEWS.entries()) {
+    const rem = () => ({ nightlyEnabled, lastNightlyAt: hoursAgo(1), lastNightlyStatus: "failed" });
+    const output = await status(args, { baseUrl: REMOTE, rem: rem() });
+    expect(lineOf(output), args.join()).toBe(i === 0 ? undefined : lastNightly(", failed")[i]);
+    expect(output.split(ended("failed")).length - 1, args.join()).toBe(args[0] === "rem" ? 0 : count);
+    if (i === 0) expect(output).toContain(`Warnings  (${1 + count})`);
+    if (args[0] !== "rem") expect(JSON.parse(await status([...args, "--json"], { baseUrl: REMOTE, rem: rem() })).warnings, args.join()).toHaveLength(1 + count);
+  }
+  expect(asked).toBe(0);
+});
+
+test("no \"Last nightly\" line without a time; the warning still names the status (flair#3652)", async () => {
+  for (const args of VIEWS) {
+    const output = await status(args, { rem: { nightlyEnabled: null, lastNightlyAt: null, lastNightlyStatus: "failed" } });
+    expect(lineOf(output), args.join()).toBeUndefined();
+    expect(output.includes(ended("failed")), args.join()).toBe(args[0] !== "rem");
+  }
+});
+
+test("a time that is not text gives no 48 h warning (flair#3652)", async () => {
+  for (const lastNightlyAt of [0, 5]) expect(await status([], { rem: { nightlyEnabled: null, lastNightlyAt } })).not.toContain(LATE);
+});
+
 test("`flair status rem` without a REM state from the server says so", async () => {
   for (const opts of [{ rem: null }, { detail: null }]) {
     expect(await status(["rem"], opts)).toBe("REM  unknown (the server gave no REM state)");

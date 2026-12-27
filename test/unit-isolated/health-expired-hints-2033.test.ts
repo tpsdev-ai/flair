@@ -338,6 +338,46 @@ test("HealthDetail keeps older observed success but an empty latest cycle stays 
   expect(output).toContain("no recent complete distillation observed");
 });
 
+test("HealthDetail gives time and status of the last run that is not marked as a dry run (flair#3652)", async () => {
+  const night = new Date(NOW - 3_600_000).toISOString(), later = new Date(NOW).toISOString();
+  const row = (status: unknown, runAt: unknown, more = {}) => JSON.stringify({ status, runAt, errors: [], skips: [], ...more }) + "\n";
+  const dry = row("dry-run", later, { dryRun: true });
+  const cases: Array<[string, string | null, string | null]> = [
+    ["", null, null],
+    [dry, null, null],
+    ...["completed", "failed", "unresolved", "refused", "paused"].flatMap((status): typeof cases => [
+      [row(status, night), night, status], [row(status, night) + dry + dry, night, status], [row("failed", night) + row(status, later), later, status],
+    ]),
+    [row("completed", night) + row("failed", later, { dryRun: true }), night, "completed"], // a dry run that could not count the pending candidates
+    [row("failed", night) + row("completed", later).slice(0, 30), night, "failed"], // cut off while it was written
+    [row("gone", night), night, null], [row(["failed"], night), night, null], [row(undefined, night), night, null],
+    [row("failed", 0), null, "failed"], [row("failed", undefined), null, "failed"],
+  ];
+  for (const [text, at, status] of cases) {
+    logText = text;
+    const { rem } = await new HealthDetail().get();
+    expect([rem.lastNightlyAt, rem.lastNightlyStatus], text).toEqual([at, status]);
+  }
+  const complete = row("completed", night, { distilledAt: night, distill: { gathered: 1 } });
+  logText = complete + dry;
+  expect((await new HealthDetail().get()).rem.lastDistillationIncomplete).toBe(false);
+  logText = complete + row("failed", undefined) + dry;
+  expect((await new HealthDetail().get()).rem).toMatchObject({ lastNightlyAt: null, lastNightlyStatus: "failed", lastDistillationIncomplete: true, lastDistilledAt: night });
+  // The run is before the last 256 KiB of the log, the part that the server reads.
+  logText = row("failed", night) + dry.repeat(Math.ceil(256 * 1024 / dry.length));
+  expect((await new HealthDetail().get()).rem).toMatchObject({ lastNightlyAt: null, lastNightlyStatus: null });
+});
+
+test("HealthDetail gives nothing else from the row of the last run: no agent, path, error, skip or unknown outcome (flair#3652)", async () => {
+  logText = JSON.stringify({
+    status: "unresolved", runAt: new Date(NOW).toISOString(), agentId: "sentinel-agent", snapshotPath: "/sentinel-path",
+    errors: ["sentinel-error"], skips: ["sentinel-skip"], outcomeUnknown: ["sentinel-unknown"],
+  }) + "\n";
+  const detail = await new HealthDetail().get();
+  expect(detail.rem.lastNightlyStatus).toBe("unresolved");
+  expect(JSON.stringify(detail)).not.toContain("sentinel");
+});
+
 test("HealthDetail does not recover timestamps outside its bounded local tail", async () => {
   const at = new Date(NOW - 1000).toISOString();
   logText = JSON.stringify({ status: "completed", distilledAt: at, distill: { gathered: 1 } }) + "\n"

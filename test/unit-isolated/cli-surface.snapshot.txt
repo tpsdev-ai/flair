@@ -1532,7 +1532,7 @@ flair rem nightly disable
       attr: removeShim
 
 flair rem nightly status
-  description: Show whether the nightly scheduler is installed and genuinely active
+  description: Show whether the nightly scheduler is installed and genuinely active, and how the last run ended
   usage: [options]
   options: (none)
 
@@ -4866,7 +4866,7 @@ Commands:
                       timer on Linux)
   disable [options]   Remove the nightly scheduler (keeps snapshots + audit log)
   status              Show whether the nightly scheduler is installed and
-                      genuinely active
+                      genuinely active, and how the last run ended
   run-once [options]  Run one nightly cycle now (snapshot + log). Same code path
                       the scheduler will use.
   help [command]      display help for command
@@ -4905,7 +4905,8 @@ Global Options:
 ----- flair rem nightly status -----
 Usage: flair rem nightly status [options]
 
-Show whether the nightly scheduler is installed and genuinely active
+Show whether the nightly scheduler is installed and genuinely active, and how
+the last run ended
 
 Options:
   -h, --help     display help for command

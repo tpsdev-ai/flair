@@ -755,6 +755,7 @@ export async function runNightlyCycle(opts: RunnerOpts): Promise<RunnerResult> {
     agentId: opts.agentId,
     runAt: startedAt.toISOString(),
     slice: "1",
+    dryRun: opts.dryRun || undefined,
     errors: [],
     skips: [],
   };
@@ -1326,7 +1327,6 @@ export async function runNightlyCycle(opts: RunnerOpts): Promise<RunnerResult> {
     ...baseRow,
     slice: sliceLabel,
     status: outcomeUnknown.length > 0 ? "unresolved" : errors.length > 0 ? "failed" : opts.dryRun ? "dry-run" : "completed",
-    dryRun: opts.dryRun || undefined,
     snapshotPath,
     memoryCount,
     soulCount,

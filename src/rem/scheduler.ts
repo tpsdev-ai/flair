@@ -464,8 +464,9 @@ export function formatEnableReport(r: EnableResult, input: EnableReportInput): F
  * Formats the `flair rem nightly status` report from a `SchedulerStatus`.
  * Extracted for the same testability reason as `formatEnableReport()`
  * (flair#850): status must report genuine active state, not file presence.
+ * `lastRun` holds the lines about the last run (flair#3652).
  */
-export function formatStatusReport(s: SchedulerStatus): FormattedReport {
+export function formatStatusReport(s: SchedulerStatus, lastRun: string[] = []): FormattedReport {
   const activeTxt = s.active === true ? "yes" : s.active === false ? "no" : "unknown";
   const lines = [
     `REM nightly scheduler (${s.platform}):`,
@@ -473,6 +474,7 @@ export function formatStatusReport(s: SchedulerStatus): FormattedReport {
     `  Installed:   ${s.installed ? "yes" : "no"}${s.missingUnit ? ` (missing: ${s.missingUnit})` : ""}`,
     `  Scheduler:   ${s.schedulerPath}`,
     `  Shim:        ${s.shimPath}${s.shimExists ? "" : " (missing)"}`,
+    ...lastRun,
   ];
   if (!s.installed && s.active !== false) {
     lines.push("");
