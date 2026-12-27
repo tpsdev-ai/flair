@@ -363,17 +363,20 @@ function shellArg(value: string): string {
   return /^[A-Za-z0-9._:@/+-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** `--admin-user` for a printed command: `=` ties a name beginning with `-` to its option. */
+export function adminUserArg(adminUser: string): string {
+  return `--admin-user${adminUser.startsWith("-") ? "=" : " "}${shellArg(adminUser)}`;
+}
+
 /**
  * A `flair principal` command to print. Locally, `recheck` and `disable` read a
  * password only from `--admin-pass`, `--admin-pass-file` and `FLAIR_ADMIN_PASS`,
- * so the command names the file option; `<path>` stands for the file. `=` ties an
- * administrator's name beginning with `-` to its option, and `--` keeps an id
- * beginning with `-` positional.
+ * so the command names the file option; `<path>` stands for the file. `--` keeps
+ * an id beginning with `-` positional.
  */
 export function principalCommandFor(verb: "recheck" | "disable", id: string, hint: RecoveryHint): string {
-  const target = hint.remote ? `--instance ${shellArg(hint.target)}` : `--ops-port ${hint.target}`;
-  const user = `--admin-user${hint.adminUser.startsWith("-") ? "=" : " "}${shellArg(hint.adminUser)}`;
-  const args = `${target} ${user} --admin-pass-file '<path>' -- ${shellArg(id)}`;
+  const target = `${hint.remote ? "--instance" : "--ops-port"} ${shellArg(hint.target)}`;
+  const args = `${target} ${adminUserArg(hint.adminUser)} --admin-pass-file '<path>' -- ${shellArg(id)}`;
   return `flair principal ${verb} ${args}`;
 }
 

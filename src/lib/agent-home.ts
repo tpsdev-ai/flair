@@ -25,8 +25,10 @@ import {
   type InstanceIdentityRow,
   type OpsEndpoint,
 } from "./instance-identity-row.js";
+import { fetchErrorLabel, redactUrl } from "../commands/federation.js";
 import { principalCommandFor, recoveryHint } from "./agent-creation.js";
 import { isValidAgentId } from "./agent-id-rule.js";
+import { credentialsInHeader, describeHttpFailure } from "./auth-resolve.js";
 import {
   AGENT_HOME_STAMP_FIELD,
   isHomeLessAgentRow,
@@ -100,16 +102,25 @@ export type TargetInstanceIdentity =
 /** The decision behind `resolveTargetInstanceId`, with the reason a null id is null. */
 export async function resolveTargetInstanceIdentity(endpoint: OpsEndpoint): Promise<TargetInstanceIdentity> {
   let rows: InstanceIdentityRow[];
+  let answered: Response | undefined;
+  const fetchImpl = (async (...request: Parameters<typeof fetch>) => {
+    answered = await (endpoint.fetchImpl ?? fetch)(...request);
+    return answered;
+  }) as typeof fetch;
   try {
-    rows = await readInstanceRows(endpoint);
+    rows = await readInstanceRows({ ...endpoint, fetchImpl });
   } catch (err) {
     // A read that FAILED is not a read that found no row. Stamp nothing (the
-    // local-origin state) rather than inventing an id; the row still gets a home
-    // on a later re-run once the table is readable.
-    console.error("Agent home: the target instance's Instance row could not be read, so the new row's home is left empty", {
-      opsUrl: endpoint.opsUrl,
-      err,
-    });
+    // local-origin state) rather than inventing an id. The line names the status,
+    // or a label of the failure, and not the error's text: that can hold the
+    // server's answer or a credential.
+    const reason = answered === undefined
+      ? fetchErrorLabel(err)
+      : `HTTP ${answered.status}${answered.ok ? " without a readable row list" : ""}`;
+    console.error(
+      "Agent home: the target instance's Instance row could not be read " +
+        `(${redactUrl(endpoint.opsUrl)}: ${reason})`,
+    );
     return { kind: "unreadable" };
   }
   const decision = decideInstanceAnswer(rows);
@@ -552,10 +563,13 @@ function isRepeatedStampRefusal(status: number, text: string): boolean {
   return (status === 503 && name === "agent_busy") || (status === 409 && name === "stored_row_changed");
 }
 
-/** The two lines that tell an operator how to confirm an unconfirmed write. */
+/**
+ * The two lines after an unknown outcome. `recheck` does not say whether the home
+ * was stored.
+ */
 function stampUnknownRemedy(target: Parameters<typeof recoveryHint>[0], id: string): string {
   return [
-    "The outcome of an earlier write to this agent is not confirmed. Confirm it, then run this command again:",
+    "Run this first, then the stamp again (a stamp changes only an agent that has no home):",
     `env -u FLAIR_URL ${principalCommandFor("recheck", id, recoveryHint(target))}`,
   ].join("\n");
 }
@@ -584,7 +598,7 @@ function stampUnknownRemedy(target: Parameters<typeof recoveryHint>[0], id: stri
 export async function runAgentHomeStamp(args: {
   opsUrl: string;
   httpUrl: string;
-  /** The administrator in `authHeader`, for the command that confirms an unknown outcome. */
+  /** The administrator in `authHeader`, for the command that an unknown outcome names. */
   adminUser: string;
   authHeader: string;
   localInstanceId: string | null;
@@ -606,6 +620,7 @@ export async function runAgentHomeStamp(args: {
   const fetchImpl = args.fetchImpl ?? fetch;
   const timeoutMs = args.timeoutMs ?? 10_000;
   const stampUrl = `${args.httpUrl.replace(/\/$/, "")}/Agent/`;
+  const sent = credentialsInHeader(args.authHeader);
   const stamped: string[] = [];
   const skipped: string[] = [];
   const vanished: string[] = [];
@@ -638,13 +653,24 @@ export async function runAgentHomeStamp(args: {
     let res!: Response;
     let text = "";
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      res = await fetchImpl(`${stampUrl}${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", Authorization: args.authHeader },
-        body: JSON.stringify({ id, originatorInstanceId: args.localInstanceId, [AGENT_HOME_STAMP_FIELD]: true }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      text = res.ok ? "" : await res.text().catch(() => "");
+      let got = "no answer";
+      try {
+        res = await fetchImpl(`${stampUrl}${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Authorization: args.authHeader },
+          body: JSON.stringify({ id, originatorInstanceId: args.localInstanceId, [AGENT_HOME_STAMP_FIELD]: true }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        got = `an incomplete HTTP ${res.status} answer`;
+        // A 404 is complete with its status: the resource found no row to stamp.
+        text = res.ok || res.status === 404 ? "" : await res.text();
+      } catch (err) {
+        // The write may have been applied: name the command to run first.
+        throw new Error(
+          `The home stamp for agent '${id}' was not confirmed: ${got} (${fetchErrorLabel(err)}), so its outcome is not known.\n` +
+            stampUnknownRemedy(args, id),
+        );
+      }
       if (attempt === 3 || !isRepeatedStampRefusal(res.status, text)) break;
     }
     if (res.status === 404) {
@@ -652,8 +678,8 @@ export async function runAgentHomeStamp(args: {
       continue;
     }
     if (!res.ok) {
-      // A known-unknown outcome names the command that confirms it first.
-      const failure = `Failed to stamp the home on agent '${id}' (${res.status}): ${text}`;
+      // A known-unknown outcome names the command to run first.
+      const failure = `Failed to stamp the home on agent '${id}': ${describeHttpFailure(res.status, text, sent.values, sent.withhold)}`;
       const unconfirmed = res.status === 503 && refusalName(text) === "write_outcome_unknown";
       throw new Error(unconfirmed ? `${failure}\n${stampUnknownRemedy(args, id)}` : failure);
     }
