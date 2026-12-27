@@ -316,8 +316,8 @@ A `PUT` of a stored memory that names no `visibility` keeps the stored one.
 `POST /BootstrapMemories` takes an optional `ownMemoryFilter`, for example `{ "v": 1, "sources": ["chat:team"], "unlabelled": "shared" }`:
 0 to 32 distinct nonempty `sources` of at most 512 UTF-16 code units, and `unlabelled` `"shared"` or `"none"`. An own memory with a
 `source` passes this filter when the value equals one of `sources`. One without a `source` passes this filter when `unlabelled` is
-`"shared"` and its stored visibility is nonempty and not `private`. The filter applies to the target agent's Memory rows only; the
-other sections keep their rules and share the response budget. A memory that is left out is not returned and is not in the counts of
+`"shared"` and its stored visibility is nonempty and not `private`. The filter applies to the target agent's Memory rows only.
+Other sections keep their rules. Filtering can change which items fit in the shared content budget. A memory that is left out is not returned and is not in the counts of
 the agent's own memories. The store-wide check of embedding models still sees it, so it can cause that check's warning and its effect
 on task retrieval, and with `includeTrust` a returned memory can name its id in `supersedes`. A skill assignment that points to it
 resolves as if it did not exist. Successful responses carry the filter as applied; an older Flair ignores the field. After the
