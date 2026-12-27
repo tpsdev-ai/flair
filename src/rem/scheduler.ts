@@ -17,7 +17,8 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, 
 import { resolve, dirname, join } from "node:path";
 
 import { fileURLToPath } from "node:url";
-import { escapeXml } from "../lib/xml-escape.js";
+import { escapeXml, unescapeXml } from "../lib/xml-escape.js";
+import { escapeTerminalText } from "../lib/terminal-text.js";
 import {
   type SchedulerPlatform,
   type FirstRunVerification,
@@ -360,7 +361,7 @@ function appendFlairBinWarning(lines: string[], r: EnableResult): void {
 }
 
 export function formatEnableReport(r: EnableResult, input: EnableReportInput): FormattedReport {
-  const { hour, minute, agentId, flairUrl } = input;
+  const { hour, minute, agentId } = input, flairUrl = originOf(input.flairUrl) ?? "not shown: not a valid http or https address";
   const scheduleTime = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
   const activationFailed = !!r.loadResult && r.loadResult.code !== 0;
 
@@ -474,6 +475,7 @@ export function formatStatusReport(s: SchedulerStatus, lastRun: string[] = []): 
     `  Installed:   ${s.installed ? "yes" : "no"}${s.missingUnit ? ` (missing: ${s.missingUnit})` : ""}`,
     `  Scheduler:   ${s.schedulerPath}`,
     `  Shim:        ${s.shimPath}${s.shimExists ? "" : " (missing)"}`,
+    ...(s.instance ? [`  Instance:    ${s.instance}`, `  Agent:       ${s.agentId}`] : []),
     ...lastRun,
   ];
   if (!s.installed && s.active !== false) {
@@ -493,7 +495,7 @@ export function formatStatusReport(s: SchedulerStatus, lastRun: string[] = []): 
   // Status is informational: the command does not turn `ok` into an exit code.
   // `ok` is false for a driver that is not installed, and for one that is
   // installed but not active.
-  return { lines, ok: s.installed && s.active !== false };
+  return { lines: lines.map((line) => escapeTerminalText(line)), ok: s.installed && s.active !== false };
 }
 
 /** The `flair rem nightly disable` report. `ok: false` means exit 1. */
@@ -686,6 +688,8 @@ export interface SchedulerStatus {
   schedulerPath: string;
   shimPath: string;
   shimExists: boolean;
+  /** The origin of the instance that the job file names, and the agent. Both are absent when they are not known. */
+  instance?: string; agentId?: string;
 }
 
 export interface SchedulerStatusOpts {
@@ -707,12 +711,41 @@ export interface SchedulerStatusOpts {
    * `active` is then `false`. For `flair doctor`, which reports on installed drivers.
    */
   onlyIfInstalled?: boolean;
+  /** Override the template root for testing. */
+  templateRootOverride?: string;
+}
+
+/** The origin of an http or https address: no user name, password, path or query. */
+const originOf = (address: string): string | undefined => /^https?:/i.test(address) && URL.canParse(address) ? new URL(address).origin : undefined;
+
+/**
+ * The instance and the agent that the job file names (flair#3653). They are known only when the whole file
+ * is what the template gives: the texts between the template's keys in their order, one value for each key, and
+ * the shim as the program.
+ */
+function readJob(plat: SchedulerPlatform, path: string, shimPath: string, templateRoot?: string): Pick<SchedulerStatus, "instance" | "agentId"> {
+  try {
+    if (statSync(path).size > 16 * 1024 || existsSync(`${path}.d`)) return {};
+    const file = readFileSync(path, "utf-8"), values: Record<string, string> = { "": "" };
+    const template = readTemplate(templateRoot ?? defaultTemplateRoot(), plat === "darwin" ? "launchd/dev.flair.rem.nightly.plist.tmpl" : "systemd/flair-rem-nightly.service.tmpl");
+    const parts = ["", ...template.split(/\{\{([A-Z_]+)\}\}/)]; // key, text, key, text: the first key is empty
+    let at = 0;
+    for (let i = 0; i < parts.length; i += 2) {
+      const end = file.indexOf(parts[i + 1], at), value = file.slice(at, end);
+      if (end < 0 || /[<\n\r\0]/.test(value) || (values[parts[i]] ??= value) !== value) return {};
+      at = end + parts[i + 1].length;
+    }
+    const { FLAIR_URL: written, AGENT_ID: agentId, SHIM_PATH: program } = values, address = plat === "darwin" ? unescapeXml(written) : written;
+    const plain = plat === "darwin" ? escapeXml(address) === written && program === escapeXml(shimPath) : program === shimPath && !/[\s%$"'\\]/.test(program) && !/[\s%"'\\]/.test(written);
+    const instance = at === file.length && plain && /^[\w-]+$/.test(agentId) ? originOf(address) : undefined;
+    return instance ? { instance, agentId } : {};
+  } catch { return {}; } // the file or the template cannot be read
 }
 
 /**
- * Reports whether the scheduler is installed AND whether it is genuinely
- * active. File presence alone proves the templates were written — it does
- * NOT prove `launchctl`/`systemctl` successfully loaded the job (flair#850).
+ * Reports whether the scheduler files are there AND whether the job is genuinely
+ * active. A file that is there does NOT prove that `launchctl`/`systemctl`
+ * loaded the job (flair#850).
  */
 export function schedulerStatus(opts: SchedulerStatusOpts = {}): SchedulerStatus {
   const plat = detectPlatform(opts.platformOverride);
@@ -747,5 +780,6 @@ export function schedulerStatus(opts: SchedulerStatusOpts = {}): SchedulerStatus
     schedulerPath,
     shimPath,
     shimExists,
+    ...readJob(plat, schedulerFiles.at(-1)!, shimPath, opts.templateRootOverride),
   };
 }

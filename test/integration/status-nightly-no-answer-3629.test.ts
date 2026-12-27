@@ -1,5 +1,5 @@
 /**
- * flair#3629, flair#3641: what `/HealthDetail` and `flair status` say about the REM nightly driver, with
+ * flair#3629, flair#3641, flair#3653: what `/HealthDetail` and `flair status` say about the REM nightly driver, with
  * a real Harper and a stand-in for `launchctl` and `systemctl` first on PATH, for Harper and for the CLI.
  * By default Harper starts only `npm` and `node` for a component, so whether an installed driver is active
  * is unknown to the server. `flair status` asks itself, for the instance of this machine and not with `--target`.
@@ -13,6 +13,7 @@ import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { HARPER_STOP_BUDGET_MS, startHarper, stopHarper, type HarperInstance } from "../helpers/harper-lifecycle";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { runNightlyCycle } from "../../src/rem/runner.ts";
+import { enableScheduler } from "../../src/rem/scheduler.ts";
 
 const CLI = join(import.meta.dirname, "..", "..", "dist", "cli.js");
 const LINUX = platform() === "linux";
@@ -179,4 +180,27 @@ test("the last run failed: the server names it, also after a dry run that fails,
   expect((await status(["--target", harper.httpURL])).out).toContain(WARNING);
   const why = await cli(["rem", "nightly", "status"]);
   expect(why).toContain(`  Last run:    ${runAt.toISOString()}, failed\n  Errors:\n    - memory-count: no rows\n    - soul-count: no rows\n`);
+}, 180_000);
+
+test("a job file for this instance, then one for another port: `flair status` names the other address, `flair rem nightly status` names each, also when the job is not active (flair#3653)", async () => {
+  active();
+  const port = new URL(harper.httpURL).port, shimPathOverride = join(harper.installDir, ".flair", "bin", "flair-rem-nightly");
+  for (const [jobPort, told, enabled] of [[port, "Nightly enabled", true], ["20641", "Nightly enabled for http://localhost:20641", false]] as const) {
+    enableScheduler({
+      agentId: "agent-3653", flairUrl: `http://user:secret@localhost:${jobPort}/`, hour: 3, minute: 0, skipLoad: true, homeOverride: harper.installDir,
+      flairBin: "/unused/flair", nodeBin: "/unused/node", shimPathOverride,
+      launchdPlistOverride: files[0], systemdTimerOverride: files[0], systemdServiceOverride: files[1],
+    });
+    const { out, nightly } = await here();
+    expect(nightly).toBe(told);
+    const json = await cli(["status", "rem", "--port", port, "--json"]);
+    expect(JSON.parse(json).rem).toMatchObject({ nightlyEnabled: enabled, ...(enabled ? {} : { nightlyInstance: "http://localhost:20641" }) });
+    const job = await cli(["rem", "nightly", "status"]);
+    expect(job).toContain(`\n  Instance:    http://localhost:${jobPort}\n  Agent:       agent-3653\n`);
+    expect(out + json + job).not.toContain("secret");
+  }
+  notActive();
+  const job = await cli(["rem", "nightly", "status"]);
+  expect(job).toContain("\n  Active:      no\n");
+  expect(job).toContain("\n  Instance:    http://localhost:20641\n  Agent:       agent-3653\n");
 }, 180_000);

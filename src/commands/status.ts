@@ -328,26 +328,36 @@ export function isLocalhostUrl(url: string): boolean {
   return isLoopbackUrl(url);
 }
 
-/** Whether the CLI reads the instance that it resolves on this machine. With `--target` or FLAIR_TARGET it never does. */
+/** The port of `url`, also when it is the default port of the protocol. */
+const portOf = (url: string): number => { const { port, protocol } = new URL(url); return Number(port || (protocol === "https:" ? 443 : 80)); };
+
+/** Whether the CLI reads the instance that it resolves on this machine. With a nonempty `--target` or FLAIR_TARGET it never does. */
 function queriesThisMachine(opts: any, baseUrl: string): boolean {
   if (!isLocalhostUrl(baseUrl) || opts.target || process.env.FLAIR_TARGET) return false;
-  const { port, protocol } = new URL(baseUrl); // `port` is empty for the default port of the protocol
-  return Number(port || (protocol === "https:" ? 443 : 80)) === resolveHttpPort(opts);
+  return portOf(baseUrl) === resolveHttpPort(opts);
 }
 
 /**
  * The server does not ask launchd or systemd about the REM nightly (flair#3641). For an instance on
  * this machine, this puts their answer into `rem.nightlyEnabled`, and a warning about an active
- * nightly that does not run beside the server's. For every instance whose nightly is not reported as
- * disabled, a last run that failed, is unresolved or was refused is a warning too (flair#3652).
+ * nightly that does not run beside the server's. An active job that names another address puts that address
+ * into `rem.nightlyInstance` (flair#3653). `rem.nightlyEnabled` is then false for another local port with the
+ * same protocol, and null for the rest, because it can be the same instance. For every instance whose nightly is
+ * not reported as disabled, a last run that failed, is unresolved or was refused is a warning too (flair#3652).
  */
 async function askNightly(opts: any, baseUrl: string, healthData: any): Promise<void> {
   const rem = healthData?.rem;
   if (!rem) return;
+  delete rem.nightlyInstance; // only the job file on this machine fills it
   const warn = (message: string) => { healthData.warnings = [...(Array.isArray(healthData.warnings) ? healthData.warnings : []), { level: "warn", message }]; };
   let active: boolean | null = null;
   try {
-    if (queriesThisMachine(opts, baseUrl)) active = rem.nightlyEnabled = (await import("../rem/scheduler.js")).schedulerStatus().active;
+    if (queriesThisMachine(opts, baseUrl)) {
+      const job = (await import("../rem/scheduler.js")).schedulerStatus(), local = isLoopbackUrl(job.instance);
+      const elsewhere = job.active && job.instance && !(local && portOf(job.instance) === portOf(baseUrl));
+      if (elsewhere) rem.nightlyInstance = job.instance;
+      active = rem.nightlyEnabled = !elsewhere ? job.active : local && new URL(job.instance!).protocol === new URL(baseUrl).protocol ? false : null;
+    }
   } catch { /* no port, or a lookup that throws: the server's answer stays */ }
   if (active && typeof rem.lastNightlyAt === "string" && Date.now() - Date.parse(rem.lastNightlyAt) > 48 * 3600 * 1000) warn("nightly REM hasn't run in >48h");
   if (rem.nightlyEnabled !== false && ["failed", "unresolved", "refused"].includes(rem.lastNightlyStatus)) warn(`Last REM nightly: ${rem.lastNightlyStatus}. See why on its host: flair rem nightly status`);
@@ -355,6 +365,9 @@ async function askNightly(opts: any, baseUrl: string, healthData: any): Promise<
 
 /** The end of a "Last nightly" line: how the run ended, or nothing when the server gives no word that is known here. */
 const nightlyEnding = (rem: any): string => nightlyStatus(rem.lastNightlyStatus) ? `, ${rem.lastNightlyStatus}` : "";
+
+/** What the "Nightly" line says when the job works for another address (flair#3653). */
+const nightlyElsewhere = (rem: any): string | undefined => rem.nightlyInstance ? `enabled for ${rem.nightlyInstance}` : undefined;
 
 /**
  * When a configured-localhost URL is unreachable, probe a small candidate-port
@@ -742,7 +755,7 @@ const statusCmd = program
         : r.nightlyEnabled === false
           ? render.wrap(render.c.dim, "disabled")
           : render.wrap(render.c.dim, "unknown (check on its host: flair rem nightly status)");
-      console.log(render.kv("Nightly", nightlyTxt));
+      console.log(render.kv("Nightly", nightlyElsewhere(r) ?? nightlyTxt));
       if (r.nightlyEnabled && r.lastNightlyAt) console.log(render.kv("Last nightly", render.relativeTime(r.lastNightlyAt) + nightlyEnding(r)));
       const ds = distillationStaleness(r);
       if (typeof r.pendingCandidates === "number") {
@@ -836,7 +849,7 @@ statusCmd
       : r.nightlyEnabled === false
         ? render.wrap(render.c.dim, "disabled")
         : render.wrap(render.c.dim, "unknown (check on its host: flair rem nightly status)");
-    console.log(render.kv("Nightly", nightlyTxt, 18));
+    console.log(render.kv("Nightly", nightlyElsewhere(r) ?? nightlyTxt, 18));
     if (r.lastNightlyAt) {
       console.log(render.kv("Last nightly", `${render.relativeTime(r.lastNightlyAt)} ${render.wrap(render.c.dim, `(${escapeTerminalText(String(r.lastNightlyAt))})`)}${nightlyEnding(r)}`, 18));
     }
@@ -1250,7 +1263,7 @@ statusCmd
       console.log(`Last rapid:        ${relativeTime(r.lastRapidAt)}`);
       console.log(`Last restorative:  ${relativeTime(r.lastRestorativeAt)}`);
       const nightly = r.nightlyEnabled === true ? "enabled" : r.nightlyEnabled === false ? "disabled" : "unknown (check on its host: flair rem nightly status)";
-      console.log(`Nightly:           ${nightly}`);
+      console.log(`Nightly:           ${nightlyElsewhere(r) ?? nightly}`);
       if (r.lastNightlyAt) console.log(`Last nightly:      ${relativeTime(r.lastNightlyAt)} (${escapeTerminalText(String(r.lastNightlyAt))})${nightlyEnding(r)}`);
       if (typeof r.pendingCandidates === "number") console.log(`Pending candidates: ${r.pendingCandidates}`);
       const ds = distillationStaleness(r);
