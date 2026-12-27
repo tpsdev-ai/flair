@@ -387,14 +387,16 @@ export function metalLibraryLoadNote(log: string): string | null {
   return null;
 }
 
-// Harper can log "Unable to bind to port" and still report startup success.
+// Harper can log a failed bind and still report startup success: "Failed to bind
+// ... listener ... to port" when another process holds the port, "Unable to bind
+// to port" for another failure.
 // A macOS worker can lose its HTTP bind without logging it; also check ownership.
 //
-// Match ONLY Harper's specific bind-failure message — NOT a bare "address already
+// Match ONLY Harper's specific bind-failure messages — NOT a bare "address already
 // in use", which also appears in benign noise like Node's inspector failing to
 // attach ("Starting inspector on 127.0.0.1:9229 failed: address already in use"),
 // which must not be mistaken for a Harper port-bind failure.
-const BIND_ERROR_RE = /Unable to bind to port/i;
+const BIND_ERROR_RE = /Unable to bind to port|Failed to bind .*listener.* to port/i;
 
 // Use harper from node_modules — spawned under node (not bun)
 // because bun 1.3.x doesn't support uv_ip6_addr which Harper's NAPI modules need.
