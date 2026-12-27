@@ -61,7 +61,7 @@ export function register(program: Command): void {
       const opsPort = resolveOpsPort(opts);
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
       if (!adminPass) {
-        console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required");
+        console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required");
         process.exit(1);
       }
 
@@ -110,7 +110,7 @@ export function register(program: Command): void {
       const opsPort = resolveOpsPort(opts);
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
       if (!adminPass) {
-        console.error(`${render.icons.error} --admin-pass or FLAIR_ADMIN_PASS required`);
+        console.error(`${render.icons.error} --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required`);
         process.exit(1);
       }
 
@@ -163,7 +163,7 @@ export function register(program: Command): void {
       const opsPort = resolveOpsPort(opts);
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
       if (!adminPass) {
-        console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required");
+        console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required");
         process.exit(1);
       }
 
@@ -189,7 +189,7 @@ export function register(program: Command): void {
       const opsPort = resolveOpsPort(opts);
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
       if (!adminPass) {
-        console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required");
+        console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS (local instance only) required");
         process.exit(1);
       }
 

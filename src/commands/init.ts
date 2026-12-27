@@ -1153,7 +1153,7 @@ addAdminPassOptions(
         // filesystem or cluster write.
         refuseReservedPrincipal(resolveAdminUser(opts.adminUser), "admin user", "--admin-user");
         if (!opts.adminPass) {
-          console.error("Error: --admin-pass is required with --target/--ops-target (remote init without --cluster-admin-user/--cluster-admin-pass)");
+          console.error("Error: --admin-pass or --admin-pass-file is required with --target/--ops-target (remote init without --cluster-admin-user/--cluster-admin-pass)");
           console.error("  Use --cluster-admin-user and --cluster-admin-pass for automated Fabric provisioning.");
           process.exit(1);
         }

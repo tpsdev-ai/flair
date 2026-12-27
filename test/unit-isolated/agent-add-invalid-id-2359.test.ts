@@ -10,7 +10,7 @@
  * Isolated because it drives the process-global commander program.
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { mkdtempSync, rmSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync, existsSync, writeFileSync } from "node:fs";
 import { resetCommandInstanceGuards } from "../../src/lib/guarded-instance-fetch.ts";
 import { LISTENER_VISIBILITY_REMEDY } from "../../src/lib/listener-table.ts";
 import { setInstancePairOsReadsForTests } from "../../src/lib/local-instance-pair.ts";
@@ -237,7 +237,7 @@ describe("flair#2359 — agent add refuses an id outside the shared rule before 
     expect(existsSync(join(keysDir, "conflict.key"))).toBe(true);
   });
 
-  test("a local recheck uses the printed port and administrator with an explicit password", async () => {
+  test("a local recheck uses the printed port and administrator with the password file filled in", async () => {
     mutationError = "agent_busy";
     setInstancePairOsReadsForTests({
       listeners: () => ({ kind: "listeners", pids: [4242] }),
@@ -249,11 +249,13 @@ describe("flair#2359 — agent add refuses an id outside the shared rule before 
     expect(result.stderr).toContain("HTTP 503 agent_busy");
     expect(result.stderr).not.toContain("throwaway-admin-pass-not-a-secret");
     const hint = result.stderr.match(/env -u FLAIR_URL flair (principal recheck [^\n]+)/)?.[1];
-    expect(hint).toBe("principal recheck --ops-port 21260 --admin-user alice --admin-pass '<password>' -- local");
+    expect(hint).toBe("principal recheck --ops-port 21260 --admin-user alice --admin-pass-file '<path>' -- local");
+    const passFile = join(tmpHome, "admin-pass");
+    writeFileSync(passFile, "test-password\n", { mode: 0o600 });
     const before = process.exitCode;
     try {
       process.exitCode = 0;
-      await program.parseAsync(["node", "flair", ...hint!.replace("'<password>'", "test-password").split(" ")]);
+      await program.parseAsync(["node", "flair", ...hint!.replace("'<path>'", passFile).split(" ")]);
       expect(process.exitCode).toBe(0);
     } finally {
       process.exitCode = before;
@@ -265,10 +267,10 @@ describe("flair#2359 — agent add refuses an id outside the shared rule before 
 
   test("an unconfirmed remote write names the instance and keeps the key", async () => {
     mutationError = "write_outcome_unknown";
-    const result = await agentAdd("unknown", ["--target", "https://hub.example:9002"]);
+    const result = await agentAdd("unknown", ["--target", "https://hub.example:9002", "--admin-user", "hub admin"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("HTTP 503 write_outcome_unknown");
-    expect(result.stderr).toContain("flair principal recheck --instance https://hub.example:9002 --admin-user admin --admin-pass '<password>' -- unknown");
+    expect(result.stderr).toContain("recheck on the same worker: flair principal recheck --instance https://hub.example:9002 --admin-user 'hub admin' --admin-pass-file '<path>' -- unknown");
     expect(result.stderr).toContain("restarting the worker");
     expect(result.stderr).not.toContain("throwaway-admin-pass-not-a-secret");
     expect(result.stdout).not.toContain("registered");

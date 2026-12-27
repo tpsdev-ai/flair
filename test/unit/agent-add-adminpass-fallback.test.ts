@@ -22,6 +22,7 @@ import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { resolveLocalAdminPass, program } from "../../src/cli.js";
+import { startHarperShapedInstance } from "../helpers/harper-shaped-instance.ts";
 
 // ─── Temp dir + admin-pass file helpers ────────────────────────────────────────
 
@@ -337,32 +338,36 @@ describe("flair agent add / principal add — subprocess error paths (#590)", ()
       { HOME: tmpHome, FLAIR_ADMIN_PASS: undefined },
     );
     expect(exitCode).not.toBe(0);
-    expect(stderr).toContain("--admin-pass or FLAIR_ADMIN_PASS required");
+    expect(stderr).toContain("--admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required");
   });
 
-  test("principal add with a valid ~/.flair/admin-pass file and no --admin-pass/env: does not hit the missing-admin-pass guard", async () => {
+  test.each([
+    ["the ~/.flair/admin-pass file without --admin-pass and FLAIR_ADMIN_PASS", undefined, "local-file-secret"],
+    ["FLAIR_ADMIN_PASS before the file", "env-secret-pass", "env-secret-pass"],
+  ])("principal add sends the password from %s", async (_what, fromEnv, sent) => {
     mkdirSync(join(tmpHome, ".flair"), { recursive: true });
-    const passFile = join(tmpHome, ".flair", "admin-pass");
-    writeFileSync(passFile, "local-file-secret\n", "utf-8");
-    chmodSync(passFile, 0o600);
-
-    const { stderr } = await runCli(
-      ["principal", "add", "test-principal-590-file", "--port", "39999"],
-      { HOME: tmpHome, FLAIR_ADMIN_PASS: undefined },
-    );
-    expect(stderr).not.toContain("--admin-pass or FLAIR_ADMIN_PASS required");
-  });
-
-  test("principal add: FLAIR_ADMIN_PASS env still takes precedence over the file", async () => {
-    mkdirSync(join(tmpHome, ".flair"), { recursive: true });
-    const passFile = join(tmpHome, ".flair", "admin-pass");
-    writeFileSync(passFile, "local-file-secret\n", "utf-8");
-    chmodSync(passFile, 0o600);
-
-    const { stderr } = await runCli(
-      ["principal", "add", "test-principal-590-envwins", "--port", "39999"],
-      { HOME: tmpHome, FLAIR_ADMIN_PASS: "env-secret-pass" },
-    );
-    expect(stderr).not.toContain("--admin-pass or FLAIR_ADMIN_PASS required");
-  });
+    writeFileSync(join(tmpHome, ".flair", "admin-pass"), "local-file-secret\n", { mode: 0o600 });
+    const arrived: string[] = [];
+    // It refuses every request, so the command ends after its reads and writes nothing.
+    const stub = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        const { operation } = await req.json() as { operation: string };
+        arrived.push(`${operation} ${Buffer.from((req.headers.get("authorization") ?? "").replace("Basic ", ""), "base64")}`);
+        return new Response("refused", { status: 500 });
+      },
+    });
+    const instance = await startHarperShapedInstance(join(tmpHome, "instance"), {}, stub.url.origin, stub.url.origin);
+    try {
+      const { exitCode } = await runCli(
+        ["principal", "add", "test-principal-590", "--port", String(instance.httpPort), "--ops-port", String(instance.opsPort)],
+        { HOME: tmpHome, FLAIR_ADMIN_PASS: fromEnv, FLAIR_ADMIN_USER: undefined },
+      );
+      expect(exitCode).toBe(1);
+      expect(arrived).toEqual([`sql admin:${sent}`, `search_by_id admin:${sent}`]);
+    } finally {
+      await instance.stop();
+      await stub.stop(true);
+    }
+  }, 40_000);
 });

@@ -289,7 +289,9 @@ describe("flair#2474 — home assignment on creation", () => {
         commandLine: () => "/usr/bin/node node_modules/harper/dist/bin/harper.js",
       });
       calls = [];
-      expect(await run(hint!.replace("'<password>'", "fixture-pass").split(" "))).toBe(0);
+      const passFile = join(tmpHome, "admin-pass");
+      writeFileSync(passFile, "fixture-pass\n", { mode: 0o600 });
+      expect(await run(hint!.replace("'<path>'", passFile).split(" "))).toBe(0);
       expect(calls).toEqual([`POST ${opsUrl}/ get_configuration`, `POST ${mutationUrl}/AgentAdminMutation recheck`]);
     });
   }
@@ -496,6 +498,24 @@ for (const problem of ["old", "lost", "malformed", "bootstrap_roster_not_empty",
     }
   });
 }
+
+test("agent stamp-home prints a refused stamp and its command as an error, without a stack trace", async () => {
+  spyOn(globalThis, "fetch").mockImplementation((async (_url, init) => {
+    if (init?.method === "PATCH") return Response.json({ error: "write_outcome_unknown" }, { status: 503 });
+    return Response.json([{ id: JSON.parse(String(init?.body)).operation === "sql" ? "inst-local" : "stamp-agent" }]);
+  }) as typeof fetch);
+  const args = ["agent", "stamp-home", "--port", "29926", "--ops-port", "29925", "--admin-user", "ops admin", "--admin-pass", "fixture-pass"];
+  expect(await run(args)).toBe(0);
+  expect(output.at(-1)).toContain("Dry run — nothing written. Re-run with --apply to stamp 1 row(s)");
+  const code = await run([...args, "--apply"]);
+  expect(lastErrors).toEqual([
+    "Error: Failed to stamp the home on agent 'stamp-agent' (503): {\"error\":\"write_outcome_unknown\"}\n" +
+      "The outcome of an earlier write to this agent is not confirmed. Confirm it, then run this command again:\n" +
+      "env -u FLAIR_URL flair principal recheck --ops-port 29925 --admin-user 'ops admin' --admin-pass-file '<path>' -- stamp-agent",
+  ]);
+  expect(output).toEqual([]);
+  expect(code).toBe(1);
+});
 
 describe("flair#3077 — import checks the existing key file before reuse", () => {
   function exportPath(id: string, privateKey?: boolean): string {

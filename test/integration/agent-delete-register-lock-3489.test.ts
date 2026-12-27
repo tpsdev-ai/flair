@@ -573,7 +573,7 @@ describe("the hold limit, the priority and the fence", () => {
     const before = await rowIn(main, agent.id);
     const refused = await register(main, agent);
     expect(refused.status, refused.text.slice(0, 200)).toBe(503);
-    expect(JSON.parse(refused.text)).toMatchObject({ error: "write_outcome_unknown", message: expect.stringContaining(`flair principal recheck -- ${agent.id}`) });
+    expect(JSON.parse(refused.text)).toMatchObject({ error: "write_outcome_unknown", message: expect.stringContaining(`run \`flair principal recheck -- ${agent.id}\` with the options for this instance, then retry`) });
     expect(await rowIn(main, agent.id)).toEqual(before);
     expect(await records(main, agent.id)).toEqual({ audits: 0, events: 0 });
     expect((await command(main, agent.id, { op: "recheck" })).status).toBe(200);

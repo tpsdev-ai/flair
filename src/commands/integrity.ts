@@ -362,7 +362,7 @@ export function register(program: Command): void {
       const scannedAt = new Date().toISOString();
 
       if (!adminPass) {
-        console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for integrity check");
+        console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required for integrity check");
         process.exit(1);
       }
       const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;
@@ -443,7 +443,7 @@ export function register(program: Command): void {
         process.exit(1);
       }
       if (!adminPass) {
-        console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for integrity prune-history");
+        console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required for integrity prune-history");
         process.exit(1);
       }
       const auth = `Basic ${Buffer.from(`${adminUser}:${adminPass}`).toString("base64")}`;

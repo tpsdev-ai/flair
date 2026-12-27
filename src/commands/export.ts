@@ -170,7 +170,7 @@ addAdminPassOptions(
     }
     const baseUrl: string = opts.url ?? `http://127.0.0.1:${resolveHttpPort(opts)}`;
     const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
-    if (!adminPass) { console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required"); process.exit(1); }
+    if (!adminPass) { console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS (local instance only) required"); process.exit(1); }
 
     // The admin password goes only through this command's credential guard
     // (flair#3232). export reads another agent's records as admin, so a

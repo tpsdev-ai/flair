@@ -240,7 +240,9 @@ describe("flair init --remote hub registration (flair#2433)", () => {
       expect(result.status, result.stdout + result.stderr).toBe(1);
       const hint = result.stderr.match(/env -u FLAIR_URL flair (principal recheck [^\n]+)/)?.[1];
       expect(hint).toContain("-- hub-first");
-      const replay = hint!.replace("'<password>'", "fixture-admin-pass").split(" ");
+      const passFile = join(home, "admin-pass-for-recheck");
+      writeFileSync(passFile, "fixture-admin-pass\n", { mode: 0o600 });
+      const replay = hint!.replace("'<path>'", passFile).split(" ");
       const retried = runRemoteInit(home, { guard: "matching", replay });
       expect(retried.status, retried.stdout + retried.stderr).toBe(0);
       const calls = readFileSync(join(home, "ops.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
@@ -336,7 +338,7 @@ describe("flair init --remote hub registration (flair#2433)", () => {
       expect(result.status, out).toBe(explicit ? 0 : 1);
       expect(existsSync(join(home, "ops.jsonl.auth"))).toBe(explicit);
       if (explicit) expect(out).toContain("Remote Flair initialized");
-      else expect(out).toContain("--admin-pass is required with --target/--ops-target");
+      else expect(out).toContain("--admin-pass or --admin-pass-file is required with --target/--ops-target");
     }, 60_000);
   }
 

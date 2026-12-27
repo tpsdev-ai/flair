@@ -67,10 +67,10 @@ import {
   insertAgentViaAdminMutation,
   prepareAgentCreation,
   prepareAgentRemoval,
-  recheckCommandFor,
+  principalCommandFor,
+  recoveryHint,
   removeAgentViaAdminMutation,
   serverUpgradeRequiredText,
-  type RecoveryHint,
 } from "../lib/agent-creation.js";
 
 export type McpCli = {
@@ -451,14 +451,6 @@ export interface McpGrantResult {
   config: Record<string, unknown>;
 }
 
-/** The recheck hint an unconfirmed grant prints: the same instance it targeted. */
-function recoveryHint(httpUrl: string, opsUrl: string): RecoveryHint {
-  const url = new URL(httpUrl);
-  return url.protocol === "http:"
-    ? { remote: false, target: new URL(opsUrl).port || "80" }
-    : { remote: true, target: url.origin };
-}
-
 /** The instance a grant used, for the recovery advice: an operations URL in
  *  `opsPortOrUrl` decides it, otherwise the caller's explicit target, else the
  *  port carried by `opsPortOrUrl`. A URL's advice never names a conflicting
@@ -744,7 +736,7 @@ export async function grantMcpClient(params: McpGrantParams, deps: McpGrantDeps 
       `${insert.observed}; the insert of Agent '${name}' on ${new URL(httpUrl).origin} was sent but not acknowledged, so the outcome is unknown: ` +
         `the Agent row may or may not exist, and it may belong to another principal. No delete was sent and the key files were kept. ${advice}.` +
         (insert.observed === "HTTP 503 write_outcome_unknown"
-          ? `\nInspect the principal's state, then recheck on the same worker: ${recheckCommandFor(name, recoveryHint(httpUrl, opsUrl), adminUser)}` +
+          ? `\nInspect the principal's state, then recheck on the same worker: ${principalCommandFor("recheck", name, recoveryHint(target))}` +
             "\nIf the row is absent and fenced, inspect the outcome before restarting the worker."
           : ""),
     );
@@ -970,7 +962,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
     throw new Error(
       `${serverUpgradeRequiredText(target.httpUrl, "prepare", "revoke the machine client there")} ` +
         "The client stays active there until the instance is upgraded and this revoke has run again; deleting its key files here only removes this copy. " +
-        `Before the upgrade, \`flair principal disable --ops-port ${new URL(opsUrl).port} ${id}\` deactivates its Agent: the instance's /mcp surface then refuses ` +
+        `Before the upgrade, \`${principalCommandFor("disable", id, recoveryHint(target))}\` deactivates its Agent: the instance's /mcp surface then refuses ` +
         "the tool calls of a token whose subject is linked to that Agent. It does not withdraw the client's metadata document.",
     );
   }
@@ -1012,7 +1004,7 @@ export async function revokeMcpClient(params: McpRevokeParams, deps: McpRevokeDe
   }
   if (removal.kind !== "deleted") {
     const recheck = removal.observed === "HTTP 503 write_outcome_unknown"
-      ? `\nInspect the principal's state, then recheck on the same worker: ${recheckCommandFor(id, recoveryHint(target.httpUrl, opsUrl), adminUser)}\n` +
+      ? `\nInspect the principal's state, then recheck on the same worker: ${principalCommandFor("recheck", id, recoveryHint(target))}\n` +
         "If the row is absent and fenced, inspect the outcome before restarting the worker."
       : "";
     throw new Error(
@@ -1327,7 +1319,7 @@ export function register(program: Command): void {
       const adminPass = resolveLocalAdminPass(opts.adminPass);
       if (!adminPass) {
         console.error(
-          "Error: --admin-pass or FLAIR_ADMIN_PASS required for `flair mcp grant` (needed to insert into the Agent table). " +
+          "Error: --admin-pass, --admin-pass-file, FLAIR_ADMIN_PASS or ~/.flair/admin-pass required for `flair mcp grant` (needed to insert into the Agent table). " +
             "Set FLAIR_ADMIN_PASS, or make sure ~/.flair/admin-pass exists (created by `flair init`).",
         );
         process.exit(1);
@@ -1438,7 +1430,7 @@ export function register(program: Command): void {
 
       const adminPass = resolveLocalAdminPass(opts.adminPass);
       if (!adminPass) {
-        console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for `flair mcp revoke`.");
+        console.error("Error: --admin-pass, --admin-pass-file, FLAIR_ADMIN_PASS or ~/.flair/admin-pass required for `flair mcp revoke`.");
         process.exit(1);
       }
 

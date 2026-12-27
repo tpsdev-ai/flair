@@ -121,6 +121,7 @@ describe("runAgentHomeStamp — sync provenance is checked at write time", () =>
   const base = {
     opsUrl: "http://127.0.0.1:1/",
     httpUrl: "http://127.0.0.1:2",
+    adminUser: "ops admin",
     authHeader: "Basic x",
     localInstanceId: "inst-local",
     apply: true,
@@ -1042,6 +1043,7 @@ describe("runAgentHomeStamp — a refused stamp is sent again at once", () => {
   const base = {
     opsUrl: "http://127.0.0.1:19999/",
     httpUrl: "http://127.0.0.1:19998",
+    adminUser: "ops admin",
     authHeader: "Basic x",
     localInstanceId: "inst-local",
     apply: true,
@@ -1124,7 +1126,7 @@ describe("runAgentHomeStamp — a refused stamp is sent again at once", () => {
     const error = await runAgentHomeStamp({ ...base, fetchImpl }).then(() => null, (err: Error) => err);
     expect(sent()).toBe(1);
     expect(error?.message).toContain("The outcome of an earlier write to this agent is not confirmed. Confirm it, then run this command again:");
-    expect(error?.message.split("\n").at(-1)).toBe("env -u FLAIR_URL flair principal recheck --ops-port 19999 --admin-pass-file '<path>' -- agent-a");
+    expect(error?.message.split("\n").at(-1)).toBe("env -u FLAIR_URL flair principal recheck --ops-port 19999 --admin-user 'ops admin' --admin-pass-file '<path>' -- agent-a");
   });
 
   test("a 404 on a repeat is reported vanished", async () => {

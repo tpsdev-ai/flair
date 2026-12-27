@@ -86,7 +86,7 @@ describe("flair principal link / unlink / links pre-flight (flair#2115)", () => 
   test("no admin credential is refused by name, before any operations call", async () => {
     const out = await runCli(["principal", "link", "alice", "--instance", UNREACHABLE, "--idp-subject", "octocat"]);
     expect(out.code).toBe(1);
-    expect(out.stderr).toContain("--admin-pass <pass> is required for a REMOTE target");
+    expect(out.stderr).toContain("--admin-pass <pass> or --admin-pass-file <path> is required for a REMOTE target");
     // The refusal is the command's own, not a network error: nothing dialled out.
     expect(out.stderr).not.toMatch(/fetch failed|ENOTFOUND|EAI_AGAIN|HTTP \d/);
     expect(out.stdout).toBe("");
@@ -211,6 +211,6 @@ globalThis.fetch = async (input) => {
     expect(rfc1918.stderr).toContain("--instance must be an HTTPS URL whose host is not");
     const noPass = await runCli(["principal", "link", "alice", "--idp-subject", "octocat", "--instance", UNREACHABLE]);
     expect(noPass.code).toBe(1);
-    expect(noPass.stderr).toContain("--admin-pass <pass> is required for a REMOTE target");
+    expect(noPass.stderr).toContain("--admin-pass <pass> or --admin-pass-file <path> is required for a REMOTE target");
   }, 25_000);
 });

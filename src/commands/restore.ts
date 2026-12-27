@@ -69,7 +69,7 @@ addAdminPassOptions(
     const mode: "merge" | "replace" = opts.replace ? "replace" : "merge";
 
     if (!adminPass) {
-      console.error("Error: --admin-pass or FLAIR_ADMIN_PASS required for restore");
+      console.error("Error: --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS (local instance only) required for restore");
       process.exit(1);
     }
 

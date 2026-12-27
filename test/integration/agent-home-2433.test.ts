@@ -488,7 +488,7 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
     expect(syncRow.originatorInstanceId ?? null).toBeNull();
     expect(syncRow._syncedFrom, "the receiver did not stamp sync provenance").toBe(PEER_ID);
 
-    const args = { opsUrl: harper.opsURL, httpUrl: harper.httpURL, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 10_000 };
+    const args = { opsUrl: harper.opsURL, httpUrl: harper.httpURL, adminUser: harper.admin.username, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 10_000 };
 
     // Dry run writes nothing.
     const dry = await runAgentHomeStamp({ ...args, apply: false });
@@ -593,7 +593,7 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
       records: [{ id, name: id, role: "agent", status: "active", publicKey: "pk-race-h-2433", createdAt: new Date().toISOString() }],
     });
     const { result, released } = await withPausedStamp(
-      () => runAgentHomeStamp({ opsUrl: harper.opsURL, httpUrl: harper.httpURL, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 15_000, apply: true }),
+      () => runAgentHomeStamp({ opsUrl: harper.opsURL, httpUrl: harper.httpURL, adminUser: harper.admin.username, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 15_000, apply: true }),
       () => ops({ operation: "update", table: "Agent", records: [{ id, originatorInstanceId: PEER_ID }] }),
     );
     expect(released, "the stamp never reached its in-transaction pause").toBe("go");
@@ -609,7 +609,7 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
       records: [{ id, name: id, role: "agent", status: "active", publicKey: "pk-race-s-2433", createdAt: new Date().toISOString() }],
     });
     const { result, released } = await withPausedStamp(
-      () => runAgentHomeStamp({ opsUrl: harper.opsURL, httpUrl: harper.httpURL, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 15_000, apply: true }),
+      () => runAgentHomeStamp({ opsUrl: harper.opsURL, httpUrl: harper.httpURL, adminUser: harper.admin.username, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 15_000, apply: true }),
       () => ops({ operation: "update", table: "Agent", records: [{ id, _syncedFrom: PEER_ID, _originatorInstanceId: PEER_ID }] }),
     );
     expect(released, "the stamp never reached its in-transaction pause").toBe("go");
@@ -630,7 +630,7 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
       records: [{ id, name: id, role: "agent", status: "active", publicKey: "pk-race-same-2433", createdAt: new Date().toISOString() }],
     });
     const { result, released } = await withPausedStamp(
-      () => runAgentHomeStamp({ opsUrl: harper.opsURL, httpUrl: harper.httpURL, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 15_000, apply: true }),
+      () => runAgentHomeStamp({ opsUrl: harper.opsURL, httpUrl: harper.httpURL, adminUser: harper.admin.username, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 15_000, apply: true }),
       () => ops({ operation: "update", table: "Agent", records: [{ id, originatorInstanceId: LOCAL_ID }] }),
     );
     expect(released, "the stamp never reached its in-transaction pause").toBe("go");
@@ -649,7 +649,7 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
       records: [{ id, name: id, role: "agent", status: "active", publicKey: "pk-race-staged-2433", createdAt: new Date().toISOString() }],
     });
     const { result, released } = await withPausedStamp(
-      () => runAgentHomeStamp({ opsUrl: harper.opsURL, httpUrl: harper.httpURL, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 15_000, apply: true }),
+      () => runAgentHomeStamp({ opsUrl: harper.opsURL, httpUrl: harper.httpURL, adminUser: harper.admin.username, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 15_000, apply: true }),
       () => ops({ operation: "update", table: "Agent", records: [{ id, _syncedFrom: PEER_ID, _originatorInstanceId: PEER_ID }] }),
     );
     expect(released, "the stamp never reached its in-transaction pause").toBe("go");
@@ -678,7 +678,7 @@ describe("flair#2433 — the home a create stamps, on a real Harper", () => {
     // An advisory: removing the only home-less rows leaves the issue count unchanged.
     const before = r.stdout.match(/(\d+) issues? found/)?.[1] ?? "0";
     const stamped = await runAgentHomeStamp({
-      opsUrl: harper.opsURL, httpUrl: harper.httpURL, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 10_000, apply: true,
+      opsUrl: harper.opsURL, httpUrl: harper.httpURL, adminUser: harper.admin.username, authHeader: basic(), localInstanceId: LOCAL_ID, timeoutMs: 10_000, apply: true,
     });
     expect(stamped.ok).toBe(true);
     const after = (await runDoctor()).stdout.match(/(\d+) issues? found/)?.[1] ?? "0";

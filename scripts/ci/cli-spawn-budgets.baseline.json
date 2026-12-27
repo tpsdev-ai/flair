@@ -656,22 +656,6 @@
     "reason": "flair#1825 inventory: case reaches a CLI-entry spawn with no per-case budget; budget in #1921."
   },
   {
-    "file": "test/unit/agent-add-adminpass-fallback.test.ts",
-    "scope": "principal add with a valid ~/.flair/admin-pass file and no --admin-pass/env: does not hit the missing-admin-pass guard",
-    "fingerprint": "[\"bun\",cliPath,...args] ; { env: merged,stdout: \"pipe\",stderr: \"pipe\",}",
-    "kind": "case-no-budget",
-    "occurrence": 0,
-    "reason": "flair#1825 inventory: case reaches a CLI-entry spawn with no per-case budget; budget in #1921."
-  },
-  {
-    "file": "test/unit/agent-add-adminpass-fallback.test.ts",
-    "scope": "principal add: FLAIR_ADMIN_PASS env still takes precedence over the file",
-    "fingerprint": "[\"bun\",cliPath,...args] ; { env: merged,stdout: \"pipe\",stderr: \"pipe\",}",
-    "kind": "case-no-budget",
-    "occurrence": 0,
-    "reason": "flair#1825 inventory: case reaches a CLI-entry spawn with no per-case budget; budget in #1921."
-  },
-  {
     "file": "test/unit/backup-admin-pass-file-1910.test.ts",
     "scope": "file + --admin-pass is now a usage error (was: flag wins silently); the flag alone still works",
     "fingerprint": "[\"bun\",cliPath,...args] ; { env,stdout: \"pipe\",stderr: \"pipe\" }",

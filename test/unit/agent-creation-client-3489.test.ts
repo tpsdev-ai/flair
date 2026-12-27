@@ -16,6 +16,8 @@ import {
   observedAnswer,
   prepareAgentCreation,
   prepareAgentRotation,
+  principalCommandFor,
+  recoveryHint,
   removeAgentViaAdminMutation,
   rotateAgentKey,
 } from "../../src/lib/agent-creation.js";
@@ -437,6 +439,31 @@ describe("an IdP principal create over the administrator command", () => {
       restore();
     }
   });
+});
+
+describe("a printed flair principal command", () => {
+  for (const [name, httpUrl, opsUrl, adminUser, id, command] of [
+    ["a local instance", "http://127.0.0.1:29926", "http://127.0.0.1:29925/", "admin", "alice",
+      "flair principal recheck --ops-port 29925 --admin-user admin --admin-pass-file '<path>' -- alice"],
+    ["an operations port that the URL leaves out", "http://127.0.0.1:81", "http://127.0.0.1:80/", "admin", "alice",
+      "flair principal recheck --ops-port 80 --admin-user admin --admin-pass-file '<path>' -- alice"],
+    ["a remote instance", "https://hub.example:9002/", "https://hub.example:9001/", "hub-admin", "alice",
+      "flair principal recheck --instance https://hub.example:9002 --admin-user hub-admin --admin-pass-file '<path>' -- alice"],
+    ["a name with a quote and an id that starts with a dash", "http://127.0.0.1:29926", "http://127.0.0.1:29925", "o'brien $HOME", "-alice",
+      "flair principal recheck --ops-port 29925 --admin-user 'o'\\''brien $HOME' --admin-pass-file '<path>' -- -alice"],
+    ["a name that starts with a dash", "http://127.0.0.1:29926", "http://127.0.0.1:29925/", "-v", "alice",
+      "flair principal recheck --ops-port 29925 --admin-user=-v --admin-pass-file '<path>' -- alice"],
+    ["a name that starts with a dash and has a blank", "http://127.0.0.1:29926", "http://127.0.0.1:29925/", "-ops admin", "alice",
+      "flair principal recheck --ops-port 29925 --admin-user='-ops admin' --admin-pass-file '<path>' -- alice"],
+    ["a remote instance with an IPv6 address", "https://[2001:db8::1]:8443/", "https://[2001:db8::1]:8442/", "hub-admin", "alice",
+      "flair principal recheck --instance 'https://[2001:db8::1]:8443' --admin-user hub-admin --admin-pass-file '<path>' -- alice"],
+    ["an id with a blank", "http://127.0.0.1:29926", "http://127.0.0.1:29925/", "admin", "a b",
+      "flair principal recheck --ops-port 29925 --admin-user admin --admin-pass-file '<path>' -- 'a b'"],
+  ] as const) {
+    test(`names the instance, the administrator and a place for the password file: ${name}`, () => {
+      expect(principalCommandFor("recheck", id, recoveryHint({ httpUrl, opsUrl, adminUser }))).toBe(command);
+    });
+  }
 });
 
 describe("the refusals that prove no write, and the upgrade answer (R2, R5)", () => {
@@ -1272,7 +1299,7 @@ describe("flair agent rotate-key's exit path (A2)", () => {
         expect(kept(".tmp-"), "one staged key").toHaveLength(1);
         expect(stderr).toContain(`The old key backup is ${kept(".bak.")[0]}.`);
         expect(stderr).toContain(`The new private key is kept at ${kept(".tmp-")[0]}.`);
-        expect(stderr).toContain(`flair principal recheck --ops-port 11911 --admin-user admin --admin-pass '<password>' -- ${ID}`);
+        expect(stderr).toContain(`flair principal recheck --ops-port 11911 --admin-user admin --admin-pass-file '<path>' -- ${ID}`);
         expect(requests.map((request) => request.body.op)).toEqual(["prepare", "rotateKey"]);
       } finally {
         rmSync(home, { recursive: true, force: true });

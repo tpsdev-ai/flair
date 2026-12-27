@@ -1641,11 +1641,14 @@ describe("revokeMcpClient — the 2c-i removal table", () => {
     const entry = await granted("maybe-gone", mockOpsFetch().fetchImpl);
     const { fetchImpl: revokeFetch } = mockOpsFetch({ removeRefusal: { status: 503, code: "write_outcome_unknown" } });
 
-    const thrown = await revokeMcpClient(params("maybe-gone"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    const thrown = await revokeMcpClient(params("maybe-gone", { adminUser: "ops admin", opsPortOrUrl: 29925 }), { fetchImpl: revokeFetch }).catch((e: Error) => e);
     expect((thrown as Error).message).toContain("The revoke of Agent 'maybe-gone' could not be confirmed (HTTP 503 write_outcome_unknown)");
     expect((thrown as Error).message).toContain("Key files and manifest entry were kept.");
-    expect((thrown as Error).message).toContain("flair principal recheck --ops-port 19925");
-    expect((thrown as Error).message).toContain("inspect the outcome before restarting the worker");
+    expect((thrown as Error).message).toEndWith(
+      "\nInspect the principal's state, then recheck on the same worker: " +
+        "flair principal recheck --ops-port 29925 --admin-user 'ops admin' --admin-pass-file '<path>' -- maybe-gone\n" +
+        "If the row is absent and fenced, inspect the outcome before restarting the worker.",
+    );
     expect(existsSync(entry.keyFile)).toBe(true);
     expect(readMcpClientManifest(manifestPath)).toHaveLength(1);
   });
@@ -1686,10 +1689,10 @@ describe("revokeMcpClient — the 2c-i removal table", () => {
     const entry = await granted("old-server", mockOpsFetch().fetchImpl);
     const { fetchImpl: revokeFetch, calls } = mockOpsFetch({ prepareRefusal: { status: 400, code: "invalid_agent_command" } });
 
-    const thrown = await revokeMcpClient(params("old-server"), { fetchImpl: revokeFetch }).catch((e: Error) => e);
+    const thrown = await revokeMcpClient(params("old-server", { adminUser: "ops admin", opsPortOrUrl: 29925 }), { fetchImpl: revokeFetch }).catch((e: Error) => e);
     expect((thrown as Error).message).toContain("did not accept the AgentAdminMutation prepare command");
     expect((thrown as Error).message).toContain("The client stays active there until the instance is upgraded and this revoke has run again");
-    expect((thrown as Error).message).toContain("`flair principal disable --ops-port 19925 old-server` deactivates its Agent");
+    expect((thrown as Error).message).toContain("`flair principal disable --ops-port 29925 --admin-user 'ops admin' --admin-pass-file '<path>' -- old-server` deactivates its Agent");
     expect((thrown as Error).message).toContain("a token whose subject is linked to that Agent");
     expect(calls).toHaveLength(1);
     expect(existsSync(entry.keyFile)).toBe(true);
@@ -2106,7 +2109,7 @@ describe("flair mcp grant — 2c-i outcomes", () => {
     expect(deleteCalls(calls)).toEqual([]);
     expect(existsSync(manifestPath)).toBe(false);
     // Only an id the server may have fenced gets the recheck step.
-    const recheck = `flair principal recheck --ops-port ${OPS_PORT} --admin-user 'ops admin' --admin-pass '<password>' -- ${name}\n` +
+    const recheck = `flair principal recheck --ops-port ${OPS_PORT} --admin-user 'ops admin' --admin-pass-file '<path>' -- ${name}\n` +
       "If the row is absent and fenced, inspect the outcome before restarting the worker.";
     if (error === "write_outcome_unknown") expect(thrown?.message).toContain(recheck);
     else expect(thrown?.message).not.toContain("recheck");
@@ -2116,7 +2119,7 @@ describe("flair mcp grant — 2c-i outcomes", () => {
     const { fetchImpl } = mockOpsFetch({ refuseInsert: { status: 503, error: "write_outcome_unknown" } });
     await expect(
       grantMcpClient(params("remote-unknown", { opsPortOrUrl: REMOTE_OPS_URL, httpUrl: REMOTE_HTTP_URL, adminPass: operatorPass() }), { fetchImpl }),
-    ).rejects.toThrow("flair principal recheck --instance https://remote.example --admin-user admin --admin-pass '<password>' -- remote-unknown");
+    ).rejects.toThrow("flair principal recheck --instance https://remote.example --admin-user admin --admin-pass-file '<path>' -- remote-unknown");
   });
 
   test("a 409 agent_already_exists refuses the create, removes the key files and sends no delete", async () => {
