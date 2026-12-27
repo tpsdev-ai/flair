@@ -118,3 +118,47 @@ async function retryCase(collisions: number) {
 
 test("startHarper retries a foreign HTTP listener with fresh ports and logs the cause", () => retryCase(3));
 test("a failed attempt keeps its output after a later attempt becomes ready and stops", () => retryCase(1));
+
+test.each([
+  ["a held operations port", "Failed to bind HTTP listener for component 'operationsApi' to port 127.0.0.1:45001: address already in use by another process", 2],
+  ["a held port without a named component", "Failed to bind socket listener to port 1883: address already in use by another process", 2],
+  ["another bind failure", "Unable to bind to port 45001", 2],
+  ["Node's inspector", "Starting inspector on 127.0.0.1:9229 failed: address already in use", 1],
+])("a start that logs %s", async (_what, line, starts) => {
+  foreignAttempts = 0;
+  seen.length = 0;
+  const root = mkdtempSync(join(tmpdir(), "flair-bind-message-"));
+  const bin = join(root, "node_modules/harper/dist/bin");
+  mkdirSync(bin, { recursive: true });
+  // The first start logs the line, a later one does not.
+  writeFileSync(join(bin, "harper.js"), `
+    if (process.argv[2] === "install") process.exit(0);
+    const fs = require("node:fs");
+    const ports = ${JSON.stringify(join(root, "ports"))};
+    const first = !fs.existsSync(ports);
+    fs.appendFileSync(ports, process.env.HTTP_PORT + "\\n");
+    if (first) console.error("[main/0] [error]: " + ${JSON.stringify(line)});
+    console.log("successfully started");
+    setInterval(() => {}, 1000);
+  `);
+  const request = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => Response.json(String(url).endsWith("/HealthDetail")
+    ? { ok: true } : { Memory: {}, Agent: {}, Relationship: {} })) as typeof fetch;
+  try {
+    const instance = await startHarper({ cwd: root, harperBinDir: root, readinessTimeoutMs: 1000 });
+    await stopHarper(instance);
+    const ports = readFileSync(join(root, "ports"), "utf8").trim().split("\n");
+    expect(ports.length).toBe(starts);
+    expect(new Set(ports).size).toBe(starts);
+    expect(instance.httpURL).toBe(`http://${ports.at(-1)}`);
+  } finally {
+    globalThis.fetch = request;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the installed Harper still logs a failed bind in these words", () => {
+  const source = readFileSync(join(import.meta.dirname, "../../node_modules/harper/dist/server/threads/threadServer.js"), "utf8");
+  expect(source).toContain("`Unable to bind to port ${port}`");
+  expect(source).toContain("`Failed to bind ${owner?.protocol_name ?? 'socket'} listener${owner?.name ? ` for component '${owner.name}'` : ''} to port ${port}: address already in use by another process`");
+});
