@@ -4,6 +4,7 @@ import { getEmbedding } from "./embeddings-provider.js";
 import { wrapUntrusted } from "./content-safety.js";
 import { isTeammate, directoryHint, isZeroRowNoOpEvent } from "./memory-bootstrap-lib.js";
 import { resolveReadScope } from "./memory-read-scope.js";
+import { ownMemoryPredicate, parseOwnMemoryFilter, type OwnMemoryFilter } from "./own-memory-filter.js";
 import { isValidEntity } from "./entity-vocab.js";
 import { withDetachedTxn, withDetachedTxnAsync } from "./table-helpers.js";
 import { getPresenceRoster } from "./presence-internal.js";
@@ -89,7 +90,7 @@ import { RESERVED_EVENT_KINDS } from "./org-event-reserved.js";
  *
  * Request:
  *   { agentId, currentTask?, maxTokens?, includeSoul?, since?,
- *     channel?, surface?, subjects?, entities?, includeContext? }
+ *     channel?, surface?, subjects?, entities?, includeContext?, ownMemoryFilter? }
  *   `includeContext` (flair#1199): whether to assemble the prose `context`
  *   mirror. Default true here (the resource/REST/CLI path); the /mcp bootstrap
  *   wrapper passes false so a token-budgeted connector — which reads the
@@ -100,6 +101,9 @@ import { RESERVED_EVENT_KINDS } from "./org-event-reserved.js";
  *   (never a 400 — this is an optional awareness hint, not a write path).
  *   When omitted, falls back to the caller's own most-recent WorkspaceState
  *   row's `entities`.
+ *   `ownMemoryFilter` (flair#3664): which of the agent's own memories to use, by
+ *   `source` (resources/own-memory-filter.ts). After the agent checks, a malformed
+ *   one is a 400, and so is one without a nonempty string as the resolved agent id.
  *
  * Response:
  *   { context, sections, tokenEstimate, maxTokens, memoriesIncluded, memoriesAvailable,
@@ -108,7 +112,7 @@ import { RESERVED_EVENT_KINDS } from "./org-event-reserved.js";
  *     teammateFindings, events, skills, skillDiagnostics, skillsTruncated,
  *     skillDiagnosticsTruncated, soulTokens, memoryTokens, trustTokens,
  *     eventsTokens, skillsTokens, skillDiagnosticsTokens, scaffoldTokens
- *     [, currentTaskHint][, taskRetrievalHint][, predictedHint] }
+ *     [, currentTaskHint][, taskRetrievalHint][, predictedHint][, ownMemoryFilter] }
  *
  *   TOKEN LEDGER (flair#1270): the counters decompose `tokenEstimate` from the
  *   payload alone —
@@ -386,6 +390,20 @@ export class BootstrapMemories extends Resource {
       ? authenticatedAgent
       : bodyAgentId;
 
+    let ownMemoryFilter: OwnMemoryFilter | undefined;
+    if (data?.ownMemoryFilter !== undefined) {
+      const parsed = typeof agentId === "string" && agentId !== ""
+        ? parseOwnMemoryFilter(data.ownMemoryFilter)
+        : { error: "ownMemoryFilter needs an agentId that is a nonempty string." };
+      if ("error" in parsed) {
+        return new Response(JSON.stringify({ error: parsed.error }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      ownMemoryFilter = parsed.filter;
+    }
+
     const sections: Record<string, string[]> = {
       soul: [],
       skills: [],
@@ -564,7 +582,7 @@ export class BootstrapMemories extends Resource {
     // named read surfaces take. ONE batched pointer query per row set, never
     // one per row. The retrieved rows (DEFAULT_SELECT) carry every binding field
     // (`agentId`, `instanceToken`, `visibility`, `archived`). The own-record
-    // sections (OWN_SELECT) carry `agentId` and `instanceToken` only: their query
+    // sections (OWN_SELECT) carry all of these but `archived`: their query
     // already excludes archived rows, and the reader is the author, so the author
     // outcome never reads `visibility`.
     // flair#2448 item 3 (decision) — an admin bootstrap takes no join, and the
@@ -666,7 +684,15 @@ export class BootstrapMemories extends Resource {
 
     // The read scope (see the "Read-scope" block below), resolved here because
     // the skills manifest (1b) re-checks its skill rows against it.
-    const scope = await resolveReadScope(agentId);
+    const readScope = await resolveReadScope(agentId);
+    // flair#3664 — ownMemoryFilter becomes part of the scope here, once. A select
+    // whose rows are checked with `scope.isAllowed` must carry `agentId`,
+    // `visibility` and `source`. The composed predicate is not marked
+    // `scopableOnly`, because it also reads `source`.
+    const inOwnFilter = ownMemoryFilter ? ownMemoryPredicate(agentId, ownMemoryFilter) : () => true;
+    const scope = ownMemoryFilter
+      ? { ...readScope, isAllowed: (row: any) => readScope.isAllowed(row) && inOwnFilter(row) }
+      : readScope;
 
     // --- 1b. Skills manifest (flair#2141 S1b and S1; conflict rules flair#1433) ---
     // Present whatever includeSoul and includeContext say. resolveSkillManifest
@@ -693,7 +719,9 @@ export class BootstrapMemories extends Resource {
       org.refSubjects = new Map();
       for (const ref of new Set(orgRows.map((row) => row.skillRef).filter((ref) => typeof ref === "string"))) {
         const referenced: any = await withDetachedTxnAsync(ctx, () => (databases as any).flair.Memory.get(ref));
-        const subject = referenced && Array.isArray(referenced.tags) && referenced.tags.includes(SKILL_TAG)
+        // A row that ownMemoryFilter leaves out gives no subject, like a missing row.
+        const subject = referenced && inOwnFilter(referenced)
+          && Array.isArray(referenced.tags) && referenced.tags.includes(SKILL_TAG)
           && typeof referenced.skillSubjectId === "string" && referenced.skillSubjectId.length > 0
           ? referenced.skillSubjectId : ref;
         org.refSubjects.set(ref, subject);
@@ -816,7 +844,7 @@ export class BootstrapMemories extends Resource {
     let ownMemoriesAvailable = 0;
     const availabilityRows = withDetachedTxn(ctx, () => (databases as any).flair.Memory.search({
       conditions: [{ attribute: "agentId", comparator: "equals", value: agentId }],
-      select: ["id", "expiresAt", "validTo"],
+      select: ["id", "agentId", "visibility", "source", "expiresAt", "validTo"],
     }));
     for await (const record of availabilityRows as AsyncIterable<any>) {
       if (!scope.isAllowed(record)) continue;
@@ -842,8 +870,8 @@ export class BootstrapMemories extends Resource {
     // incarnation; it is a join input only (leanMemory/formatMemory never emit
     // it), so the response bytes are unchanged.
     const OWN_SELECT = includeTrust
-      ? ["id", "agentId", "content", "durability", "createdAt", "updatedAt", "supersedes", "subject", "validTo", "expiresAt", "_safetyFlags", "instanceToken", "provenance", "usageCount", "validFrom"]
-      : ["id", "agentId", "content", "durability", "createdAt", "updatedAt", "supersedes", "subject", "validTo", "expiresAt", "_safetyFlags", "instanceToken"];
+      ? ["id", "agentId", "visibility", "source", "content", "durability", "createdAt", "updatedAt", "supersedes", "subject", "validTo", "expiresAt", "_safetyFlags", "instanceToken", "provenance", "usageCount", "validFrom"]
+      : ["id", "agentId", "visibility", "source", "content", "durability", "createdAt", "updatedAt", "supersedes", "subject", "validTo", "expiresAt", "_safetyFlags", "instanceToken"];
 
     // flair#744 slice 1 — the Memory records that became visible lines in the
     // memory-bearing sections (permanent/recent/predicted/relevant/teammate),
@@ -963,6 +991,8 @@ export class BootstrapMemories extends Resource {
       select: OWN_SELECT,
       sort: { attribute: "createdAt", descending: true },
       limit: OWN_NONPERMANENT_FETCH_LIMIT,
+      // flair#3664 — Harper applies `vectorFilter` to this date query too, before the limit.
+      ...(ownMemoryFilter ? { vectorFilter: scope.isAllowed } : {}),
     }));
     for await (const record of nonPermanentQuery as AsyncIterable<any>) {
       if (!scope.isAllowed(record)) continue;
@@ -1854,6 +1884,7 @@ export class BootstrapMemories extends Resource {
       ...(spaceGuardVerdict ? { _warning: spaceGuardWarning(spaceGuardVerdict, "keyword") } : {}),
       directoryHint: directoryHint(),
       scope: scopeInfo,
+      ...(ownMemoryFilter ? { ownMemoryFilter } : {}),
       soul: soulMap,
       // flair#2141 S1b — always present (`[]` when none), whatever includeSoul
       // and includeContext say; see 1b.

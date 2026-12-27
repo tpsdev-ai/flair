@@ -131,6 +131,7 @@ const databasesMock = {
 mock.module("harper", () => ({ databases: databasesMock, Resource: class {} }));
 
 const { retrieveCandidates } = await import("../../resources/semantic-retrieval-core.ts");
+const { ownMemoryPredicate } = await import("../../resources/own-memory-filter.ts");
 const { __resetBm25IndexForTests, bm25IndexStatus, noteMemoryUpsert, noteMemoryDelete, indexedBm25Ids } =
   await import("../../resources/bm25-index-service.ts");
 
@@ -200,6 +201,7 @@ function seedCorpus(n: number): void {
     if (v < 0.15) row.visibility = "private";
     else if (v < 0.5) row.visibility = "shared";
     // else: no visibility field at all (the legacy-row shape)
+    if (i % 4 !== 0) row.source = i % 3 === 0 ? "dm:two" : "chan:one";
     if (rnd() < 0.4) row.tags = [TAGS[Math.floor(rnd() * TAGS.length)]];
     if (rnd() < 0.5) row.subject = SUBJECTS[Math.floor(rnd() * SUBJECTS.length)];
     if (rnd() < 0.12) row.archived = true;
@@ -337,6 +339,11 @@ function buildCases(): Case[] {
       name: `unscoped/${i}`,
       params: { ...base, queryEmbedding: qEmbFor(1400 + i), conditions: [notArchived], isAllowed: undefined, agentId: undefined },
     });
+    // With an ownMemoryFilter, whose predicate refuses rows that the conditions admit (flair#3664).
+    const inFilter = ownMemoryPredicate(reader, { v: 1, sources: ["chan:one"], unlabelled: "none" });
+    const narrower = { isAllowed: (r: any) => isAllowed(r) && inFilter(r) };
+    cases.push({ name: `own-memory-filter/${i}`, params: { ...base, ...narrower, queryEmbedding: qEmbFor(1600 + i) } });
+    cases.push({ name: `own-memory-filter-bm25-only/${i}`, params: { ...base, ...narrower, queryEmbedding: null, mode: "bm25-only" } });
     // Bootstrap's shape: scope condition ONLY, no archived exclusion.
     cases.push({ name: `bootstrap/${i}`, params: { ...base, queryEmbedding: qEmbFor(1500 + i), conditions: [condition] } });
   }

@@ -18,7 +18,8 @@
  * semantic-search-scoping.test.ts. This file owns MemoryBootstrap.ts's
  * mock+import exclusively (no other test/unit/ file imports it).
  */
-import { describe, it, expect, mock } from "bun:test";
+import { afterEach, beforeEach, describe, it, expect, mock, setSystemTime } from "bun:test";
+import { cosineSimilarity } from "../../resources/dedup.ts";
 
 process.env.FLAIR_RATE_LIMIT_ENABLED = "false";
 delete (process.env as any).FLAIR_PUBLIC;
@@ -96,7 +97,30 @@ let instanceRows: any[] = [];
 let failInstanceRead = false;
 const readPositionStore = new Map<string, any>();
 
+// flair#3664 — when set, a Memory search also applies the query's vectorFilter,
+// sort, limit and select. The other tests keep the plain mock, which returns whole rows.
+let shapedReads = false;
+let memoryQueries: any[] = [];
+let relationshipRows: any[] = [];
+
+function shapeRows(records: any[], query: any): any[] {
+  let rows = records;
+  if (typeof query?.vectorFilter === "function") rows = rows.filter((r) => query.vectorFilter(r));
+  const sort = query?.sort;
+  if (sort?.attribute === "embedding") {
+    const near = (r: any) => cosineSimilarity(sort.target, r.embedding ?? []);
+    rows = [...rows].sort((a, b) => near(b) - near(a));
+  } else if (sort) {
+    const order = sort.descending ? -1 : 1;
+    rows = [...rows].sort((a, b) => order * String(a[sort.attribute] ?? "").localeCompare(String(b[sort.attribute] ?? "")));
+  }
+  if (query?.limit !== undefined) rows = rows.slice(0, query.limit);
+  if (!Array.isArray(query?.select)) return rows;
+  return rows.map((r) => Object.fromEntries(query.select.filter((k: string) => k in r).map((k: string) => [k, r[k]])));
+}
+
 function memorySearchGen(query: any) {
+  memoryQueries.push(query);
   const conditions = Array.isArray(query) ? query : Array.isArray(query?.conditions) ? query.conditions : [];
   if (failSkillRowRead && conditions.some((c: any) => c?.attribute === "tags" && c?.value === "skill")) {
     if (failSkillRowRead === "call") throw new Error("skill row read failed");
@@ -104,6 +128,7 @@ function memorySearchGen(query: any) {
   }
   let records = Array.from(memoryStore.values());
   for (const cond of conditions) records = records.filter((r) => matchesCondition(r, cond));
+  if (shapedReads) records = shapeRows(records, query);
   async function* gen() {
     for (const r of records) yield r;
   }
@@ -167,7 +192,14 @@ const databasesMock = {
         return gen();
       },
     },
-    Relationship: { search: () => emptyGen() },
+    Relationship: {
+      search: () => {
+        async function* gen() {
+          for (const r of relationshipRows) yield r;
+        }
+        return gen();
+      },
+    },
     // flair#2448 item 3 — the pointer table the gated bootstrap join reads. Only
     // `search` is reached (loadPointerRows); a row is matched by `memoryId` for
     // both the single-id equals query and the set `or` query.
@@ -222,6 +254,9 @@ const agentCtx = (agentId: string, isAdmin = false) => ({ tpsAgent: agentId, tps
 
 function reset() {
   memoryStore = new Map();
+  shapedReads = false;
+  memoryQueries = [];
+  relationshipRows = [];
   failSkillRowRead = false;
   memoryGrants = [];
   soulStore = new Map();
@@ -1575,5 +1610,275 @@ describe("flair#2448 — structured bootstrap containers carry no host-source po
     expect(struct, "the admin container omits hostSource").not.toHaveProperty("hostSource");
     expect(struct, "the admin container omits hostSourceScope").not.toHaveProperty("hostSourceScope");
     expect(struct, "the admin container omits hostSourceVisibility").not.toHaveProperty("hostSourceVisibility");
+  });
+});
+
+// flair#3664 — `ownMemoryFilter`. The fixture has, for every section that can hold
+// one of the caller's own rows, a row that the filter admits and one that it leaves
+// out (id `out-…`, content with LEFT-OUT).
+describe("MemoryBootstrap.post() — ownMemoryFilter (flair#3664)", () => {
+  const ME = "agent-a";
+  const FILTER = { v: 1, sources: ["chan:one"], unlabelled: "shared" };
+  const TASK = "investigate the thing";
+  const RECENT = "2026-06-01T09:00:00.000Z";
+
+  beforeEach(() => {
+    reset();
+    shapedReads = true;
+    setSystemTime(new Date("2026-06-01T12:00:00.000Z"));
+  });
+  afterEach(() => {
+    shapedReads = false;
+    setSystemTime();
+  });
+
+  function seedMemory(id: string, fields: Record<string, unknown>) {
+    const leftOut = id.startsWith("out-");
+    memoryStore.set(id, {
+      id, agentId: ME, content: `${leftOut ? "LEFT-OUT" : "kept"} note ${id} about the thing`, durability: "standard",
+      visibility: "private", source: leftOut ? "dm:two" : "chan:one", createdAt: OLD_DATE, archived: false,
+      embedding: FAKE_EMBEDDING, embeddingModel: "mock-embedding-model", ...fields,
+    });
+  }
+
+  function seedFixture() {
+    const skill = (name: string, fields = {}) => ({
+      tags: ["skill"], metadata: JSON.stringify({ name }), durability: "persistent", visibility: "shared", ...fields,
+    });
+    agentStore.set(ME, { id: ME });
+    soulStore.set(`${ME}:role`, { id: `${ME}:role`, agentId: ME, key: "role", value: "Release engineer" });
+    relationshipRows.push({ agentId: ME, subject: "topic", predicate: "part_of", object: "project", confidence: 1 });
+    orgEventStore.push({
+      id: "event-1", authorId: "agent-b", kind: "a2a.message", summary: "handoff", createdAt: RECENT, targetIds: [ME],
+    });
+    seedMemory("out-permanent", { durability: "permanent", supersedes: "in-replaced-permanent" });
+    seedMemory("in-replaced-permanent", { durability: "permanent" });
+    seedMemory("in-permanent", { durability: "permanent" });
+    seedMemory("out-recent", { createdAt: "2026-06-01T11:00:00.000Z", supersedes: "in-replaced" });
+    seedMemory("in-replaced", { createdAt: RECENT });
+    seedMemory("in-recent", { createdAt: RECENT });
+    seedMemory("out-unlabelled-private", { createdAt: RECENT, source: undefined });
+    seedMemory("out-unlabelled-unset", { createdAt: RECENT, source: undefined, visibility: undefined });
+    seedMemory("in-unlabelled", { createdAt: RECENT, source: undefined, visibility: "shared" });
+    seedMemory("out-predicted", { subject: "topic" });
+    seedMemory("in-predicted", { subject: "topic" });
+    seedMemory("out-relevant", {});
+    seedMemory("in-relevant", {});
+    seedMemory("in-relevant-unlabelled", { source: undefined, visibility: "shared" });
+    seedMemory("mate-same", { agentId: "agent-b", visibility: "shared" });
+    seedMemory("mate-other", { agentId: "agent-b", visibility: "shared", source: "dm:two" });
+    seedMemory("mate-unlabelled", { agentId: "agent-b", visibility: undefined, source: undefined });
+
+    // Name-only assignments: "alpha" has an admitted and a left-out row, "beta" only a left-out one,
+    // "epsilon" an admitted one without a source.
+    for (const name of ["alpha", "beta", "epsilon"]) seedAssignment({ id: `s-${name}`, agentId: ME, value: name });
+    seedMemory("in-epsilon", skill("epsilon", { source: undefined }));
+    seedMemory("in-alpha", skill("alpha"));
+    seedMemory("out-alpha", skill("alpha"));
+    seedMemory("out-beta", skill("beta"));
+    // Org assignments. "gamma" names a left-out row that shares its subject with a teammate's shared row;
+    // "delta" names a subject that a teammate's shared row and a left-out row carry; "zeta" names a
+    // teammate's private row, which the read scope refuses; "theta" names a closed version, whose
+    // subject leads to the current one.
+    seedMemory("out-gamma", skill("gamma", { skillSubjectId: "subject-g" }));
+    seedMemory("mate-gamma", skill("gamma", { agentId: "agent-b", skillSubjectId: "subject-g" }));
+    seedMemory("mate-delta", skill("delta", { agentId: "agent-b", skillSubjectId: "subject-d" }));
+    seedMemory("out-delta", skill("delta", { skillSubjectId: "subject-d" }));
+    seedMemory("mate-zeta", skill("zeta", { agentId: "agent-b", visibility: "private" }));
+    seedMemory("in-theta-closed", skill("theta", { skillSubjectId: "subject-t", validTo: OLD_DATE }));
+    seedMemory("in-theta", skill("theta", { skillSubjectId: "subject-t", supersedes: "in-theta-closed" }));
+    orgSkillStore.push(
+      { skillName: "gamma", skillRef: "out-gamma", priority: "standard" },
+      { skillName: "delta", skillRef: "subject-d", priority: "standard" },
+      { skillName: "zeta", skillRef: "mate-zeta", priority: "standard" },
+      { skillName: "theta", skillRef: "in-theta-closed", priority: "standard" },
+    );
+  }
+
+  const run = (body: Record<string, unknown>, ctx = agentCtx(ME)): Promise<any> =>
+    makeBootstrap(ctx).post({ agentId: ME, currentTask: TASK, subjects: ["topic"], includeTrust: true, ...body });
+
+  const ADMIN = agentCtx("admin-x", true);
+
+  // The response of a fresh store.
+  function respond(body: Record<string, unknown>, ctx = agentCtx(ME), prepare: () => void = () => {}): Promise<any> {
+    reset();
+    shapedReads = true;
+    seedFixture();
+    prepare();
+    return run(body, ctx);
+  }
+
+  // Prose and trust on and off, with budgets that admit all, some and few rows.
+  const VARIANTS = [20_000, 1_200, 500, 250].flatMap((maxTokens) =>
+    [true, false].flatMap((includeContext) => [true, false].map((includeTrust) => ({ maxTokens, includeContext, includeTrust }))));
+
+  it("without the filter, a left-out row is in every own-memory section", async () => {
+    seedFixture();
+    const res = await run({ maxTokens: 20_000 });
+    const sectionsOf = [...res.memories, ...res.predicted].filter((m: any) => m.id.startsWith("out-")).map((m: any) => m.section);
+    expect([...new Set(sectionsOf)].sort()).toEqual(["permanent", "predicted", "recent", "relevant"]);
+    // The stored `source` and `visibility` are not part of a returned own memory.
+    expect(Object.keys(res.memories[0])).toEqual(["id", "content", "durability", "createdAt", "updatedAt", "agentId", "subject", "section"]);
+    expect(res.trust.some((t: any) => t.id.startsWith("out-"))).toBe(true);
+    expect(res.skills.map((s: any) => `${s.name}:${s.skillId}`)).toEqual(["beta:out-beta", "epsilon:in-epsilon", "gamma:out-gamma", "theta:in-theta"]);
+    expect(res.skillDiagnostics.map((d: any) => `${d.name}:${d.candidates}`)).toEqual([
+      "alpha:in-alpha,out-alpha", "delta:mate-delta,out-delta", "zeta:undefined",
+    ]);
+    expect(res.context).toContain("LEFT-OUT");
+    expect(res).not.toHaveProperty("ownMemoryFilter");
+  });
+
+  it("a filter that every row passes gives the response without a filter, plus the filter and its tokens", async () => {
+    const ownMemoryFilter = { v: 1, sources: ["chan:one", "dm:two"], unlabelled: "shared" };
+    // Without the unlabelled rows whose visibility is private or absent, every own row passes.
+    const prepare = () => { for (const id of ["out-unlabelled-private", "out-unlabelled-unset"]) memoryStore.delete(id); };
+    for (const ctx of [agentCtx(ME), ADMIN]) {
+      const withoutEstimates = ({ scaffoldTokens, tokenEstimate, ...rest }: any) => rest;
+      const plain = await respond({ maxTokens: 20_000 }, ctx, prepare);
+      expect(plain.sections).toMatchObject({ soul: 1, relationships: 1, events: 1, teammate: 5, skills: 4 });
+      expect(plain.trust.length).toBeGreaterThan(5);
+      const { ownMemoryFilter: applied, ...rest } = await respond({ maxTokens: 20_000, ownMemoryFilter }, ctx, prepare);
+      expect(applied).toEqual(ownMemoryFilter);
+      expect(JSON.stringify(withoutEstimates(rest))).toBe(JSON.stringify(withoutEstimates(plain)));
+      const filterTokens = JSON.stringify({ ownMemoryFilter }).length / 4;
+      for (const estimate of ["scaffoldTokens", "tokenEstimate"]) {
+        expect(Math.abs(rest[estimate] - plain[estimate] - filterTokens), estimate).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  it("with the filter, the response equals the one in which the left-out rows do not exist", async () => {
+    const deleteLeftOut = () => { for (const id of [...memoryStore.keys()]) if (id.startsWith("out-")) memoryStore.delete(id); };
+    for (const [ctx, agentId] of [[agentCtx(ME), ME], [agentCtx(ME), undefined], [ADMIN, ME]] as const) {
+      for (const variant of VARIANTS) {
+        const body = { ...variant, agentId, abstain: true, ownMemoryFilter: FILTER };
+        const filtered = await respond(body, ctx);
+        const absent = await respond(body, ctx, deleteLeftOut);
+        const label = JSON.stringify([ctx, agentId, variant]);
+        expect(JSON.stringify(filtered), label).toBe(JSON.stringify(absent));
+        expect(JSON.stringify(filtered), label).not.toContain("LEFT-OUT");
+        expect(JSON.stringify(filtered), label).not.toContain("out-");
+        expect(filtered.ownMemoryFilter, label).toEqual(FILTER);
+      }
+    }
+  });
+
+  for (const includeTrust of [true, false]) {
+    it(`with the filter and includeTrust ${includeTrust}, the admitted own rows and all readable teammate rows are used`, async () => {
+      seedFixture();
+      const res = await run({ maxTokens: 20_000, includeTrust, ownMemoryFilter: FILTER });
+      const own = [...res.memories, ...res.predicted].map((m: any) => `${m.section}:${m.id}`).sort();
+      expect(own).toEqual([
+        "permanent:in-permanent", "permanent:in-replaced-permanent", "predicted:in-predicted", "recent:in-recent", "recent:in-replaced",
+        "recent:in-unlabelled", "relevant:in-alpha", "relevant:in-epsilon", "relevant:in-relevant", "relevant:in-relevant-unlabelled",
+        "relevant:in-theta",
+      ]);
+      expect(res.memoriesAvailable).toBe(own.length);
+      expect(res.teammateFindings.map((m: any) => m.id).sort()).toEqual([
+        "mate-delta", "mate-gamma", "mate-other", "mate-same", "mate-unlabelled",
+      ]);
+      expect(res.skills.map((s: any) => `${s.name}:${s.skillId}`)).toEqual(["alpha:in-alpha", "delta:mate-delta", "epsilon:in-epsilon", "theta:in-theta"]);
+      expect(res.skillDiagnostics.map((d: any) => `${d.name}:${d.decision}`)).toEqual(["beta:unresolved", "gamma:unresolved", "zeta:unresolved"]);
+    });
+  }
+
+  it("left-out rows take no place in the 500 rows read for recent and predicted", async () => {
+    const day = (i: number) => new Date(Date.UTC(2021, 0, 1) - i * 86_400_000).toISOString();
+    for (let i = 500; i >= 0; i--) seedMemory(`in-${i}`, { subject: i < 499 ? "other" : "topic", createdAt: day(i) });
+    // The 500th row is in the window and the 501st is not.
+    expect((await run({ currentTask: undefined })).predicted.map((m: any) => m.id)).toEqual(["in-499"]);
+    for (let i = 0; i < 500; i++) seedMemory(`out-${i}`, { subject: "topic", createdAt: RECENT });
+    const res = await run({ currentTask: undefined, ownMemoryFilter: FILTER });
+    expect(res.predicted.map((m: any) => m.id)).toEqual(["in-499"]);
+  });
+
+  it("the sources and `unlabelled` name exactly the own rows that are used", async () => {
+    for (const [sources, unlabelled, used] of [
+      [["chan:one", "dm:two"], "none", ["one", "two"]],
+      [["chan:one", "dm:two"], "shared", ["one", "two", "unlabelled-shared", "unlabelled-team"]],
+      [[" Ch:One "], "none", ["exact"]],
+      [[], "none", []],
+      [[], "shared", ["unlabelled-shared", "unlabelled-team"]],
+    ] as const) {
+      const ownMemoryFilter = { v: 1, sources, unlabelled };
+      reset();
+      shapedReads = true;
+      seedMemory("one", { source: "chan:one" });
+      seedMemory("two", { source: "dm:two" });
+      seedMemory("longer", { source: "chan:one:thread" });
+      seedMemory("trailing-space", { source: "chan:one " });
+      for (const [id, source] of [["exact", " Ch:One "], ["trimmed", "Ch:One"], ["lower-case", " ch:one "]]) seedMemory(id, { source });
+      for (const [name, visibility] of Object.entries({ shared: "shared", team: "team", empty: "", private: "private", absent: undefined })) {
+        seedMemory(`unlabelled-${name}`, { source: undefined, visibility });
+      }
+      const res = await run({ ownMemoryFilter });
+      expect(res.memories.map((m: any) => m.id).sort(), JSON.stringify(ownMemoryFilter)).toEqual([...used]);
+      expect(res.memoriesAvailable).toBe(used.length);
+      expect(res.ownMemoryFilter).toEqual(ownMemoryFilter);
+    }
+  });
+
+  // The kept row is farther from the task than every left-out row and has no word of it, or it has one
+  // word of it and no vector.
+  const FAR = { content: "kept", embedding: [1, 1, ...Array(126).fill(0)] };
+  const ONE_WORD = { content: `kept ${"other ".repeat(40)}thing`, embedding: undefined, embeddingModel: undefined };
+  for (const [mode, by, fields] of [
+    ["hybrid", "vector", FAR], ["vector-only", "vector", FAR], ["hybrid", "word", ONE_WORD], ["bm25-only", "word", ONE_WORD],
+  ] as const) {
+    it(`left-out rows take no place in the ${mode} candidates when the kept row is found by ${by}`, async () => {
+      const previousMode = process.env.FLAIR_RETRIEVAL_MODE;
+      process.env.FLAIR_RETRIEVAL_MODE = mode;
+      try {
+        for (let i = 0; i < 120; i++) seedMemory(`out-${i}`, {});
+        seedMemory("in-kept", fields);
+        const res = await run({ ownMemoryFilter: FILTER });
+        expect(res.memories.map((m: any) => `${m.section}:${m.id}`)).toEqual(["relevant:in-kept"]);
+      } finally {
+        if (previousMode === undefined) delete process.env.FLAIR_RETRIEVAL_MODE;
+        else process.env.FLAIR_RETRIEVAL_MODE = previousMode;
+      }
+    });
+  }
+
+  it("Harper gets the predicate with both limited Memory queries, and none without the filter", async () => {
+    const limited = async (body: Record<string, unknown>) => {
+      await respond(body);
+      return memoryQueries.filter((q) => "limit" in q || "vectorFilter" in q)
+        .map((q) => `${q.sort?.attribute} ${q.limit} ${typeof q.vectorFilter}`);
+    };
+    expect(await limited({})).toEqual(["createdAt 500 undefined", "embedding 100 undefined"]);
+    expect(await limited({ ownMemoryFilter: FILTER })).toEqual(["createdAt 500 function", "embedding 100 function"]);
+  });
+
+  it("the response carries the normalized filter, not the request's object", async () => {
+    const res = await run({ ownMemoryFilter: { unlabelled: "none", sources: ["b", "a"], v: 1 } });
+    expect(JSON.stringify(res.ownMemoryFilter)).toBe('{"v":1,"sources":["b","a"],"unlabelled":"none"}');
+  });
+
+  it("a malformed filter is refused with 400 before any read, and after the agent check", async () => {
+    const previousSearch = databasesMock.flair.Soul.search;
+    databasesMock.flair.Soul.search = () => { throw new Error("read"); };
+    try {
+      for (const malformed of [null, [], "chan:one", {}, { ...FILTER, extra: true }, { ...FILTER, sources: [""] }]) {
+        const res: Response = await run({ ownMemoryFilter: malformed });
+        expect(res.status, JSON.stringify(malformed)).toBe(400);
+        expect(res.headers.get("Content-Type")).toBe("application/json");
+        expect((await res.json()).error).toStartWith("ownMemoryFilter");
+        expect((await run({ agentId: "agent-b", ownMemoryFilter: malformed })).status).toBe(403);
+      }
+      await expect(run({ ownMemoryFilter: FILTER })).rejects.toThrow("read");
+    } finally {
+      databasesMock.flair.Soul.search = previousSearch;
+    }
+  });
+
+  it("with the filter, an administrator's agentId that is not a nonempty string is refused with 400", async () => {
+    for (const agentId of [7, [ME], {}, true, "", null, undefined]) {
+      const res: Response = await run({ agentId, ownMemoryFilter: FILTER }, ADMIN);
+      expect(res.status, JSON.stringify(agentId)).toBe(400);
+      expect((await res.json()).error).toContain("agentId");
+    }
+    expect(await run({ agentId: 7 }, ADMIN)).toMatchObject({ agentId: 7 });
   });
 });

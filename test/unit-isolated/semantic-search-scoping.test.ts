@@ -78,8 +78,10 @@ function matchesCondition(record: any, cond: any): boolean {
 let memoryStore: Map<string, any> = new Map();
 let pointerStore: Map<string, any>;
 let memoryGrants: any[];
+let memoryQueries: any[] = [];
 
 function memorySearchGen(query: any) {
+  memoryQueries.push(query);
   const conditions = Array.isArray(query) ? query : Array.isArray(query?.conditions) ? query.conditions : [];
   let records = Array.from(memoryStore.values());
   for (const cond of conditions) records = records.filter((r) => matchesCondition(r, cond));
@@ -146,6 +148,7 @@ function reset() {
   memoryStore = new Map();
   pointerStore = new Map();
   memoryGrants = [];
+  memoryQueries = [];
   embedInputTypeCalls = [];
 }
 
@@ -302,6 +305,9 @@ describe("SemanticSearch.post() — centralized read-scoping", () => {
       const byId = new Map(res.results.map((r: any) => [r.id, r]));
       expect(byId.get("m-identical")?._score).toBe(1);
       expect(byId.get("m-orthogonal")?._score).toBe(0);
+      // The read scope is in the conditions, so Harper gets no predicate (flair#3664).
+      const vectorQueries = memoryQueries.filter((q) => q.sort?.attribute === "embedding");
+      expect(vectorQueries.map((q) => typeof q.vectorFilter)).toEqual(["undefined"]);
     } finally {
       if (prevHybrid === undefined) delete (process.env as any).FLAIR_HYBRID_RETRIEVAL;
       else process.env.FLAIR_HYBRID_RETRIEVAL = prevHybrid;

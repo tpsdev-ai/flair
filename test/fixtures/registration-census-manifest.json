@@ -2646,6 +2646,7 @@
       "dist/resources/org-event-reserved.js": [],
       "dist/resources/org-event-write-fault.js": [],
       "dist/resources/originator-instance.js": [],
+      "dist/resources/own-memory-filter.js": [],
       "dist/resources/owner-delete-recheck.js": [],
       "dist/resources/owner-field-guard.js": [],
       "dist/resources/owner-scoped-write-policy.js": [],

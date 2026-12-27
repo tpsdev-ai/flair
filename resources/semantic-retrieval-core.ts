@@ -175,8 +175,12 @@ export interface RetrieveCandidatesParams {
    * because the caller already pushed a scoping condition down. This is the
    * exact refactor mistake ("the filter pushes down now, so the re-check is
    * redundant") that would turn a perf fix into a scope leak.
+   *
+   * A predicate that is not marked `scopableOnly` (see ReadScope.isAllowed) can
+   * refuse rows that `conditions` admits. The vector leg then also hands it to
+   * Harper, so that `limit` counts only rows it admits.
    */
-  isAllowed?: (record: any) => boolean;
+  isAllowed?: ((record: any) => boolean) & { scopableOnly?: boolean };
   /**
    * The retrieval strategy for this call. Explicit and REQUIRED — never read
    * from retrievalMode() internally, so a caller gets a deterministic mode
@@ -262,6 +266,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
 
   const passesAllowed = (record: any) => !isAllowed || isAllowed(record);
   const hnswSelect = [...select, "$distance"];
+  const vectorFilter = isAllowed && !isAllowed.scopableOnly ? { vectorFilter: isAllowed } : {};
 
   const results: RetrievalRankedRow[] = [];
   const hnswLegIds: string[] = [];
@@ -299,6 +304,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
         sort: { attribute: "embedding", target: qEmb, distance: "cosine" },
         select: hnswSelect,
         limit,
+        ...vectorFilter,
       };
       // flair#2573 slice 1: defence in depth on the vector leg. The guard's
       // verdict is the load-bearing exclusion — a non-uniform verdict makes the
@@ -638,6 +644,7 @@ export async function retrieveCandidates(params: RetrieveCandidatesParams): Prom
       sort: { attribute: "embedding", target: qEmb, distance: "cosine" },
       select: hnswSelect,
       limit,
+      ...vectorFilter,
       // flair#2573 slice 1: defence in depth on the vector leg (see the hybrid
       // sem leg above); the guard's verdict is the load-bearing exclusion.
       conditions: [...conditions, trustedVectorCondition()],
