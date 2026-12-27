@@ -92,7 +92,7 @@ async function storeWhilePending(self: any, content: any, verb: "write" | "updat
       if (denial) throw denial;
       const next = verb === "write" ? values : { ...row, ...values };
       const fixed = changedFixedField(row, next);
-      if (fixed !== undefined) throw refusal(409, "candidate_fixed", `${fixed} of a stored candidate cannot change: delete the candidate and POST a new one`, id);
+      if (fixed !== undefined) throw refusal(409, "candidate_fixed", `${fixed} of a stored candidate cannot change: reject the candidate and POST a new one`, id);
       if (nonAdmin !== undefined) {
         // Earlier `flair rem reject` sends `admin` when neither --reviewer nor FLAIR_AGENT_ID names a reviewer, also when an agent signs.
         if (values.reviewerId === "admin") values.reviewerId = nonAdmin;

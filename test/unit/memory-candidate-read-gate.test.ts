@@ -656,7 +656,7 @@ describe("MemoryCandidate PUT and PATCH store only over a pending candidate (fla
           const sent = body({ ...(verb === "put" ? full : {}), ...DECISION, [field]: value });
           if (verb === "put" && value === undefined) delete sent[field];
           const res = await write(caller, verb, sent);
-          expect([res.status, await res.json()], field).toEqual([409, { error: `${field} of a stored candidate cannot change: delete the candidate and POST a new one`, code: "candidate_fixed", id: "cand_1" }]);
+          expect([res.status, await res.json()], field).toEqual([409, { error: `${field} of a stored candidate cannot change: reject the candidate and POST a new one`, code: "candidate_fixed", id: "cand_1" }]);
           expect(candidateStore.get("cand_1")).toEqual(full);
         }
         // The same values, a null or undefined for a field that the row lacks, and the reverse are no change, also for a name that an object literal inherits.

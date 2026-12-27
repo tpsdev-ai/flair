@@ -84,7 +84,7 @@ async function seed(fields: Record<string, unknown> = {}): Promise<string> {
 }
 const theirs = { status: "rejected", reviewerId: "reviewer-a", reviewRationale: "too narrow", decidedAt: "2026-02-01T00:00:00.000Z" };
 const decision = { status: "promoted", target: "soul", reviewerId: owner.id, reviewRationale: "it holds", decidedAt: "2026-02-02T00:00:00.000Z" };
-const FIXED = "of a stored candidate cannot change: delete the candidate and POST a new one";
+const FIXED = "of a stored candidate cannot change: reject the candidate and POST a new one";
 const fixed = (id: string, field: string) => ({ status: 409, body: { error: `${field} ${FIXED}`, code: "candidate_fixed", id } });
 const absent = (id: string) => ({ status: 404, body: { error: "no candidate has this id: POST a new one to /MemoryCandidate, and the server chooses its id", code: "candidate_not_stored", id } });
 const promote = (id: string, reviewerId = "reviewer-a") => send("admin", "POST", "/PromoteMemoryCandidate", { candidateId: id, rationale: "it holds", reviewerId });
@@ -454,6 +454,14 @@ describe("flair rem reject", () => {
     expect(sent).toHaveLength(1);
   }, 90_000);
 
+  test("signed by the owner, a non-admin agent, with --reviewer admin: the owner is stored, and the output names no reviewer", async () => {
+    const id = await seed();
+    const run = await flair("rem", "reject", id, "--reason", "too narrow", "--reviewer", "admin");
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain(`✅ Candidate ${id} rejected\n`);
+    expect(await stored(id)).toMatchObject({ status: "rejected", reviewerId: owner.id });
+  }, 60_000);
+
   test("a decision stored between the command's read and its write stands; the command names it and exits 1", async () => {
     const id = await seed();
     beforeWrite = () => change(id, theirs);
@@ -461,7 +469,7 @@ describe("flair rem reject", () => {
       const run = await flair("rem", "reject", id, "--reason", "another reason", "--reviewer", "reviewer-b");
       expect(run.code, run.stderr).toBe(1);
       expect(run.stderr).toContain(refusal(id).error);
-      expect(run.stdout).not.toContain("rejected by");
+      expect(run.stdout).not.toContain("rejected");
     } finally { beforeWrite = undefined; }
     expect(await stored(id)).toMatchObject(row(id, theirs));
   }, 60_000);
