@@ -10,7 +10,7 @@
 // exception: it binds the init command's CLI helpers in this process, not
 // through the built CLI.
 
-import { afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { childOverranDeadline } from "../helpers/child-deadline.js";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
 import { harperShapedFronts, startHarperShapedInstance, type HarperShapedInstance } from "../helpers/harper-shaped-instance.ts";
+import { installFakeServiceManager, type FakeServiceManager } from "../helpers/fake-launchctl.ts";
 import { tempDir } from "../helpers/temp-dir.ts";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { Command } from "commander";
@@ -26,6 +27,14 @@ import { bindCli as bindInitCli, register as registerInit } from "../../src/comm
 
 const CHILD_DEADLINE_MS = 20_000;
 const fronts = harperShapedFronts();
+// `federation sync status` asks the service manager whether the driver is
+// loaded; the lane's tripwire refuses a call that misses a fake, so give the
+// child the shared fake first on PATH. Made per test: the helper's scratch
+// directory is swept after each test.
+let serviceManager: FakeServiceManager;
+beforeEach(() => {
+  serviceManager = installFakeServiceManager("flair-3672-service-manager-");
+});
 /** Harper-shaped instances with the ports a case names; `fronts.stopAll()` does not own these. */
 const customInstances: HarperShapedInstance[] = [];
 /** Stubs a helper started; closed after each case. */
@@ -124,6 +133,7 @@ function baseEnv(home: string, keys: string, extra: Record<string, string | unde
   }
   env.HOME = home;
   env.FLAIR_KEY_DIR = keys;
+  env.PATH = `${serviceManager.pathEntry}:${env.PATH ?? ""}`;
   for (const [k, v] of Object.entries(extra)) {
     if (v === undefined) delete env[k];
     else env[k] = v;
@@ -206,6 +216,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
         expect(first.http.seen).toEqual([]);
         expect(first.ops.seen).toEqual([]);
         expect(second.http.seen.length + second.ops.seen.length).toBeGreaterThan(0);
+        serviceManager.assertClear();
       } finally {
         scratch.cleanup();
       }
