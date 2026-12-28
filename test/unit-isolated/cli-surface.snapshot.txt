@@ -276,7 +276,7 @@ flair keys prune
       description: Directory to scan for key files (else FLAIR_KEY_DIR, ~/.flair/keys)
       attr: keysDir
     --instance <url>
-      description: Flair instance to check registration against (else FLAIR_TARGET/FLAIR_URL/config)
+      description: Flair instance to check registration against (else a typed --port, FLAIR_TARGET, FLAIR_URL, config)
       attr: instance
     --port <port>
       description: Harper HTTP port (used when --instance is not set)
@@ -3403,8 +3403,8 @@ Options:
                     would move and why)
   --keys-dir <dir>  Directory to scan for key files (else FLAIR_KEY_DIR,
                     ~/.flair/keys)
-  --instance <url>  Flair instance to check registration against (else
-                    FLAIR_TARGET/FLAIR_URL/config)
+  --instance <url>  Flair instance to check registration against (else a typed
+                    --port, FLAIR_TARGET, FLAIR_URL, config)
   --port <port>     Harper HTTP port (used when --instance is not set)
   -h, --help        display help for command
 
