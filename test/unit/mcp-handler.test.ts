@@ -2497,3 +2497,97 @@ describe("retryable data is on the resolution family's -32000 answers only", () 
     expect(body.error.data).toBeUndefined();
   });
 });
+
+describe("native-mapped: requireActivePrincipal decides the second Agent read", () => {
+  const callSearch = () =>
+    mcpHandler(
+      post(
+        {
+          jsonrpc: "2.0",
+          id: 705,
+          method: "tools/call",
+          params: { name: "memory_search", arguments: { query: "hi" } },
+        },
+        { sub: "sub-mapped" },
+      ),
+    );
+
+  async function expectNativeMappedRefusal(
+    secondKind: "surface" | null,
+    expectedMessage: string,
+    expectedReason: "surface" | "malformed",
+  ) {
+    agentGetScript = [
+      { id: "agt_mapped", kind: "agent", status: "active" },
+      { id: "agt_mapped", kind: secondKind, status: "active" },
+    ];
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await callSearch();
+      const body = await parse(res);
+      expect(res.status).toBe(200);
+      expect(body.result).toBeUndefined();
+      expect(body.error).toEqual({ code: -32001, message: expectedMessage });
+      expect(lastCall).toBeNull();
+      expect(puts).toEqual([]);
+      expect(agentReads).toBe(2);
+      expect(log.mock.calls.map((call) => String(call[0]))).toEqual([
+        "[flair] principal policy refused: layer=native-mapped " +
+          `principal="agt_mapped" reason=${expectedReason}`,
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  }
+
+  beforeEach(() => {
+    credentials = [
+      {
+        id: "cred_mapped",
+        principalId: "agt_mapped",
+        kind: "idp",
+        idpSubject: "sub-mapped",
+        status: "active",
+      },
+    ];
+  });
+
+  it("refuses a surface mapped principal at native-mapped", async () => {
+    await expectNativeMappedRefusal(
+      "surface",
+      "forbidden: surface principals are dormant; use a human or agent principal.",
+      "surface",
+    );
+  });
+
+  it("refuses a mapped principal with explicit kind: null at native-mapped", async () => {
+    await expectNativeMappedRefusal(
+      null,
+      "forbidden: the principal's stored kind is not a recognised principal kind, " +
+        "so the request was refused; an operator must correct the principal record.",
+      "malformed",
+    );
+  });
+
+  for (const [label, fields] of [
+    ["kind: agent", { kind: "agent" }],
+    ["kind: human", { kind: "human" }],
+    ["no kind", {}],
+  ] as const) {
+    it(`control: ${label} in both reads calls the tool under the mapped id`, async () => {
+      agentGetScript = [
+        { id: "agt_mapped", status: "active", ...fields },
+        { id: "agt_mapped", status: "active", ...fields },
+      ];
+      const res = await callSearch();
+      const body = await parse(res);
+      expect(res.status).toBe(200);
+      expect(body.error).toBeUndefined();
+      expect(body.result?.isError).toBe(false);
+      expect(lastCall?.resource).toBe("SemanticSearch.post");
+      expect(lastCall?.ctx.request.tpsAgent).toBe("agt_mapped");
+      expect(body.result?.structuredContent?.agentId).toBe("agt_mapped");
+      expect(agentReads).toBe(2);
+    });
+  }
+});
