@@ -4,11 +4,11 @@
 // outranks FLAIR_TARGET and FLAIR_URL: one command must not read one instance
 // and write to another. `--target` and `--url` still win over `--port`.
 //
-// Every case drives the built CLI against one or two Harper-shaped listeners, each
+// The cases drive the built CLI against one or two Harper-shaped listeners, each
 // relaying to its own stub that records what it received, so "which listener
-// got the request" is a count, not an inference. The `flair init` case is the
-// exception: it binds the init command's CLI helpers in this process, not
-// through the built CLI.
+// got the request" is a count, not an inference. The two `federation pair` cases
+// read the printed label instead. Two cases run in this process, not through the
+// built CLI: `typedPort`, and `flair init`, which binds that command's CLI helpers.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
@@ -587,6 +587,25 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
       expect(stdout).toContain("Local instance:");
     } finally {
       scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("federation pair with a FLAIR_URL that is not a local name labels the instance as Remote", async () => {
+    const other = await startStub(200, { id: "instance-a", role: "spoke" });
+    const scratch = scratchHome();
+    try {
+      // 0.0.0.0 connects to the listener on this host, and isLocalBase does not
+      // count it as local, so it stands for another machine without a network.
+      // No --token: pair ends after the label and sends nothing to the hub.
+      const { stdout } = await runCli(
+        ["federation", "pair", "http://127.0.0.1:1"],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_URL: `http://0.0.0.0:${portOf(other.url)}` }),
+        "federation pair with a FLAIR_URL that is not a local name",
+      );
+      expect(stdout).toContain("Remote instance: instance-a");
+    } finally {
+      scratch.cleanup();
+      await other.close();
     }
   }, 60_000);
 
