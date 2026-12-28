@@ -279,7 +279,7 @@ flair keys prune
       description: Flair instance to check registration against (else FLAIR_TARGET/FLAIR_URL/config)
       attr: instance
     --port <port>
-      description: Harper HTTP port (used when --instance/FLAIR_URL/FLAIR_TARGET are not set)
+      description: Harper HTTP port (used when --instance is not set)
       attr: port
 
 flair hook
@@ -3405,8 +3405,7 @@ Options:
                     ~/.flair/keys)
   --instance <url>  Flair instance to check registration against (else
                     FLAIR_TARGET/FLAIR_URL/config)
-  --port <port>     Harper HTTP port (used when
-                    --instance/FLAIR_URL/FLAIR_TARGET are not set)
+  --port <port>     Harper HTTP port (used when --instance is not set)
   -h, --help        display help for command
 
 Global Options:

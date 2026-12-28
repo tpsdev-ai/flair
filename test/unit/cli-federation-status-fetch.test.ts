@@ -80,6 +80,18 @@ describe("federationStatusUrlSetting", () => {
   test("--port is named when it produced the URL", () => {
     expect(federationStatusUrlSetting({ port: 19926 })).toBe("--port");
   });
+
+  // flair#3672: a typed --port outranks both env vars.
+  test("--port is named even when FLAIR_TARGET and FLAIR_URL are set", () => {
+    process.env.FLAIR_TARGET = "http://env-target";
+    process.env.FLAIR_URL = "http://env-url";
+    expect(federationStatusUrlSetting({ port: "19926" })).toBe("--port");
+  });
+
+  test("a --port that is not a positive number is not the setting", () => {
+    process.env.FLAIR_URL = "http://env-url";
+    expect(federationStatusUrlSetting({ port: "abc" })).toBe("FLAIR_URL");
+  });
 });
 
 describe("rewriteFederationStatusFetchFailed", () => {
