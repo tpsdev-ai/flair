@@ -152,8 +152,9 @@ A managed endpoint is HTTPS on 443 with no port. **Fabric's ops API runs on the 
 address, on any command that touches it: `init --target`, `agent add --target`, `federation token --target`.
 `--agent-id` does not accept a target with a path segment.
 
-Precedence: `--target` > `--url` > a typed `--port` > `FLAIR_TARGET` > `FLAIR_URL` > localhost. For ops:
-`--ops-target` > `FLAIR_OPS_TARGET` > derived from `--target` or a typed `--port` > localhost.
+Precedence: `--target` > `--url` > a typed `--port` > `FLAIR_TARGET` > `FLAIR_URL` > localhost. `init`, `agent add` and
+`status` read `FLAIR_TARGET` before `--port`. For ops: `--ops-target` > `FLAIR_OPS_TARGET` > derived from `--target`, else
+from a typed `--port` (`--ops-port` and `FLAIR_OPS_PORT` name another port there), else from `FLAIR_TARGET` > localhost.
 
 ## Auth
 

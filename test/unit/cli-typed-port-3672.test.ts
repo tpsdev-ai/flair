@@ -4,7 +4,7 @@
 // outranks FLAIR_TARGET and FLAIR_URL: one command must not read one instance
 // and write to another. `--target` and `--url` still win over `--port`.
 //
-// Every case drives the built CLI against two Harper-shaped listeners, each
+// Every case drives the built CLI against one or two Harper-shaped listeners, each
 // relaying to its own stub that records what it received, so "which listener
 // got the request" is a count, not an inference. The `flair init` case is the
 // exception: it binds the init command's CLI helpers in this process, not
@@ -24,6 +24,7 @@ import { tempDir } from "../helpers/temp-dir.ts";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { Command } from "commander";
 import { bindCli as bindInitCli, register as registerInit } from "../../src/commands/init.ts";
+import { typedPort } from "../../src/lib/typed-port.js";
 
 const CHILD_DEADLINE_MS = 20_000;
 const fronts = harperShapedFronts();
@@ -52,7 +53,10 @@ interface Stub {
   close: () => Promise<void>;
 }
 
-function startStub(status = 200, body: unknown = { ok: true }): Promise<Stub> {
+/** A per-request answer: an HTTP status and body, or undefined for the stub's default. */
+type Answer = (request: { method: string; path: string; json: unknown }) => { status?: number; body?: unknown } | undefined;
+
+function startStub(status = 200, body: unknown = { ok: true }, answer?: Answer): Promise<Stub> {
   const seen: Array<{ method: string; path: string }> = [];
   return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
@@ -60,8 +64,11 @@ function startStub(status = 200, body: unknown = { ok: true }): Promise<Stub> {
       req.on("data", (c) => (raw += c));
       req.on("end", () => {
         seen.push({ method: req.method ?? "", path: req.url ?? "" });
-        res.writeHead(status, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(body));
+        let json: unknown;
+        try { json = JSON.parse(raw); } catch { json = undefined; }
+        const reply = answer?.({ method: req.method ?? "", path: req.url ?? "", json });
+        res.writeHead(reply?.status ?? status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(reply?.body ?? body));
       });
     });
     server.once("error", reject);
@@ -178,9 +185,9 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
   }
 
   /** An instance whose ops port is not `httpPort - 1`, both listened on by one process. */
-  async function instanceWithDistinctOps(body: unknown = { results: [], peers: [], id: "instance-a" }) {
+  async function instanceWithDistinctOps(body: unknown = { results: [], peers: [], id: "instance-a" }, answer?: Answer) {
     for (let attempt = 0; attempt < 10; attempt++) {
-      const http = await startStub(200, body);
+      const http = await startStub(200, body, answer);
       const ops = await startStub(200, body);
       const started = await startHarperShapedInstance(tempDir("flair-3672-inst-"), {}, http.url, ops.url);
       if (started.opsPort !== started.httpPort - 1) {
@@ -200,6 +207,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     { name: "federation reachability", args: ["federation", "reachability"] },
     { name: "federation sync status", args: ["federation", "sync", "status"] },
     { name: "federation sync", args: ["federation", "sync"] },
+    { name: "federation verify", args: ["federation", "verify", "--agent", "agent-a", "--wait", "0"] },
   ];
   for (const c of federationCases) {
     it(`${c.name} with FLAIR_URL names the --port instance, not the FLAIR_URL one`, async () => {
@@ -407,19 +415,29 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("--ops-port with --port names the given operations port", async () => {
+  it("--ops-port, FLAIR_OPS_PORT, --ops-target and FLAIR_OPS_TARGET each name the operations port of a typed --port", async () => {
     const second = await instanceWithDistinctOps({ results: [], id: "instance-b" });
-    const scratch = scratchHome();
-    try {
-      const { stderr } = await runCli(
-        ["federation", "instance", "list", "--admin-pass", "fixture-admin", "--port", String(second.httpPort), "--ops-port", String(second.opsPort)],
-        baseEnv(scratch.home, scratch.keys, {}),
-        "instance list with --port and --ops-port",
-      );
-      expect(stderr).not.toContain("unproven_local_instance");
-      expect(second.ops.seen.length).toBeGreaterThan(0);
-    } finally {
-      scratch.cleanup();
+    const opsUrl = `http://127.0.0.1:${second.opsPort}`;
+    const rows: Array<{ name: string; args: string[]; env: Record<string, string> }> = [
+      { name: "--ops-port", args: ["--ops-port", String(second.opsPort)], env: {} },
+      { name: "FLAIR_OPS_PORT", args: [], env: { FLAIR_OPS_PORT: String(second.opsPort) } },
+      { name: "--ops-target", args: ["--ops-target", opsUrl], env: {} },
+      { name: "FLAIR_OPS_TARGET", args: [], env: { FLAIR_OPS_TARGET: opsUrl } },
+    ];
+    for (const row of rows) {
+      const scratch = scratchHome();
+      try {
+        const before = second.ops.seen.length;
+        const { stderr } = await runCli(
+          ["federation", "instance", "list", "--admin-pass", "fixture-admin", "--port", String(second.httpPort), ...row.args],
+          baseEnv(scratch.home, scratch.keys, row.env),
+          `instance list with --port and ${row.name}`,
+        );
+        expect(stderr).not.toContain("unproven_local_instance");
+        expect(second.ops.seen.length).toBeGreaterThan(before);
+      } finally {
+        scratch.cleanup();
+      }
     }
   }, 60_000);
 
@@ -461,6 +479,31 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
+  it("--port abc with FLAIR_TARGET set leaves the work on the FLAIR_TARGET instance", async () => {
+    const first = await instance();
+    const rows: Array<{ name: string; args: string[]; listener: "http" | "ops" }> = [
+      { name: "federation prune", args: ["federation", "prune"], listener: "http" },
+      { name: "federation instance list", args: ["federation", "instance", "list", "--admin-pass", "fixture-admin"], listener: "ops" },
+    ];
+    for (const row of rows) {
+      const scratch = scratchHome();
+      try {
+        const httpBefore = first.http.seen.length;
+        const opsBefore = first.ops.seen.length;
+        const { stderr } = await runCli(
+          [...row.args, "--port", "abc"],
+          baseEnv(scratch.home, scratch.keys, { FLAIR_TARGET: first.url }),
+          `${row.name} with --port abc over FLAIR_TARGET`,
+        );
+        expect(stderr).not.toContain("unproven_local_instance");
+        if (row.listener === "http") expect(first.http.seen.length).toBeGreaterThan(httpBefore);
+        else expect(first.ops.seen.length).toBeGreaterThan(opsBefore);
+      } finally {
+        scratch.cleanup();
+      }
+    }
+  }, 60_000);
+
   it("federation instance list --target with --port reads the --target instance", async () => {
     const first = await instance();
     const second = await instance({ results: [], id: "instance-b" });
@@ -497,25 +540,71 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("flair import with FLAIR_TARGET set and --port typed reaches neither FLAIR_TARGET listener", async () => {
+  it("flair import with --port and --ops-port sends nothing to the FLAIR_TARGET instance", async () => {
     const first = await instance();
-    const second = await instance({ results: [], id: "instance-b" });
+    // The prepare read is answered so the command reaches the stored-row read
+    // on the operations address; a 409 for the insert ends it there.
+    const second = await instanceWithDistinctOps({ results: [], id: "instance-b" }, ({ path, json }) => {
+      if (path !== "/AgentAdminMutation") return undefined;
+      const command = json as { op?: string; for?: string; id?: string } | undefined;
+      if (command?.op === "prepare") {
+        return { body: { op: "prepare", for: command.for, id: command.id, protocol: 1, mode: "ordinary", version: null } };
+      }
+      if (command?.op === "insertAgent") return { status: 409, body: { error: "agent_already_exists" } };
+      return undefined;
+    });
     const scratch = scratchHome();
     try {
       const exportPath = join(scratch.home, "export.json");
       writeFileSync(exportPath, JSON.stringify({ type: "agent-export", agent: { id: "imported-a" }, souls: [], memories: [] }));
-      await runCli(
-        ["import", exportPath, "--admin-pass", "fixture-admin", "--keys-dir", join(scratch.home, "import-keys"), "--port", String(second.httpPort)],
+      const { stderr } = await runCli(
+        ["import", exportPath, "--admin-pass", "fixture-admin", "--keys-dir", join(scratch.home, "import-keys"), "--port", String(second.httpPort), "--ops-port", String(second.opsPort)],
         baseEnv(scratch.home, scratch.keys, { FLAIR_TARGET: first.url }),
-        "import with --port over FLAIR_TARGET",
+        "import with --port and --ops-port over FLAIR_TARGET",
       );
+      expect(stderr).not.toContain("unproven_local_instance");
       expect(first.http.seen).toEqual([]);
       expect(first.ops.seen).toEqual([]);
       expect(second.http.seen.length).toBeGreaterThan(0);
+      expect(second.ops.seen.length).toBeGreaterThan(0);
     } finally {
       scratch.cleanup();
     }
   }, 60_000);
+
+  it("federation pair with FLAIR_TARGET and --port labels the instance it contacts as Local", async () => {
+    const second = await instance({ results: [], peers: [], id: "instance-b" });
+    const hub = await startStub();
+    const hubUrl = hub.url;
+    await hub.close();
+    const scratch = scratchHome();
+    try {
+      const { stdout } = await runCli(
+        ["federation", "pair", hubUrl, "--admin-pass", "fixture-admin", "--port", String(second.httpPort)],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_TARGET: "http://192.0.2.1:19926" }),
+        "federation pair with --port over FLAIR_TARGET",
+      );
+      expect(stdout).toContain("Local instance:");
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("typedPort: a positive number in either form, null for every other value", () => {
+    const rows: Array<[unknown, number | null]> = [
+      [undefined, null],
+      [null, null],
+      ["", null],
+      ["abc", null],
+      ["0", null],
+      ["-1", null],
+      ["29926", 29926],
+      [29926, 29926],
+    ];
+    for (const [port, expected] of rows) {
+      expect([port, typedPort({ port } as never)]).toEqual([port, expected]);
+    }
+  });
 
   it("flair init hands resolveTarget no typed port, so FLAIR_TARGET still names a remote install", async () => {
     const savedTarget = process.env.FLAIR_TARGET;

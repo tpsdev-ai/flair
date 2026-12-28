@@ -1,2 +1,2 @@
-- **A typed `--port` now names the instance, also when `FLAIR_TARGET` or `FLAIR_URL` is set.** ([#3672](https://github.com/tpsdev-ai/flair/issues/3672))
-  Scripts that set `FLAIR_URL` or `FLAIR_TARGET` and also pass `--port` now reach the `--port` instance, for its HTTP and operations address; `--target` and `--url` still win over `--port`.
+- **A typed `--port` now wins over `FLAIR_TARGET` and `FLAIR_URL` in `flair search`, `flair bootstrap`, `flair federation`, `flair import` and the other commands that share their address order.** ([#3672](https://github.com/tpsdev-ai/flair/issues/3672))
+ A script that sets one of these variables and also passes `--port` to such a command now reaches the instance on that port. `flair init`, `flair agent add` and `flair status` still read the variables first.
