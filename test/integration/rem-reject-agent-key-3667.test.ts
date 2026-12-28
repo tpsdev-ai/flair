@@ -94,7 +94,7 @@ describe("flair rem reject", () => {
       expect(run.status, run.stderr).toBe(0);
       expect(run.stored).toEqual(["rejected", reviewer]);
       expect(run.writers).toEqual([harper.admin.username, writer === agent ? "flair-agent" : harper.admin.username]);
-      expect(run.stdout).toContain(`rejected by ${reviewer}`);
+      expect(run.stdout).toMatch(/^✅ Candidate \S+ rejected\n/);
       expect(run.stderr.includes("refusing to send the admin credential")).toBe(name.endsWith("refuses to send"));
     }, 60_000);
   }

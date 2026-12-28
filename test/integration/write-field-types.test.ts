@@ -471,6 +471,7 @@ describe("what Flair's own clients send is stored", () => {
   }
 
   for (const [table, { key = "id", verbs = ["POST", "PUT", "PATCH"], writer: who = owner }] of Object.entries(tables)) {
+    if (table === "MemoryCandidate") continue; // below: a PUT creates none, and its list is fixed (flair#3666)
     test(`${table}: a body with the right types, the stored row sent back whole, and a list where one is declared`, async () => {
       const id = idFor(table, owner.id);
       if (verbs.includes("PUT")) await written(who, "PUT", table, id, body(table, id));
@@ -489,6 +490,17 @@ describe("what Flair's own clients send is stored", () => {
       if (table === "Presence") expect(await written("admin", "PATCH", table, id, { lastHeartbeatAt: "1790000000001" })).toMatchObject({ lastHeartbeatAt: 1_790_000_000_001 });
     }, 60_000);
   }
+
+  test("MemoryCandidate: a body with the right types, with each list, and the stored row sent back whole", async () => {
+    const { id: _, ...fields } = body("MemoryCandidate", "posted");
+    for (const sourceMemoryIds of [["m1", "m2"], ["m1", null], [], null]) {
+      const posted = await send(owner, "POST", "/MemoryCandidate", { ...fields, sourceMemoryIds });
+      expect(posted.status, JSON.stringify(posted.body)).toBe(201);
+      const row = await stored("MemoryCandidate", posted.body.id ?? posted.body);
+      expect(row).toMatchObject({ ...fields, sourceMemoryIds });
+      for (const method of ["PUT", "PATCH"]) expect(await written("admin", method, "MemoryCandidate", row!.id, row!)).toEqual(row!);
+    }
+  }, 60_000);
 
   test("Memory: `meta` with an object, a vector or null, metadata as a text, and the fields that the server takes out of the body", async () => {
     const id = idFor("Memory", owner.id);

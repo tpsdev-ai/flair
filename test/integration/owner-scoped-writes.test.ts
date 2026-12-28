@@ -177,8 +177,8 @@ const SPECS: TableSpec[] = [
     row: (id, o) => ({ id, agentId: o, platform: "slack", username: "orig", createdAt: NOW }) },
   { table: "Asset", pk: "id", mut: "memoryId", ownerPatchable: true, idFor: (n) => `osw-asset-${n}`,
     row: (id, o) => ({ id, agentId: o, memoryId: "orig", contentType: "image/png", createdAt: NOW }) },
-  { table: "MemoryCandidate", pk: "id", mut: "claim", ownerPatchable: true, idFor: (n) => `osw-cand-${n}`,
-    row: (id, o) => ({ id, agentId: o, claim: "orig", generatedAt: NOW, status: "pending", createdAt: NOW }) },
+  { table: "MemoryCandidate", pk: "id", mut: "reviewRationale", ownerPatchable: true, idFor: (n) => `osw-cand-${n}`,
+    row: (id, o) => ({ id, agentId: o, claim: "c", reviewRationale: "orig", generatedAt: NOW, status: "pending", createdAt: NOW }) },
   { table: "MemoryGrant", pk: "id", mut: "scope", ownerPatchable: true, idFor: (n) => `osw-grant-${n}`,
     row: (id, o) => ({ id, ownerId: o, granteeId: o, scope: "orig", createdAt: NOW }) },
   { table: "MemoryUsage", pk: "id", mut: "attribution", ownerPatchable: false, idFor: (n, o) => `${o}:osw-use${n}`,
@@ -336,7 +336,9 @@ describe("owner-scoped writes: non-admin addressed writes and collection PUT/PAT
             const path = r.path.replace(/\.(\w+)$/, "-$1");
             expect(path).not.toBe(r.path);
             const noRow = await send(caller, r.method, path, r.body);
-            expect([res.status, text.replaceAll(r.path, "<path>")]).toEqual([noRow.status, (await noRow.text()).replaceAll(path, "<path>")]);
+            // An answer may name the path or the id.
+            const unnamed = (answer: string, at: string) => answer.replaceAll(at, "<path>").replaceAll(decodeURIComponent(at.split("/").pop()!), "<id>");
+            expect([res.status, unnamed(text, r.path)]).toEqual([noRow.status, unnamed(await noRow.text(), path)]);
           } else {
             expect(res.status, `${r.method} ${r.path} returned ${res.status}: ${text.slice(0, 200)}`).toBe(403);
             expect(JSON.parse(text), `${r.method} ${r.path} answered with a different refusal`)

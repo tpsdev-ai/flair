@@ -215,7 +215,7 @@ describe("flair#3597 — the server's answer to a decision", () => {
     const r = await runAgainstListener(REJECT, "", { status: 409, body: refusal });
     expect(r.code, r.detail).toBe(1);
     expect(r.stderr, r.detail).toContain(sentence);
-    expect(r.stdout, r.detail).not.toContain("rejected by");
+    expect(r.stdout, r.detail).not.toContain("rejected");
     expect(listener.decisions).toEqual([{ status: "rejected", reviewerId: "admin", reviewRationale: "reason-a", decidedAt }]);
   }, 30_000);
 
@@ -234,7 +234,7 @@ describe("flair#3597 — the server's answer to a decision", () => {
       expect(r.stderr, r.detail).toContain("Error: HTTP 503: write_outcome_unknown");
       expect(r.stderr, r.detail).not.toContain("Unknown outcome");
       expect(r.stderr.includes(SOUL_STAYS), r.detail).toBe(args === PROMOTE_TO_SOUL);
-      expect(r.stdout, r.detail).not.toMatch(/marked promoted|rejected by/);
+      expect(r.stdout, r.detail).not.toMatch(/marked promoted|rejected/);
       expect(listener.seen.filter((l) => l === CANDIDATE_PATCH), r.detail).toHaveLength(1);
     }, 30_000);
   }
@@ -280,7 +280,7 @@ describe("flair#3667 — the Authorization header and the reviewer of a decision
         expect(r.code, r.detail).toBe(0);
         expect(listener.writes, r.detail).toEqual([...before, `${CANDIDATE_PATCH} as ${caller}`]);
         expect(listener.decisions).toEqual([expect.objectContaining({ reviewerId })]);
-        expect(r.stdout, r.detail).toMatch(name === "rem reject" ? `rejected by ${reviewerId}\n` : `reviewer=${reviewerId}\n`);
+        expect(r.stdout, r.detail).toMatch(name === "rem reject" ? /^✅ Candidate \S+ rejected\n/ : `reviewer=${reviewerId}\n`);
       }, 30_000);
     }
 

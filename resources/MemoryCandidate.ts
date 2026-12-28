@@ -1,4 +1,5 @@
 import { databases } from "harper";
+import { isDeepStrictEqual } from "node:util";
 import { resolveAgentAuth } from "./agent-auth.js";
 import { guardOwnerFieldImmutable } from "./owner-field-guard.js";
 import { guardAuthorityFields } from "./authority-field-guard.js";
@@ -40,22 +41,35 @@ const memoryCandidateByIdReadGate = makeByIdReadGate(memoryCandidateReadScope);
 // prototype method below, never a class-field assignment.
 const memoryCandidateAuthGate = makeAuthGate();
 
+const refusal = (status: number, code: string, error: string, id?: string) =>
+  new Response(JSON.stringify({ error, code, id }), { status, headers: { "content-type": "application/json" } });
+
 /** 409: the stored candidate is no longer pending. The sentence names its decision. */
 export function notPending({ id, status, target, reviewerId, decidedAt }: any): Response {
   const decision = [status, status === "promoted" && target && `to ${target}`, reviewerId && `by ${reviewerId}`, decidedAt && `at ${decidedAt}`];
-  const error = `candidate is not pending: ${decision.filter(Boolean).join(" ")}`;
-  return new Response(JSON.stringify({ error, code: "candidate_not_pending", id }), { status: 409, headers: { "content-type": "application/json" } });
+  return refusal(409, "candidate_not_pending", `candidate is not pending: ${decision.filter(Boolean).join(" ")}`, id);
+}
+
+/** The fields of a stored candidate that a PUT or PATCH can change (flair#3666). Every other field is fixed, an undeclared one too. */
+const DECISION_FIELDS = ["status", "target", "reviewerId", "reviewRationale", "decidedAt"];
+
+/** The first fixed field in which `next`, the row that a write would leave, differs from the stored `row`. A null equals an absent field. */
+function changedFixedField(row: any, next: any): string | undefined {
+  const own = (object: any, field: string) => (Object.hasOwn(object, field) ? object[field] ?? null : null);
+  return Object.keys({ ...row, ...next }).find((field) => !DECISION_FIELDS.includes(field) && !isDeepStrictEqual(own(next, field), own(row, field)));
 }
 
 /**
  * Store the row of a PUT ("write") or the fields of a PATCH ("update"). The
  * checks run on the row that the commit replaces (flair#3597): for a non-admin
  * agent that it owns the row and that the content does not change the owner, then
- * for every caller that the row is still pending. When another write changes that
- * row before the commit, they run again on the new one, in at most three
- * attempts; after the third the answer is 409 `stored_row_changed`. When the
- * stored row does not show the write right after its commit, the answer is 503
- * `write_outcome_unknown` and the write, which can be stored, is not repeated.
+ * for every caller that the row exists, is still pending and keeps every field but
+ * its decision (flair#3666). A non-admin agent that moves the candidate out of
+ * `pending` is stored as the reviewer. When another write changes that row before the commit, they run
+ * again on the new one, in at most three attempts; after the third the answer is
+ * 409 `stored_row_changed`. When the stored row does not show the write right after
+ * its commit, the answer is 503 `write_outcome_unknown` and the write, which can be
+ * stored, is not repeated.
  * Refusals are thrown: Harper counts an element of a list PUT that returns one as
  * stored. Each element has a transaction of its own. `ctx.user` is the user that
  * Harper's audit log names.
@@ -71,12 +85,23 @@ async function storeWhilePending(self: any, content: any, verb: "write" | "updat
     await writeBackCommittedRow((databases as any).flair.MemoryCandidate, id, async (row) => {
       if (nonAdmin !== undefined && isForbiddenOwnerMutation(row, "agentId", nonAdmin)) throw ownerMutationRefusal("MemoryCandidate");
       if (nonAdmin !== undefined && isForbiddenOwnerFieldChange(row, content, "agentId", nonAdmin)) throw FORBIDDEN("forbidden: the owner of a record cannot be changed");
-      if (!row && verb === "update") throw NOT_FOUND();
-      if (row && row.status !== "pending") throw notPending(row);
+      if (!row) throw verb === "update" ? NOT_FOUND() : refusal(404, "candidate_not_stored", "no candidate has this id: POST a new one to /MemoryCandidate, and the server chooses its id", id);
+      if (row.status !== "pending") throw notPending(row);
       const values = { ...content, id };
       const denial = await guardAuthorityFields(() => row, values, "MemoryCandidate");
       if (denial) throw denial;
-      return verb === "write" ? { idempotent: true, write: values } : { idempotent: true, update: values };
+      const next = verb === "write" ? values : { ...row, ...values };
+      const fixed = changedFixedField(row, next);
+      if (fixed !== undefined) throw refusal(409, "candidate_fixed", `${fixed} of a stored candidate cannot change: reject the candidate and POST a new one`, id);
+      if (nonAdmin !== undefined) {
+        // Earlier `flair rem reject` sends `admin` when neither --reviewer nor FLAIR_AGENT_ID names a reviewer, also when an agent signs.
+        if (values.reviewerId === "admin") values.reviewerId = nonAdmin;
+        if (values.reviewerId != null && values.reviewerId !== nonAdmin) throw refusal(403, "reviewer_not_caller", `reviewerId names the agent that sends the decision: leave it out or send ${nonAdmin}`, id);
+        if (next.status !== "pending") values.reviewerId = nonAdmin;
+      }
+      if (verb === "write") return { idempotent: true, write: values };
+      // Harper can apply a value such as { __op__: "add", value: 1 } in an update as an operation, so an update names only the decision.
+      return { idempotent: true, update: Object.fromEntries(Object.entries(values).filter(([field]) => DECISION_FIELDS.includes(field))) };
     }, { ctx: { user: ctx?.user }, label: "MemoryCandidate", refuseChangedAtCommit: true, onUnconfirmed: () => { throw writeOutcomeUnknownResponse(); } });
   } catch (err) {
     throw err instanceof WriteBackConflictError ? storedRowChangedRefusal("MemoryCandidate") : err;
@@ -154,8 +179,9 @@ export async function storePromotion(
  * may create/modify only their OWN candidates (`agentId` no-forge
  * attribution, "validate-truthy" — present+mismatched agentId is rejected,
  * absent passes through, matching Memory.post()/put()'s exact idiom for the
- * same single-owner-field shape) and may delete only their own candidates
- * (mirrors MemoryGrant.ts's delete() ownership check). Internal calls (the
+ * same single-owner-field shape), and may delete only their own candidates
+ * (mirrors MemoryGrant.ts's delete() ownership check). Whoever sends it, a PUT
+ * or PATCH changes only the decision (flair#3666). Internal calls (the
  * FLAIR-NIGHTLY-REM staging writer — resources/MemoryReflect.ts's
  * `databases.flair.MemoryCandidate.put(row)` — and resources/health.ts's
  * pending-count read) and admin agents pass the ownership checks of every
@@ -218,6 +244,7 @@ export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
   }
 
   /**
+   * Stages a pending candidate under an id that the server chooses (flair#3666).
    * No shipped CLI path calls POST today (the FLAIR-NIGHTLY-REM staging
    * writer uses an internal `.put()`, not `.post()` — see MemoryReflect.ts).
    * Guarded anyway, on the same "don't leave any exported verb unguarded"
@@ -235,6 +262,11 @@ export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
 
     const attr = stampAttribution(auth, content, RECORD_TYPES.MemoryCandidate.ownerField, RECORD_TYPES.MemoryCandidate.attribution.post, "forbidden: cannot stage a memory candidate for another agent");
     if (attr.denied) return attr.denied;
+
+    // A POST with an id (in the body, or in the path as `/<id>/`) or a decision is refused; `status: "pending"` is not a decision (flair#3666).
+    if (content.id != null || (this as any).getId?.()) return refusal(400, "candidate_id_not_accepted", "id of a new candidate is chosen by the server: leave it out");
+    const decided = DECISION_FIELDS.find((field) => content[field] != null && !(field === "status" && content.status === "pending"));
+    if (decided) return refusal(400, "candidate_already_decided", `${decided} is part of a decision: POST a pending candidate, then PATCH it`);
 
     return super.post(content);
   }
@@ -268,7 +300,7 @@ export class MemoryCandidate extends (databases as any).flair.MemoryCandidate {
   }
 
   /**
-   * No shipped CLI path calls DELETE today. Guarded on the same discipline
+   * `flair rem restore` (src/rem/restore.ts) calls DELETE. Guarded on the same discipline
    * as post() above — mirrors MemoryGrant.ts's delete(): owner-only,
    * admin/internal unfiltered, a genuinely-missing id is a clean no-op
    * super.delete() rather than a FORBIDDEN (no existence oracle).

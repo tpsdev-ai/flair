@@ -1165,7 +1165,7 @@ export function register(program: Command): void {
 
         const decidedAt = new Date().toISOString();
         await storeDecision(candidateId, { status: "rejected", reviewerId, reviewRationale: opts.reason, decidedAt }, signer);
-        console.log(`✅ Candidate ${candidateId} rejected by ${reviewerId}`);
+        console.log(`✅ Candidate ${candidateId} rejected`);
         console.log(`   Reason: ${opts.reason}`);
       } catch (err: any) {
         if (err instanceof ApiRequestOutcomeUnknown) exitUnknownOutcome(err);
