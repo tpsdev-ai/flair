@@ -1,2 +1,2 @@
-- **A typed `--port` now outranks `FLAIR_TARGET` and `FLAIR_URL` on every command that takes its address from the shared base-URL resolver.** ([#3672](https://github.com/tpsdev-ai/flair/issues/3672))
-  Scripts that set `FLAIR_URL` or `FLAIR_TARGET` and also pass `--port` now reach the `--port` instance; `--target` and `--url` still win over `--port`. `flair init` is unchanged: there `FLAIR_TARGET` still names the install on another machine.
+- **A typed `--port` now names the instance, also when `FLAIR_TARGET` or `FLAIR_URL` is set.** ([#3672](https://github.com/tpsdev-ai/flair/issues/3672))
+  Scripts that set `FLAIR_URL` or `FLAIR_TARGET` and also pass `--port` now reach the `--port` instance, for its HTTP and operations address; `--target` and `--url` still win over `--port`.

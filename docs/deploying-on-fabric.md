@@ -153,7 +153,7 @@ address, on any command that touches it: `init --target`, `agent add --target`, 
 `--agent-id` does not accept a target with a path segment.
 
 Precedence: `--target` > `--url` > a typed `--port` > `FLAIR_TARGET` > `FLAIR_URL` > localhost. For ops:
-`--ops-target` > `FLAIR_OPS_TARGET` > derived > localhost.
+`--ops-target` > `FLAIR_OPS_TARGET` > derived from `--target` or a typed `--port` > localhost.
 
 ## Auth
 

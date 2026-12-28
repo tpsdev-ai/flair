@@ -6,7 +6,9 @@
 //
 // Every case drives the built CLI against two Harper-shaped listeners, each
 // relaying to its own stub that records what it received, so "which listener
-// got the request" is a count, not an inference.
+// got the request" is a count, not an inference. The `flair init` case is the
+// exception: it binds the init command's CLI helpers in this process, not
+// through the built CLI.
 
 import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
@@ -16,14 +18,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { childOverranDeadline } from "../helpers/child-deadline.js";
 import { ensureCliBuild } from "../helpers/build-cli-once.js";
-import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
+import { harperShapedFronts, startHarperShapedInstance, type HarperShapedInstance } from "../helpers/harper-shaped-instance.ts";
+import { tempDir } from "../helpers/temp-dir.ts";
 import { nodeBin } from "../helpers/node-runtime.js";
 import { Command } from "commander";
 import { bindCli as bindInitCli, register as registerInit } from "../../src/commands/init.ts";
 
 const CHILD_DEADLINE_MS = 20_000;
 const fronts = harperShapedFronts();
-afterEach(() => fronts.stopAll());
+/** Harper-shaped instances with the ports a case names; `fronts.stopAll()` does not own these. */
+const customInstances: HarperShapedInstance[] = [];
+/** Stubs a helper started; closed after each case. */
+const helperStubs: Stub[] = [];
+afterEach(async () => {
+  await fronts.stopAll();
+  while (customInstances.length > 0) await customInstances.pop()!.stop();
+  while (helperStubs.length > 0) await helperStubs.pop()!.close();
+});
 
 interface Stub {
   server: Server;
@@ -146,6 +157,79 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
       },
     };
   }
+
+  /** One instance: an HTTP front and an ops front, each relaying to a stub that records what it received. */
+  async function instance(body: unknown = { results: [], peers: [], id: "instance-a" }) {
+    const http = await startStub(200, body);
+    const ops = await startStub(200, body);
+    helperStubs.push(http, ops);
+    const front = await fronts.pair(http.url, ops.url);
+    return { http, ops, url: front.url, httpPort: portOf(front.url) };
+  }
+
+  /** An instance whose ops port is not `httpPort - 1`, both listened on by one process. */
+  async function instanceWithDistinctOps(body: unknown = { results: [], peers: [], id: "instance-a" }) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const http = await startStub(200, body);
+      const ops = await startStub(200, body);
+      const started = await startHarperShapedInstance(tempDir("flair-3672-inst-"), {}, http.url, ops.url);
+      if (started.opsPort !== started.httpPort - 1) {
+        customInstances.push(started);
+        helperStubs.push(http, ops);
+        return { http, ops, url: `http://127.0.0.1:${started.httpPort}`, httpPort: started.httpPort, opsPort: started.opsPort };
+      }
+      await started.stop();
+      await http.close();
+      await ops.close();
+    }
+    throw new Error("no ephemeral port pair with an ops port other than http - 1 in 10 attempts");
+  }
+
+  const federationCases: Array<{ name: string; args: string[] }> = [
+    { name: "federation prune", args: ["federation", "prune"] },
+    { name: "federation reachability", args: ["federation", "reachability"] },
+    { name: "federation sync status", args: ["federation", "sync", "status"] },
+    { name: "federation sync", args: ["federation", "sync"] },
+  ];
+  for (const c of federationCases) {
+    it(`${c.name} with FLAIR_URL names the --port instance, not the FLAIR_URL one`, async () => {
+      const first = await instance();
+      const second = await instance();
+      const scratch = scratchHome();
+      try {
+        const { stderr } = await runCli(
+          [...c.args, "--port", String(second.httpPort)],
+          baseEnv(scratch.home, scratch.keys, { FLAIR_URL: first.url }),
+          `${c.name} with --port over FLAIR_URL`,
+        );
+        expect(stderr).not.toContain("unproven_local_instance");
+        expect(first.http.seen).toEqual([]);
+        expect(first.ops.seen).toEqual([]);
+        expect(second.http.seen.length + second.ops.seen.length).toBeGreaterThan(0);
+      } finally {
+        scratch.cleanup();
+      }
+    }, 60_000);
+  }
+
+  it("federation prune with FLAIR_TARGET names the --port instance", async () => {
+    const first = await instance();
+    const second = await instance();
+    const scratch = scratchHome();
+    try {
+      const { stderr } = await runCli(
+        ["federation", "prune", "--port", String(second.httpPort)],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_TARGET: first.url }),
+        "federation prune with --port over FLAIR_TARGET",
+      );
+      expect(stderr).not.toContain("unproven_local_instance");
+      expect(first.http.seen).toEqual([]);
+      expect(first.ops.seen).toEqual([]);
+      expect(second.http.seen.length).toBeGreaterThan(0);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
 
   it("a read names the --port instance, not the FLAIR_URL one", async () => {
     const { first, second, firstUrl, secondPort, stop } = await twoInstances();
@@ -270,6 +354,155 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
       await firstOps.close();
       await secondHttp.close();
       await secondOps.close();
+    }
+  }, 60_000);
+
+  it("federation instance list --port reads the second instance's operations port, not the config's", async () => {
+    const first = await instance();
+    const second = await instance({ results: [], id: "instance-b" });
+    const scratch = scratchHome();
+    try {
+      mkdirSync(join(scratch.home, ".flair"), { recursive: true });
+      writeFileSync(join(scratch.home, ".flair", "config.yaml"), `# Flair configuration\nport: ${first.httpPort}\nopsPort: 19999\n`);
+      const { stderr } = await runCli(
+        ["federation", "instance", "list", "--admin-pass", "fixture-admin", "--port", String(second.httpPort)],
+        baseEnv(scratch.home, scratch.keys, {}),
+        "instance list with config from another instance",
+      );
+      expect(stderr).not.toContain("unproven_local_instance");
+      expect(first.http.seen).toEqual([]);
+      expect(first.ops.seen).toEqual([]);
+      expect(second.ops.seen.length).toBeGreaterThan(0);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("federation instance list --port uses the ops port recorded with that http port", async () => {
+    const second = await instanceWithDistinctOps({ results: [], id: "instance-b" });
+    const scratch = scratchHome();
+    try {
+      mkdirSync(join(scratch.home, ".flair"), { recursive: true });
+      writeFileSync(join(scratch.home, ".flair", "config.yaml"), `# Flair configuration\nport: ${second.httpPort}\nopsPort: ${second.opsPort}\n`);
+      const { stderr } = await runCli(
+        ["federation", "instance", "list", "--admin-pass", "fixture-admin", "--port", String(second.httpPort)],
+        baseEnv(scratch.home, scratch.keys, {}),
+        "instance list with a recorded ops port",
+      );
+      expect(stderr).not.toContain("unproven_local_instance");
+      expect(second.ops.seen.length).toBeGreaterThan(0);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("--ops-port with --port names the given operations port", async () => {
+    const second = await instanceWithDistinctOps({ results: [], id: "instance-b" });
+    const scratch = scratchHome();
+    try {
+      const { stderr } = await runCli(
+        ["federation", "instance", "list", "--admin-pass", "fixture-admin", "--port", String(second.httpPort), "--ops-port", String(second.opsPort)],
+        baseEnv(scratch.home, scratch.keys, {}),
+        "instance list with --port and --ops-port",
+      );
+      expect(stderr).not.toContain("unproven_local_instance");
+      expect(second.ops.seen.length).toBeGreaterThan(0);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("--url with --port gives the request to --url", async () => {
+    const first = await instance();
+    const second = await instance();
+    const scratch = scratchHome();
+    try {
+      const { code, stderr } = await runCli(
+        ["search", "coffee", "--agent", "agent-a", "--url", first.url, "--port", String(second.httpPort)],
+        baseEnv(scratch.home, scratch.keys, {}),
+        "search with --url and --port",
+      );
+      expect(stderr).toBe("");
+      expect(code).toBe(0);
+      expect(first.http.seen.length).toBe(1);
+      expect(second.http.seen).toEqual([]);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("--port abc with FLAIR_URL set leaves the read on FLAIR_URL", async () => {
+    const first = await instance();
+    const second = await instance();
+    const scratch = scratchHome();
+    try {
+      const { code, stderr } = await runCli(
+        ["search", "coffee", "--agent", "agent-a", "--port", "abc"],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_URL: first.url }),
+        "search with --port abc",
+      );
+      expect(stderr).toBe("");
+      expect(code).toBe(0);
+      expect(first.http.seen.length).toBe(1);
+      expect(second.http.seen).toEqual([]);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("federation instance list --target with --port reads the --target instance", async () => {
+    const first = await instance();
+    const second = await instance({ results: [], id: "instance-b" });
+    const scratch = scratchHome();
+    try {
+      const { stderr } = await runCli(
+        ["federation", "instance", "list", "--admin-pass", "fixture-admin", "--target", first.url, "--port", String(second.httpPort)],
+        baseEnv(scratch.home, scratch.keys, {}),
+        "instance list with --target and --port",
+      );
+      expect(stderr).not.toContain("unproven_local_instance");
+      expect(first.ops.seen.length).toBeGreaterThan(0);
+      expect(second.ops.seen).toEqual([]);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("federation instance list reads FLAIR_TARGET's operations port when no --port is typed", async () => {
+    const first = await instance();
+    const second = await instance({ results: [], id: "instance-b" });
+    const scratch = scratchHome();
+    try {
+      const { stderr } = await runCli(
+        ["federation", "instance", "list", "--admin-pass", "fixture-admin"],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_TARGET: first.url }),
+        "instance list with FLAIR_TARGET only",
+      );
+      expect(stderr).not.toContain("unproven_local_instance");
+      expect(first.ops.seen.length).toBeGreaterThan(0);
+      expect(second.ops.seen).toEqual([]);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("flair import with FLAIR_TARGET set and --port typed reaches neither FLAIR_TARGET listener", async () => {
+    const first = await instance();
+    const second = await instance({ results: [], id: "instance-b" });
+    const scratch = scratchHome();
+    try {
+      const exportPath = join(scratch.home, "export.json");
+      writeFileSync(exportPath, JSON.stringify({ type: "agent-export", agent: { id: "imported-a" }, souls: [], memories: [] }));
+      await runCli(
+        ["import", exportPath, "--admin-pass", "fixture-admin", "--keys-dir", join(scratch.home, "import-keys"), "--port", String(second.httpPort)],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_TARGET: first.url }),
+        "import with --port over FLAIR_TARGET",
+      );
+      expect(first.http.seen).toEqual([]);
+      expect(first.ops.seen).toEqual([]);
+      expect(second.http.seen.length).toBeGreaterThan(0);
+    } finally {
+      scratch.cleanup();
     }
   }, 60_000);
 

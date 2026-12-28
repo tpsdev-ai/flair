@@ -2573,11 +2573,14 @@ export function classifyOpsSocketPosture(
 // ─── Target resolution (remote Flair instance) ─────────────────────────────────
 // --target <url> (or FLAIR_TARGET env) points all CLI operations at a remote
 // Flair instance instead of localhost. This enables bootstrapping and
-// managing Fabric-deployed Flair instances.
+// managing Fabric-deployed Flair instances. A typed --port names the instance
+// on this host, so it resolves to its loopback URL and outranks FLAIR_TARGET
+// (flair#3672); --target still wins over it.
 
 function resolveTarget(opts: { target?: string; port?: string | number }): string | undefined {
   if (opts.target) return opts.target;
-  if (typedPort(opts) !== null) return undefined;
+  const typed = typedPort(opts);
+  if (typed !== null) return `http://127.0.0.1:${typed}`;
   return process.env.FLAIR_TARGET || undefined;
 }
 
@@ -2590,12 +2593,16 @@ function resolveOpsTarget(opts: { opsTarget?: string }): string | undefined {
 
 /** Compute the effective ops API URL for remote commands.
  *  - If --ops-target is set, use it directly (no derivation).
+ *  - Else without --target and with a typed --port, the loopback ops endpoint
+ *    of that port's instance (credentialOpsPort, flair#3672).
  *  - Else if --target is set, derive ops URL via resolveOpsUrlFromTarget.
  *  - Else return undefined (fall back to localhost resolution).
  */
-function resolveEffectiveOpsUrl(opts: { target?: string; port?: string | number; opsTarget?: string }): string | undefined {
+function resolveEffectiveOpsUrl(opts: { target?: string; port?: string | number; opsTarget?: string; opsPort?: string | number }): string | undefined {
   const opsTarget = resolveOpsTarget(opts);
   if (opsTarget) return opsTarget.replace(/\/$/, "");
+  const typed = typedPort(opts);
+  if (!opts.target && typed !== null) return `http://127.0.0.1:${credentialOpsPort(typed, { opsPort: opts.opsPort })}`;
   const target = resolveTarget(opts);
   if (target) return resolveOpsUrlFromTarget(target);
   return undefined;
