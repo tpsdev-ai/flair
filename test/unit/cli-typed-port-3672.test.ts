@@ -4,11 +4,12 @@
 // outranks FLAIR_TARGET and FLAIR_URL: one command must not read one instance
 // and write to another. `--target` and `--url` still win over `--port`.
 //
-// The cases drive the built CLI against one or two Harper-shaped listeners, each
+// Most cases drive the built CLI against one or two Harper-shaped listeners, each
 // relaying to its own stub that records what it received, so "which listener
-// got the request" is a count, not an inference. The two `federation pair` cases
-// read the printed label instead. Two cases run in this process, not through the
-// built CLI: `typedPort`, and `flair init`, which binds that command's CLI helpers.
+// got the request" is a count, not an inference. The `federation pair` cases read
+// what the command prints; the "Remote" ones use a plain stub. Two cases run in
+// this process, not through the built CLI: `typedPort`, and `flair init`, which
+// binds that command's CLI helpers.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
@@ -590,22 +591,56 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("federation pair with a FLAIR_URL that is not a local name labels the instance as Remote", async () => {
-    const other = await startStub(200, { id: "instance-a", role: "spoke" });
-    const scratch = scratchHome();
-    try {
-      // 0.0.0.0 connects to the listener on this host, and isLocalBase does not
-      // count it as local, so it stands for another machine without a network.
-      // No --token: pair ends after the label and sends nothing to the hub.
-      const { stdout } = await runCli(
-        ["federation", "pair", "http://127.0.0.1:1"],
-        baseEnv(scratch.home, scratch.keys, { FLAIR_URL: `http://0.0.0.0:${portOf(other.url)}` }),
-        "federation pair with a FLAIR_URL that is not a local name",
-      );
-      expect(stdout).toContain("Remote instance: instance-a");
-    } finally {
-      scratch.cleanup();
-      await other.close();
+  it("federation pair with a FLAIR_URL that is not a local name says Remote, also when the instance refuses the read", async () => {
+    const answers = [
+      { status: 200, body: { id: "instance-a", role: "spoke" }, says: "Remote instance: instance-a" },
+      { status: 403, body: { type: "error:AccessViolation" }, says: "cannot read REMOTE instance identity" },
+    ];
+    for (const { status, body, says } of answers) {
+      const other = await startStub(status, body);
+      const scratch = scratchHome();
+      writeAgentKey(scratch.keys, "agent-a");
+      try {
+        // 0.0.0.0 connects to the listener on this host, and isLocalBase does not
+        // count it as local, so it stands for another machine without a network.
+        // No --token: pair ends after the identity read and sends nothing to the hub.
+        const { stdout, stderr } = await runCli(
+          ["federation", "pair", "http://127.0.0.1:1"],
+          baseEnv(scratch.home, scratch.keys, { FLAIR_URL: `http://0.0.0.0:${portOf(other.url)}`, FLAIR_AGENT_ID: "agent-a" }),
+          `federation pair with a FLAIR_URL that is not a local name, answered ${status}`,
+        );
+        expect(stdout + stderr).toContain(says);
+      } finally {
+        scratch.cleanup();
+        await other.close();
+      }
+    }
+  }, 60_000);
+
+  it("flair import: --url wins over --port, and --port wins over FLAIR_URL", async () => {
+    const first = await instance();
+    const second = await instance({ results: [], id: "instance-b" });
+    const rows = [
+      { args: ["--url", first.url, "--port", String(second.httpPort)], env: {}, reached: first, other: second },
+      { args: ["--port", String(second.httpPort)], env: { FLAIR_URL: first.url }, reached: second, other: first },
+    ];
+    for (const { args, env, reached, other } of rows) {
+      const scratch = scratchHome();
+      try {
+        const reachedBefore = reached.http.seen.length;
+        const otherBefore = [other.http.seen.length, other.ops.seen.length];
+        const exportPath = join(scratch.home, "export.json");
+        writeFileSync(exportPath, JSON.stringify({ type: "agent-export", agent: { id: "imported-a" }, souls: [], memories: [] }));
+        await runCli(
+          ["import", exportPath, "--admin-pass", "fixture-admin", "--keys-dir", join(scratch.home, "import-keys"), ...args],
+          baseEnv(scratch.home, scratch.keys, env),
+          `import with ${args[0]}`,
+        );
+        expect(reached.http.seen.length).toBeGreaterThan(reachedBefore);
+        expect([other.http.seen.length, other.ops.seen.length]).toEqual(otherBefore);
+      } finally {
+        scratch.cleanup();
+      }
     }
   }, 60_000);
 
