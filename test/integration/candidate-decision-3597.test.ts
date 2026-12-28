@@ -4,8 +4,7 @@
  * `flair rem reject` sends only its decision.
  *
  * A write is held after its last read of the stored row and before its commit;
- * the other decision is stored meanwhile. `rem promote --to soul` is covered
- * against a listener: test/unit/rem-promote-reject-unknown-2789.test.ts.
+ * the other decision is stored meanwhile.
  *
  * A PUT or PATCH of a stored memory candidate can change only its decision, and a
  * non-admin agent decides in its own name (flair#3666).

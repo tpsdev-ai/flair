@@ -607,7 +607,6 @@
       "--port",
       "--rationale",
       "--to",
-      "--key",
       "--reviewer"
     ]
   },

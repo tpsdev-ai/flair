@@ -30,7 +30,7 @@ The CLI is a thin HTTP trigger pointed at whatever Flair instance it is configur
 
 Distillation is the cheap half; the reviewable stream of candidates is the product surface:
 
-- **Today (CLI):** `flair rem candidates` lists pending rows; `flair rem promote <id> --rationale` / `flair rem reject <id> --reason` decide them. Every candidate carries its claim, source memory ids, generating model, and timestamp — enough to judge provenance at a glance.
+- **Today (CLI):** `flair rem candidates` lists pending rows; `flair rem promote <id> --to memory --rationale "<why>"` / `flair rem reject <id> --reason "<why>"` decide them.
 - **Direction:** a reviewable feed — candidates as a stream with one-glance provenance and one-action promote/reject, recurring rejected claims surfaced via their `supersedes` chains rather than appearing fresh each time. The nightly diff report should point at that surface, making morning review a two-minute ritual instead of a CLI expedition.
 - **Invariant either way:** nothing self-promotes. The feed can get faster and friendlier; the explicit-decision gate is load-bearing and stays.
 

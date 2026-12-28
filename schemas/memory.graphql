@@ -358,7 +358,7 @@ type MemoryHostSource @table(database: "flair") @export {
 # cycle that populates this table and the promote/reject endpoints.
 #
 # Promotion is a separate, deliberate action (`flair rem promote <id>
-# --rationale "<why>"`) that requires both --rationale and --to (soul|memory).
+# --to memory --rationale "<why>"`); both options are required.
 # The one exception is `POST /AutoPromoteCandidates`, which promotes eligible
 # ADK and continuity candidates to memory (docs/rem.md). Rejected candidates
 # retain their decision history so recurring false-positives become visible

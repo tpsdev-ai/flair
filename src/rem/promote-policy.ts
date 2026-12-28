@@ -1,14 +1,9 @@
 // Pure promotion policy shared by the CLI and trusted server workflow.
-export function validatePromoteOpts(opts: { rationale?: string; to?: string; key?: string }): string | null {
+export function validatePromoteOpts(opts: { rationale?: string; to?: string }): string | null {
   if (!opts.rationale || !opts.rationale.trim()) {
     return "--rationale is required (per spec § 5: no rubber-stamp)";
   }
-  if (!opts.to || (opts.to !== "soul" && opts.to !== "memory")) {
-    return "--to must be 'soul' or 'memory'";
-  }
-  if (opts.to === "soul" && (!opts.key || !opts.key.trim())) {
-    return "--key is required when --to=soul (gives the Soul entry a meaningful identifier)";
-  }
+  if (opts.to !== "memory") return "--to must be 'memory'";
   return null;
 }
 
@@ -19,26 +14,16 @@ export function validateRejectOpts(opts: { reason?: string }): string | null {
   return null;
 }
 
-/**
- * Decide whether a promote/reject action can proceed against a candidate's
- * current state, and what message to surface to the operator. Pure function;
- * action side effects happen in the CLI body after this returns ok.
- */
+/** For `flair rem reject`: refuse a candidate that is missing or already decided. */
 export function decideCandidateAction(
-  candidate: { status?: string; target?: string; reviewerId?: string; decidedAt?: string } | null,
-  action: "promote" | "reject",
+  candidate: { status?: string; reviewerId?: string; decidedAt?: string } | null,
 ): { ok: true } | { ok: false; severity: "error" | "info"; message: string } {
   if (!candidate) return { ok: false, severity: "error", message: "candidate not found" };
-  const status = candidate.status;
-  if (status === "promoted") {
-    return action === "promote"
-      ? { ok: false, severity: "error", message: `already promoted (target=${candidate.target}, reviewer=${candidate.reviewerId})` }
-      : { ok: false, severity: "error", message: `already promoted; cannot reject after promotion` };
+  if (candidate.status === "promoted") {
+    return { ok: false, severity: "error", message: `already promoted; cannot reject after promotion` };
   }
-  if (status === "rejected") {
-    return action === "reject"
-      ? { ok: false, severity: "info", message: `already rejected on ${candidate.decidedAt} by ${candidate.reviewerId}` }
-      : { ok: false, severity: "error", message: `already rejected; use a fresh candidate` };
+  if (candidate.status === "rejected") {
+    return { ok: false, severity: "info", message: `already rejected on ${candidate.decidedAt} by ${candidate.reviewerId}` };
   }
   return { ok: true };
 }
@@ -78,14 +63,14 @@ export type SourceMemoryFetch =
   | { ok: false }; // source memory could not be read (missing/transient/authz)
 
 export type PromotedTagsDecision =
-  | { ok: true; tags: string[]; adkSourced: boolean }
+  | { ok: true; tags: string[] }
   | { ok: false; reason: string };
 
 /**
  * Decide the tag set for a promoted Memory given the candidate id and the
- * result of fetching each of its source memories. Pure — no I/O; the action
- * callback does the fetching and threads the results here so this is unit-
- * testable and the fail-closed logic is exercised directly.
+ * result of fetching each of its source memories. Pure — no I/O; the caller
+ * does the fetching and threads the results here so this is unit-testable and
+ * the fail-closed logic is exercised directly.
  *
  * `stampedScopeTag` (#1205b-1 — the engine slice the #1205a SEAM note below
  * anticipated): the authoritative scope:"tagged" tag the distillation engine
@@ -120,14 +105,9 @@ export function derivePromotedTags(
 
   // #1205b-1: a stamped scope tag is AUTHORITATIVE — consume it directly, never
   // re-read sources. This is the seam closure: correctness no longer depends on
-  // source readability. `adkSourced` (which gates the Soul-promotion refusal in
-  // the promote action) tracks whether the stamped tag is an ADK scope tag.
+  // source readability.
   if (typeof stampedScopeTag === "string" && stampedScopeTag.length > 0) {
-    return {
-      ok: true,
-      tags: [stampedScopeTag, ...provenance],
-      adkSourced: stampedScopeTag.startsWith(ADK_SCOPE_TAG_PREFIX),
-    };
+    return { ok: true, tags: [stampedScopeTag, ...provenance] };
   }
 
   const adkTags = new Set<string>();
@@ -146,7 +126,7 @@ export function derivePromotedTags(
   // evidence does NOT fail closed here (that would regress non-ADK promotion);
   // see the SEAM note above.
   if (adkTags.size === 0) {
-    return { ok: true, tags: provenance, adkSourced: false };
+    return { ok: true, tags: provenance };
   }
 
   if (adkTags.size > 1) {
@@ -162,7 +142,7 @@ export function derivePromotedTags(
     };
   }
   const scopeTag = [...adkTags][0];
-  return { ok: true, tags: [scopeTag, ...provenance], adkSourced: true };
+  return { ok: true, tags: [scopeTag, ...provenance] };
 }
 
 // ─── Promoted-row visibility (flair#1257 slice 3 — default-private-unless) ────

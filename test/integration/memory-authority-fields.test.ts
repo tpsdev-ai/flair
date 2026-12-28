@@ -166,17 +166,28 @@ describe("Memory authority fields over HTTP", () => {
     expect(memory.tags[0]).toBe("adk:continuity:authority");
     expect((await request(owner, "POST", "/PromoteMemoryCandidate", { candidateId: "candidate", rationale: "again" })).status).toBe(409);
   }, 120_000);
-  test("the built REM CLI promotes through the trusted server workflow", async () => {
-    await seed("MemoryCandidate", [{ id: "cli-candidate", agentId: owner.id, claim: "CLI promotion fixture for release rollback verification.", status: "pending", generatedAt: now, createdAt: now, sourceMemoryIds: [] }]);
+  test("the built REM CLI refuses --to soul without a write and promotes to memory through the trusted server workflow", async () => {
+    await seed("MemoryCandidate", ["cli-candidate", "admin-candidate"].map((id) => ({ id, agentId: owner.id, claim: `CLI promotion fixture ${id} for release rollback verification.`, status: "pending", generatedAt: now, createdAt: now, sourceMemoryIds: [] })));
     const home = await mkdtemp(join(tmpdir(), "flair-authority-cli-"));
     try {
       await writeFile(join(home, `${owner.id}.key`), owner.secretKey.slice(0, 32), { mode: 0o600 });
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(key)));
       const childEnv = { ...env, HOME: home, FLAIR_URL: harper.httpURL, FLAIR_AGENT_ID: owner.id, FLAIR_KEY_DIR: home };
-      const child = Bun.spawn([nodeBin({ env: childEnv }), "dist/cli.js", "rem", "promote", "cli-candidate", "--to", "memory", "--rationale", "verified rollback procedure"], {
-        env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 20_000,
-      });
-      const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      const promote = async (id: string, target: string[], admin: Record<string, string> = {}) => {
+        const child = Bun.spawn([nodeBin({ env: childEnv }), "dist/cli.js", "rem", "promote", id, "--rationale", "verified rollback procedure", "--to", ...target], {
+          env: { ...childEnv, ...admin }, stdout: "pipe", stderr: "pipe", timeout: 20_000,
+        });
+        return Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      };
+      const stored = async () => Promise.all(["MemoryCandidate", "Memory", "Soul"].map((table) =>
+        op({ operation: "search_by_value", database: "flair", table, search_attribute: "agentId", search_value: owner.id, get_attributes: table === "Memory" ? ["id"] : ["*"] })));
+      const before = await stored();
+      expect(before[0]).toContainEqual(expect.objectContaining({ id: "cli-candidate", status: "pending" }));
+      const [, refusal, refused] = await promote("cli-candidate", ["soul", "--key", "lessons"]);
+      expect(refused, refusal).toBe(1);
+      expect(refusal).toContain("Promote the candidate with --to memory");
+      expect(await stored()).toEqual(before);
+      const [stdout, stderr, code] = await promote("cli-candidate", ["memory"]);
       expect(code, stderr).toBe(0);
       const id = stdout.match(/Wrote Memory (\S+)/)?.[1];
       expect(id).toBeDefined();
@@ -184,6 +195,12 @@ describe("Memory authority fields over HTTP", () => {
       expect(memory.promotionStatus).toBe("approved");
       expect(memory.promotedBy).toBe(owner.id);
       expect(memory.durability).toBe("persistent");
+      // Without --reviewer, an administrator is the reviewer under its own name.
+      const [username, password] = ["authority-admin", randomUUID()];
+      await op({ operation: "add_user", username, password, role: "super_user", active: true });
+      const [, adminError, adminCode] = await promote("admin-candidate", ["memory"], { FLAIR_ADMIN_USER: username, FLAIR_ADMIN_PASS: password, FLAIR_OPS_PORT: new URL(harper.opsURL).port });
+      expect(adminCode, adminError).toBe(0);
+      expect((await op({ operation: "search_by_id", database: "flair", table: "MemoryCandidate", ids: ["admin-candidate"], get_attributes: ["*"] }))[0]).toMatchObject({ status: "promoted", reviewerId: username });
     } finally { await rm(home, { recursive: true, force: true }); }
   }, 120_000);
 
