@@ -1,1 +1,0 @@
-- **`flair federation reachability` and `flair federation prune` report an HTTP status or error type for failed peer reads.** ([#3349](https://github.com/tpsdev-ai/flair/pull/3349))

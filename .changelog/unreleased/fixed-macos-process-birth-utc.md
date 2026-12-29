@@ -1,1 +1,0 @@
-- **On macOS, the process start time by which Flair recognizes its own process no longer depends on the time zone.** ([#3372](https://github.com/tpsdev-ai/flair/pull/3372))
