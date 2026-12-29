@@ -5,7 +5,7 @@ import { describe, it, expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ALLOWLIST, REPO_BUN_LOCK, REPO_ROOT, runGate, summary } from "../helpers/audit-npm-install-fixture.ts";
+import { ALLOWLIST, REPO_ROOT, runGate, summary } from "../helpers/audit-npm-install-fixture.ts";
 // @ts-expect-error — plain .mjs helper, no type declarations by design.
 import { flattenAdvisories } from "../../scripts/audit-gate.mjs";
 
@@ -13,6 +13,27 @@ const EVIDENCE = join(REPO_ROOT, "test/fixtures/audit-bun-observation");
 const STDOUT_PATH = join(EVIDENCE, "bun-audit-stdout.json");
 const CAPTURE = JSON.parse(readFileSync(join(EVIDENCE, "capture.json"), "utf8"));
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+/**
+ * The recorded lockfile text, with flair's own tar copy replaced by the committed one.
+ * The observation was captured while flair pinned tar 8.0.2, and the committed lockfile now
+ * pins 8.1.12, so only that copy changes; the fixture file and its sha256 stay as recorded.
+ */
+function recordedLock(): string {
+  const linesOf = (path: string) => readFileSync(path, "utf8").split("\n");
+  const recorded = linesOf(join(EVIDENCE, "bun.lock.txt"));
+  const committed = linesOf(join(REPO_ROOT, "bun.lock"));
+  const unique = (lines: string[], match: (line: string) => boolean, what: string) => {
+    const hits = lines.filter(match);
+    if (hits.length !== 1) throw new Error(`lockfile: expected exactly one ${what} line, found ${hits.length}`);
+    return hits[0]!;
+  };
+  const depFrom = unique(recorded, (line) => line.trim() === '"tar": "8.0.2",', "tar dependency");
+  const depTo = unique(committed, (line) => line.trim() === '"tar": "8.1.12",', "committed tar dependency");
+  const rowFrom = unique(recorded, (line) => line.trimStart().startsWith('"tar": ["tar@8.0.2"'), "tar package row");
+  const rowTo = unique(committed, (line) => line.trimStart().startsWith('"tar": ["tar@8.1.12"'), "committed tar package row");
+  return recorded.map((line) => (line === depFrom ? depTo : line === rowFrom ? rowTo : line)).join("\n");
+}
+const RECORDED_LOCK = recordedLock();
 /** The day the observation is replayed on, with the allowlist history committed that day. */
 const REPLAY_DAY = "2026-12-07";
 const CASE_MS = 60_000;
@@ -97,8 +118,8 @@ function replay(entries: object[], opts: { dropRetired?: boolean } = {}) {
   let replayedIds: string[] = [];
   const result = runGate({
     entries,
-    // The allowlist's bunCopies bind to the committed lock; the audit output stays the pin.
-    lock: REPO_BUN_LOCK,
+    // The allowlist's bunCopies bind to the recorded lock; the audit output stays the pin.
+    lock: RECORDED_LOCK,
     today: REPLAY_DAY,
     historyDate: `${REPLAY_DAY}T12:00:00Z`,
     after: (root) => {
