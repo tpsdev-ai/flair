@@ -11,7 +11,7 @@ import {
 const TAR_NODE = "node_modules/tar";
 const VALIDATE_NODE = "node_modules/harper/node_modules/validate.js";
 const VALIDATE_GHSA = "GHSA-rv73-9c8w-jp4c";
-// The root install resolves tar 8.0.2, outside GHSA-7c32's range (<8.0.2), so
+// The root install resolves tar 8.1.12, outside GHSA-7c32's range (<8.0.2), so
 // it reports no tar advisory. The bun lockfile still resolves tar 7.5.22 for
 // openclaw (its exact pin) and cmake-js (^7.5.6), so it reports GHSA-7c32 and
 // the 7.x set. The bench install resolves tar 7.5.24 (cmake-js's ^7.5.6), which
@@ -25,13 +25,16 @@ const BENCH_TAR_GHSAS = [
   "GHSA-7c32-79xj-j3jp", "GHSA-98v3-7xjr-fg83", "GHSA-ffhw-4r4q-5cwv", "GHSA-gvrf-jx37-rjv5", "GHSA-hqgx-p3r3-2cfg",
   "GHSA-jmj2-9c5q-vw73", "GHSA-mhqm-9wj8-w7r4", "GHSA-mpg7-vg3p-wc3m", "GHSA-p96f-8xj2-g85p", "GHSA-qv2w-fc3h-pm27",
   "GHSA-rgjp-p5j7-w36x", "GHSA-wpwg-r92p-fjjh", "GHSA-9hmx-4f52-v64x", "GHSA-xm6h-2993-3ch9",
-  "GHSA-9239-v992-p74f", "GHSA-5qxq-cgm8-6j7r", "GHSA-343g-5v7x-x325",
+  "GHSA-9239-v992-p74f", "GHSA-5qxq-cgm8-6j7r", "GHSA-343g-5v7x-x325", "GHSA-9pfw-68pj-348w", "GHSA-hjrx-998g-jwmr",
 ];
 /** The day this observation was taken. */
-const OBSERVED_ON = "2026-12-07";
-const severityOf = (ghsa: string) => (ghsa === "GHSA-p96f-8xj2-g85p" ? "moderate" : "high");
-const rangeOf = (ghsa: string) =>
-  ghsa === "GHSA-7c32-79xj-j3jp" ? "<8.0.2" : ghsa === "GHSA-ph3c-p786-j4rp" ? ">=7.0.0 <7.5.24" : "<8.0.0";
+const OBSERVED_ON = "2026-12-29";
+const SEVERITIES: Record<string, string> = { "GHSA-p96f-8xj2-g85p": "moderate", "GHSA-9pfw-68pj-348w": "low", "GHSA-hjrx-998g-jwmr": "low" };
+const severityOf = (ghsa: string) => SEVERITIES[ghsa] ?? "high";
+const RANGES: Record<string, string> = {
+  "GHSA-7c32-79xj-j3jp": "<8.0.2", "GHSA-ph3c-p786-j4rp": ">=7.0.0 <7.5.24", "GHSA-9pfw-68pj-348w": "<=8.1.2", "GHSA-hjrx-998g-jwmr": "<8.1.1",
+};
+const rangeOf = (ghsa: string) => RANGES[ghsa] ?? "<8.0.0";
 const via = (ids: string[]) =>
   ids.map((g) => ({ url: `https://github.com/advisories/${g}`, title: g, severity: severityOf(g), range: rangeOf(g) }));
 
@@ -52,13 +55,13 @@ const ROOT_NPM = {
 const BENCH_NPM = { vulnerabilities: { tar: { nodes: [TAR_NODE], via: via(BENCH_TAR_GHSAS) } } };
 
 const ROOT_TREE: [string, Record<string, unknown>][] = [
-  [TAR_NODE, pkg("tar", "8.0.2")],
-  ["node_modules/harper", pkg("harper", "5.3.6", ["validate.js"])],
+  [TAR_NODE, pkg("tar", "8.1.12")],
+  ["node_modules/harper", pkg("harper", "5.4.6", ["validate.js"])],
   [VALIDATE_NODE, pkg("validate.js", "0.13.1")],
 ];
 const BENCH_TREE: [string, Record<string, unknown>][] = [
   ["node_modules/node-llama-cpp", pkg("node-llama-cpp", "3.22.3", ["cmake-js"])],
-  ["node_modules/cmake-js", pkg("cmake-js", "8.0.0", ["tar"])],
+  ["node_modules/cmake-js", pkg("cmake-js", "8.0.1", ["tar"])],
   [TAR_NODE, pkg("tar", "7.5.24")],
 ];
 
@@ -73,7 +76,7 @@ function run(over: {
     entries: over.entries ?? COMMITTED,
     bun: over.bun ?? BUN,
     npm: over.npm ?? { "npm-install": ROOT_NPM, "npm-install-bench": BENCH_NPM },
-    deps: { "npm-install": { tar: "8.0.2", harper: "5.3.6" }, "npm-install-bench": { "node-llama-cpp": "*" } },
+    deps: { "npm-install": { tar: "8.1.12", harper: "5.4.6" }, "npm-install-bench": { "node-llama-cpp": "*" } },
     trees: { "npm-install": over.rootTree ?? ROOT_TREE, "npm-install-bench": over.benchTree ?? BENCH_TREE },
     today: OBSERVED_ON,
     historyDate: `${OBSERVED_ON}T12:00:00Z`,

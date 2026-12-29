@@ -96,6 +96,8 @@ const RETIRED = [
  */
 const AFTER_CAPTURE: typeof ROSTER = [
   { ghsa: "GHSA-2m3w-6mh6-8j3w", package: "papaparse", bunCopies: [{ key: "harper/papaparse", version: "5.7.0" }] },
+  { ghsa: "GHSA-9pfw-68pj-348w", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-hjrx-998g-jwmr", package: "tar", bunCopies: TAR },
 ];
 const sortedCopies = (copies: { key: string; version: string }[]) =>
   [...copies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -204,11 +206,17 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     ]);
   });
 
-  it("C01 the exception for the node-forge advisory of 2026-12-29 covers harper's bundled 1.4.0 in the npm install until 2027-01-16", () => {
-    const published = ["GHSA-4f2g-8g52-xpr2"];
+  it("C01 the exceptions for the node-forge advisories of 2026-12-29 cover harper's bundled 1.4.0 in the npm install until 2027-01-16", () => {
+    const published = [
+      "GHSA-4f2g-8g52-xpr2", "GHSA-7748-3pxh-4r6r", "GHSA-c2f4-jhh5-6jxf", "GHSA-mvv2-m5qf-cfcc", "GHSA-x728-49rf-gm68",
+    ];
     const committed = ALLOWLIST.entries.filter((e: any) => published.includes(e.ghsa));
     expect(committed.map((e: any) => `${e.ghsa} ${e.sources} ${e.version} ${e.expires}`).sort()).toEqual([
       "GHSA-4f2g-8g52-xpr2 npm-install 1.4.0 2027-01-16",
+      "GHSA-7748-3pxh-4r6r npm-install 1.4.0 2027-01-16",
+      "GHSA-c2f4-jhh5-6jxf npm-install 1.4.0 2027-01-16",
+      "GHSA-mvv2-m5qf-cfcc npm-install 1.4.0 2027-01-16",
+      "GHSA-x728-49rf-gm68 npm-install 1.4.0 2027-01-16",
     ]);
   });
 
