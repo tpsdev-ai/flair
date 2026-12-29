@@ -5,12 +5,11 @@ import { describe, it, expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ALLOWLIST, REPO_ROOT, runGate, summary } from "../helpers/audit-npm-install-fixture.ts";
+import { ALLOWLIST, REPO_BUN_LOCK, REPO_ROOT, runGate, summary } from "../helpers/audit-npm-install-fixture.ts";
 // @ts-expect-error — plain .mjs helper, no type declarations by design.
 import { flattenAdvisories } from "../../scripts/audit-gate.mjs";
 
 const EVIDENCE = join(REPO_ROOT, "test/fixtures/audit-bun-observation");
-const LOCK = readFileSync(join(EVIDENCE, "bun.lock.txt"), "utf8");
 const STDOUT_PATH = join(EVIDENCE, "bun-audit-stdout.json");
 const CAPTURE = JSON.parse(readFileSync(join(EVIDENCE, "capture.json"), "utf8"));
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -28,7 +27,7 @@ const MINIMATCH = [
   { key: "harper/minimatch", version: "11.0.13" },
 ];
 const TAR = [
-  { key: "tar", version: "8.0.2" },
+  { key: "tar", version: "8.1.12" },
   { key: "cmake-js/tar", version: "7.5.22" },
   { key: "openclaw/tar", version: "7.5.22" },
   { key: "openclaw-supported/tar", version: "7.5.22" },
@@ -98,7 +97,8 @@ function replay(entries: object[], opts: { dropRetired?: boolean } = {}) {
   let replayedIds: string[] = [];
   const result = runGate({
     entries,
-    lock: LOCK,
+    // The allowlist's bunCopies bind to the committed lock; the audit output stays the pin.
+    lock: REPO_BUN_LOCK,
     today: REPLAY_DAY,
     historyDate: `${REPLAY_DAY}T12:00:00Z`,
     after: (root) => {
@@ -180,6 +180,14 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
       "GHSA-j9p8-jr9h-jf4f npm-install 1.4.0 2027-01-16",
       "GHSA-q5xr-2c22-5qfr npm-install 1.4.0 2027-01-16",
       "GHSA-v27q-xm59-5w47 npm-install 1.4.0 2027-01-16",
+    ]);
+  });
+
+  it("C01 the exception for the node-forge advisory of 2026-12-29 covers harper's bundled 1.4.0 in the npm install until 2027-01-16", () => {
+    const published = ["GHSA-4f2g-8g52-xpr2"];
+    const committed = ALLOWLIST.entries.filter((e: any) => published.includes(e.ghsa));
+    expect(committed.map((e: any) => `${e.ghsa} ${e.sources} ${e.version} ${e.expires}`).sort()).toEqual([
+      "GHSA-4f2g-8g52-xpr2 npm-install 1.4.0 2027-01-16",
     ]);
   });
 

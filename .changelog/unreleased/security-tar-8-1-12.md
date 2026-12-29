@@ -1,0 +1,1 @@
+- **tar 8.1.12 in Flair's own lockfile.** It fixes two low-severity parsing advisories: archives with GNU sparse continuation blocks or PAX record keys with leading whitespace could be read as different entries than GNU tar reads.
