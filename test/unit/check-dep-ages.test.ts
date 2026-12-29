@@ -504,7 +504,7 @@ function ghostExemption(version: string): Record<string, unknown> {
  * would block that server's event loop. The env is built explicitly (no
  * ambient FLAIR_* can change the policy, the keep-current list or the root).
  */
-async function runGate(script: string, extraEnv: Record<string, string>, extraArgs: string[] = []) {
+async function runGate(script: string, extraEnv: Record<string, string>, extraArgs: string[] = [], cwd?: string) {
   if (!existsSync(script)) setupFailure(`gate script not found at ${script}`);
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "",
@@ -512,6 +512,7 @@ async function runGate(script: string, extraEnv: Record<string, string>, extraAr
     ...extraEnv,
   };
   const proc = Bun.spawn(["node", script, ...extraArgs], {
+    cwd,
     env,
     stdout: "pipe",
     stderr: "pipe",
@@ -2163,6 +2164,8 @@ describe("CLI fail-closed exit — the CI gate refuses the fixture-root override
         join(root, script),
         { FLAIR_NPM_REGISTRY: registry.url },
         ["--ci"],
+        // Another repository, with one dep: the working directory does not choose the root.
+        writeFixtureRepo(join(scratch, "another working directory")),
       );
       // It did NOT refuse ...
       expect(output).not.toContain("Refusing to run");
