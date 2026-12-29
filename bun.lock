@@ -202,7 +202,7 @@
     "n8n-workflow": {
       "zod": "3.25.67",
     },
-    "node-forge": "1.4.4",
+    "node-forge": "1.5.0",
     "proxy-addr": "^2.0.8",
     "qs": "6.16.1",
     "react-native-fs": "npm:empty-npm-package@1.0.0",
@@ -2287,7 +2287,7 @@
 
     "harper/node-fetch": ["node-fetch@2.7.0", "", { "dependencies": { "whatwg-url": "^5.0.0" }, "peerDependencies": { "encoding": "^0.1.0" }, "optionalPeers": ["encoding"] }, "sha512-c4FRfUm/dbcWZ7U+1Wq0AwCyFL+3nt2bEw05wfxSz+DWpWsitgmSgYmy2dQdWyKC1694ELPqMs/YzUSNozLt8A=="],
 
-    "harper/node-forge": ["node-forge@1.4.4", "", { "bundled": true }, "sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg=="],
+    "harper/node-forge": ["node-forge@1.5.0", "", { "bundled": true }, "sha512-tgu4P1sZf7VLoFb6MYApMTG1R2wEItBN7GFtY180fgwO7ePGH7yIzRK97YsRiRJJZZTwEFOHnz+naCvz8DJgMQ=="],
 
     "harper/node-stream-zip": ["node-stream-zip@1.16.0", "", { "bundled": true }, "sha512-ObaRrRoR8T68wF6suxHd7R4XQNamij6ZQHrwG7Dx1D2zeHcDNLsIOBcWrIwtDm7AsCXBguaPHgXhcjxDa2szrg=="],
 
