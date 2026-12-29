@@ -455,6 +455,23 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
     }
   });
 
+  test("the same unknown target with --snapshot beside the option still snapshots and keeps the precaution sentence", async () => {
+    const fixture = await prepareWithRestart();
+    const harperDir = join(fixture.root, "package", "node_modules", "harper");
+    mkdirSync(harperDir, { recursive: true });
+    writeFileSync(join(harperDir, "package.json"), JSON.stringify({ name: "harper", version: "4.6.0" }));
+    registryDependencies = {};
+    try {
+      const { code, out } = await runUpgrade(["--no-verify", "--snapshot", "--no-engine-snapshot"]);
+      expect(code).toBe(0);
+      expect(out).toContain("forcing a pre-upgrade snapshot as a precaution");
+      expect(out).toContain("✅ Snapshot:");
+      expect(out).not.toContain("no snapshot is taken");
+    } finally {
+      registryDependencies = { harper: "4.7.0" };
+    }
+  });
+
   test("a failed upgrade with the option refuses the rollback without touching the data directory", async () => {
     const fixture = await prepareDataRollback();
     const before = dataFiles(fixture.dataDir);
