@@ -1,2 +1,0 @@
-- **The REM work requests now wait for their answer until `FLAIR_REM_REQUEST_TIMEOUT_MS`, 30 minutes by default.** ([#3643](https://github.com/tpsdev-ai/flair/issues/3643))
-  Node's `fetch` ended them after 300 seconds without response headers or between two parts of the body, as it did requests with a `FLAIR_REQUEST_TIMEOUT_MS` above that. A request with such a deadline does not follow a redirect.

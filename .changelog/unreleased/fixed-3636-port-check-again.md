@@ -1,1 +1,0 @@
-- **`flair init` repeats a port check that gets no answer within 1 s, with at most three attempts.** ([#3636](https://github.com/tpsdev-ai/flair/issues/3636))

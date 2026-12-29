@@ -1,4 +1,0 @@
-- **The driver reports name a missing unit file and a first run that is not confirmed.** ([#3629](https://github.com/tpsdev-ai/flair/issues/3629))
-  `flair federation sync status` and `flair rem nightly status` name the systemd unit file that is missing when the other one is there. With `--json`, `flair federation sync status` has it as `driver.missingUnit`. If an outside signal ends `systemctl --user start` before its deadline, `enable` names the signal and says that the first run is not confirmed. The `disable` commands quote the kept files for the shell where a path needs it.
-
-  For a driver without its files, `flair doctor` names the status command. It calls the REM nightly driver "not installed" instead of "not enabled". When the `Nightly` line of `flair status` reads unknown, it names `flair rem nightly status`.
