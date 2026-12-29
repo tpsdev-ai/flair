@@ -757,6 +757,18 @@ export const UPGRADE_SNAPSHOT_NUDGE_LINES: readonly string[] = [
 ];
 
 /**
+ * The lines printed instead of {@link UPGRADE_SNAPSHOT_NUDGE_LINES} when the
+ * Harper engine version is changing and --no-engine-snapshot opted out of the
+ * automatic snapshot: the operator is told what that opt-out gives up.
+ */
+export function upgradeEngineSnapshotOptOutLines(fromLabel: string, toLabel: string): readonly string[] {
+  return [
+    `Harper engine version changing (${fromLabel} → ${toLabel}); no snapshot is taken because --no-engine-snapshot was passed.`,
+    "If this upgrade has to be rolled back, the previous Flair may not start on the changed data, and this upgrade leaves no snapshot to restore.",
+  ];
+}
+
+/**
  * Run the stop → snapshot → prune → conditional restart sequence for a
  * pre-upgrade snapshot.
  * Extracted from the upgrade action so the --snapshot and engine-version-change
@@ -1671,7 +1683,7 @@ program
       !!opts.snapshot,
       hasDataDir,
       engineVersionChanging,
-      !!opts.noEngineSnapshot,
+      opts.engineSnapshot === false,
     );
     if (!shouldRestart && (snapshotDecision === "snapshot" || snapshotDecision === "engine-version-change")) {
       priorLiveness = await classifyUpgradePriorLiveness(baseUrl, { timeoutMs: 3000 });
@@ -1684,13 +1696,16 @@ program
       // you cancel and back up before proceeding") but informational, not a
       // gate.
       console.log("");
-      for (const line of UPGRADE_SNAPSHOT_NUDGE_LINES) console.log(render.wrap(render.c.dim, line));
+      const nudgeLines = engineVersionChanging
+        ? upgradeEngineSnapshotOptOutLines(currentEngineVersion ?? "unknown", targetEngineVersion ?? "unknown")
+        : UPGRADE_SNAPSHOT_NUDGE_LINES;
+      for (const line of nudgeLines) console.log(render.wrap(render.c.dim, line));
     } else if (snapshotDecision === "no-data") {
       console.log(`\n(no data directory at ${upgradeDataDir} yet — nothing to snapshot)`);
     } else if (snapshotDecision === "engine-version-change") {
       // Engine version is changing — snapshot is unconditional (flair#1047).
-      // The operator can opt out with --no-engine-snapshot, which prints what
-      // is being given up (handled in the nudge branch above).
+      // The operator can opt out with --no-engine-snapshot, which lands in the
+      // nudge branch above and prints what is being given up.
       const fromLabel = currentEngineVersion ?? "unknown";
       const toLabel = targetEngineVersion ?? "unknown";
       console.log(`\nHarper engine version changing (${fromLabel} → ${toLabel}) — snapshotting data before upgrade...`);

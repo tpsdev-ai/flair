@@ -36,7 +36,7 @@ const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: st
     return new Response("ok");
   }
   if (url.hostname !== "registry.npmjs.org") throw new Error(`Unexpected request: ${url}`);
-  return Response.json({ name: "@tpsdev-ai/flair", version: url.pathname.endsWith("/0.54.1") ? "0.54.1" : "0.54.2" });
+  return Response.json({ name: "@tpsdev-ai/flair", version: url.pathname.endsWith("/0.54.1") ? "0.54.1" : "0.54.2", dependencies: { harper: "4.7.0" } });
 }) as typeof fetch);
 
 const { program } = await import("../../src/cli.ts");
@@ -349,9 +349,68 @@ describe("engine-change rollback data retention", () => {
   });
 });
 
+describe("--no-engine-snapshot opt-out (flair#3681)", () => {
+  const SNAPSHOT_ROOT = join(TEST_HOME, ".flair", "upgrade-snapshots");
+  const optOutLines = [
+    "Harper engine version changing (unknown → unknown); no snapshot is taken because --no-engine-snapshot was passed.",
+    "If this upgrade has to be rolled back, the previous Flair may not start on the changed data, and this upgrade leaves no snapshot to restore.",
+  ];
+
+  function snapshotEntries(): string[] {
+    return existsSync(SNAPSHOT_ROOT) ? readdirSync(SNAPSHOT_ROOT) : [];
+  }
+
+  /** The default fixture has no installed engine metadata, so the engine is treated as changing. */
+  async function prepareWithRestart() {
+    const fixture = await prepareDataRollback();
+    rebindCli({ restartAfterUpgrade: async () => {} });
+    return fixture;
+  }
+
+  test("an engine change with the option takes no snapshot and says what is given up", async () => {
+    const fixture = await prepareWithRestart();
+    const before = snapshotEntries();
+    const { code, out } = await runUpgrade(["--no-verify", "--no-engine-snapshot"]);
+    expect(code).toBe(0);
+    expect(out).not.toContain("✅ Snapshot:");
+    expect(snapshotEntries()).toEqual(before);
+    expect(fixture.events).toEqual([]);
+    expect(out).toContain(optOutLines[0]);
+    expect(out).toContain(optOutLines[1]);
+    expect(out).not.toContain("No pre-upgrade snapshot will be taken.");
+  });
+
+  test("the same engine change without the option still snapshots and does not print those lines", async () => {
+    const fixture = await prepareWithRestart();
+    const { code, out } = await runUpgrade(["--no-verify"]);
+    expect(code).toBe(0);
+    expect(out).toContain("✅ Snapshot:");
+    const snapshotPath = out.match(/✅ Snapshot: (\S+)/)?.[1];
+    expect(snapshotPath).toBeDefined();
+    expect(existsSync(snapshotPath!)).toBe(true);
+    expect(fixture.events).toEqual(["stop", "snapshot-restart"]);
+    expect(out).not.toContain(optOutLines[0]);
+    expect(out).not.toContain(optOutLines[1]);
+  });
+
+  test("no engine change keeps the ordinary nudge", async () => {
+    const fixture = await prepareWithRestart();
+    const packageDir = join(fixture.root, "package");
+    mkdirSync(join(packageDir, "node_modules", "harper"), { recursive: true });
+    writeFileSync(join(packageDir, "node_modules", "harper", "package.json"), JSON.stringify({ name: "harper", version: "4.7.0" }));
+    const before = snapshotEntries();
+    const { code, out } = await runUpgrade(["--no-verify"]);
+    expect(code).toBe(0);
+    expect(out).toContain("No pre-upgrade snapshot will be taken.");
+    expect(snapshotEntries()).toEqual(before);
+    expect(fixture.events).toEqual([]);
+    expect(out).not.toContain(optOutLines[0]);
+    expect(out).not.toContain(optOutLines[1]);
+  });
+});
+
 afterAll(() => {
-  fetchSpy.mockRestore();
-  for (const key of Object.keys(process.env)) if (!(key in SAVED_ENV)) delete process.env[key];
+  fetchSpy.mockRestore();  for (const key of Object.keys(process.env)) if (!(key in SAVED_ENV)) delete process.env[key];
   Object.assign(process.env, SAVED_ENV);
   rmSync(TEST_HOME, { recursive: true, force: true });
 });

@@ -132,6 +132,9 @@ type Verb = "enable" | "disable" | "promote" | "recheck";
 function printKnownNoWrite(verb: Verb, id: string, instance: string, status: number, code: string): void {
   const subject = status === 404 && code === "agent_not_found" ? `no principal ${id} on ${instance}` : code;
   console.error(`Error: ${verb} refused for ${id} on ${instance}: ${subject}; no change was made`);
+  if (status === 400 && code === "invalid_agent_command") {
+    console.error("If this instance runs an older Flair than this CLI, upgrade it first, then retry.");
+  }
   if (verb === "enable" && status === 401) {
     console.error("A deactivated principal cannot re-enable itself; run enable as a different eligible administrator.");
   }
