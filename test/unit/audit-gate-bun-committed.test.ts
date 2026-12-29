@@ -208,7 +208,7 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     ]);
   });
 
-  it("C01 the exceptions for the node-forge advisories of 2026-12-29 cover harper's bundled 1.4.0 in the npm install until 2027-01-16", () => {
+  it("C01 each node-forge advisory of 2026-12-29 has one entry: npm install, version 1.4.0, until 2027-01-16", () => {
     const published = [
       "GHSA-4f2g-8g52-xpr2", "GHSA-7748-3pxh-4r6r", "GHSA-c2f4-jhh5-6jxf", "GHSA-mvv2-m5qf-cfcc", "GHSA-x728-49rf-gm68",
     ];

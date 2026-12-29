@@ -11,7 +11,7 @@ import {
 const TAR_NODE = "node_modules/tar";
 const VALIDATE_NODE = "node_modules/harper/node_modules/validate.js";
 const VALIDATE_GHSA = "GHSA-rv73-9c8w-jp4c";
-// The root install resolves tar 8.1.12, outside GHSA-7c32's range (<8.0.2), so
+// The root install resolves tar 8.1.12, outside the range of every advisory below, so
 // it reports no tar advisory. The bun lockfile still resolves tar 7.5.22 for
 // openclaw (its exact pin) and cmake-js (^7.5.6), so it reports GHSA-7c32 and
 // the 7.x set. The bench install resolves tar 7.5.24 (cmake-js's ^7.5.6), which
