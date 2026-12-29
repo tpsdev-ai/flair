@@ -761,9 +761,14 @@ export const UPGRADE_SNAPSHOT_NUDGE_LINES: readonly string[] = [
  * Harper engine version is changing and --no-engine-snapshot opted out of the
  * automatic snapshot: the operator is told what that opt-out gives up.
  */
-export function upgradeEngineSnapshotOptOutLines(fromLabel: string, toLabel: string): readonly string[] {
+export function upgradeEngineSnapshotOptOutLines(fromLabel: string | null, toLabel: string | null): readonly string[] {
+  const from = fromLabel ?? "unknown";
+  const to = toLabel ?? "unknown";
+  const bothKnown = fromLabel !== null && toLabel !== null;
   return [
-    `Harper engine version changing (${fromLabel} → ${toLabel}); no snapshot is taken because --no-engine-snapshot was passed.`,
+    bothKnown
+      ? `Harper engine version changing (${from} → ${to}); no snapshot is taken because --no-engine-snapshot was passed.`
+      : `The Harper engine version may change (${from} → ${to}); no snapshot is taken because --no-engine-snapshot was passed.`,
     "If this upgrade has to be rolled back, the previous Flair may not start on the changed data, and this upgrade leaves no snapshot to restore.",
   ];
 }
@@ -1667,8 +1672,10 @@ program
           // Registry lookup failed — cannot determine the target Harper
           // version. Assume it might change (safe default) and print why.
           engineVersionChanging = true;
-          console.log(render.wrap(render.c.dim,
-            `Could not determine the target Harper version from the npm registry — forcing a pre-upgrade snapshot as a precaution.`));
+          const optedOut = opts.engineSnapshot === false && !opts.snapshot;
+          console.log(render.wrap(render.c.dim, optedOut
+            ? "Could not determine the target Harper version from the npm registry."
+            : "Could not determine the target Harper version from the npm registry — forcing a pre-upgrade snapshot as a precaution."));
         } else {
           engineVersionChanging = targetEngineVersion !== currentEngineVersion;
         }
@@ -1697,7 +1704,7 @@ program
       // gate.
       console.log("");
       const nudgeLines = engineVersionChanging
-        ? upgradeEngineSnapshotOptOutLines(currentEngineVersion ?? "unknown", targetEngineVersion ?? "unknown")
+        ? upgradeEngineSnapshotOptOutLines(currentEngineVersion, targetEngineVersion)
         : UPGRADE_SNAPSHOT_NUDGE_LINES;
       for (const line of nudgeLines) console.log(render.wrap(render.c.dim, line));
     } else if (snapshotDecision === "no-data") {

@@ -29,6 +29,7 @@ mock.module("node:os", () => {
   return { ...actual, homedir: () => TEST_HOME };
 });
 let healthRefused = false;
+let registryDependencies: Record<string, string> = { harper: "4.7.0" };
 const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.pathname === "/Health") {
@@ -36,7 +37,7 @@ const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: st
     return new Response("ok");
   }
   if (url.hostname !== "registry.npmjs.org") throw new Error(`Unexpected request: ${url}`);
-  return Response.json({ name: "@tpsdev-ai/flair", version: url.pathname.endsWith("/0.54.1") ? "0.54.1" : "0.54.2", dependencies: { harper: "4.7.0" } });
+  return Response.json({ name: "@tpsdev-ai/flair", version: url.pathname.endsWith("/0.54.1") ? "0.54.1" : "0.54.2", dependencies: registryDependencies });
 }) as typeof fetch);
 
 const { program } = await import("../../src/cli.ts");
@@ -352,7 +353,7 @@ describe("engine-change rollback data retention", () => {
 describe("--no-engine-snapshot opt-out (flair#3681)", () => {
   const SNAPSHOT_ROOT = join(TEST_HOME, ".flair", "upgrade-snapshots");
   const optOutLines = [
-    "Harper engine version changing (unknown → unknown); no snapshot is taken because --no-engine-snapshot was passed.",
+    "The Harper engine version may change (unknown → unknown); no snapshot is taken because --no-engine-snapshot was passed.",
     "If this upgrade has to be rolled back, the previous Flair may not start on the changed data, and this upgrade leaves no snapshot to restore.",
   ];
 
@@ -407,10 +408,75 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
     expect(out).not.toContain(optOutLines[0]);
     expect(out).not.toContain(optOutLines[1]);
   });
+
+  test("known installed and target versions are both named in the opt-out line", async () => {
+    const fixture = await prepareWithRestart();
+    const harperDir = join(fixture.root, "package", "node_modules", "harper");
+    mkdirSync(harperDir, { recursive: true });
+    writeFileSync(join(harperDir, "package.json"), JSON.stringify({ name: "harper", version: "4.6.0" }));
+    const { code, out } = await runUpgrade(["--no-verify", "--no-engine-snapshot"]);
+    expect(code).toBe(0);
+    expect(out).toContain("Harper engine version changing (4.6.0 → 4.7.0); no snapshot is taken because --no-engine-snapshot was passed.");
+    expect(out).not.toContain("may change");
+  });
+
+  test("an unknown target with the option prints the short registry sentence and the may-change line", async () => {
+    const fixture = await prepareWithRestart();
+    const harperDir = join(fixture.root, "package", "node_modules", "harper");
+    mkdirSync(harperDir, { recursive: true });
+    writeFileSync(join(harperDir, "package.json"), JSON.stringify({ name: "harper", version: "4.6.0" }));
+    registryDependencies = {};
+    try {
+      const { code, out } = await runUpgrade(["--no-verify", "--no-engine-snapshot"]);
+      expect(code).toBe(0);
+      expect(out).toContain("Could not determine the target Harper version from the npm registry.");
+      expect(out).not.toContain("forcing a pre-upgrade snapshot");
+      expect(out).toContain("The Harper engine version may change (4.6.0 → unknown); no snapshot is taken because --no-engine-snapshot was passed.");
+      expect(out).not.toContain("✅ Snapshot:");
+    } finally {
+      registryDependencies = { harper: "4.7.0" };
+    }
+  });
+
+  test("the same unknown target without the option still snapshots and keeps the precaution sentence", async () => {
+    const fixture = await prepareWithRestart();
+    const harperDir = join(fixture.root, "package", "node_modules", "harper");
+    mkdirSync(harperDir, { recursive: true });
+    writeFileSync(join(harperDir, "package.json"), JSON.stringify({ name: "harper", version: "4.6.0" }));
+    registryDependencies = {};
+    try {
+      const { code, out } = await runUpgrade(["--no-verify"]);
+      expect(code).toBe(0);
+      expect(out).toContain("forcing a pre-upgrade snapshot as a precaution");
+      expect(out).toContain("✅ Snapshot:");
+      expect(out).not.toContain("may change");
+    } finally {
+      registryDependencies = { harper: "4.7.0" };
+    }
+  });
+
+  test("a failed upgrade with the option refuses the rollback without touching the data directory", async () => {
+    const fixture = await prepareDataRollback();
+    const before = dataFiles(fixture.dataDir);
+    const rootBefore = readdirSync(fixture.root);
+    const { code, out } = await runUpgrade(["--no-engine-snapshot"]);
+    expect(code).toBe(1);
+    expect(out).toContain("Cannot roll back");
+    expect(out).toContain("A snapshot was skipped because --no-engine-snapshot was passed.");
+    expect(out).toContain("Recovery options:");
+    expect(out).toContain("Re-upgrade to the version that wrote this data");
+    expect(out).toContain("Restore from a `flair backup` JSON export");
+    expect(out).not.toContain("snapshot restored");
+    expect(dataFiles(fixture.dataDir)).toEqual(before);
+    expect(readdirSync(fixture.root)).toEqual(rootBefore);
+    expect(fixture.events).toEqual(["restart"]);
+    expect(restartCalls).toBe(1);
+  });
 });
 
 afterAll(() => {
-  fetchSpy.mockRestore();  for (const key of Object.keys(process.env)) if (!(key in SAVED_ENV)) delete process.env[key];
+  fetchSpy.mockRestore();
+  for (const key of Object.keys(process.env)) if (!(key in SAVED_ENV)) delete process.env[key];
   Object.assign(process.env, SAVED_ENV);
   rmSync(TEST_HOME, { recursive: true, force: true });
 });
