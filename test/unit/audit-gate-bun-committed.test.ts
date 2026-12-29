@@ -97,6 +97,8 @@ const RETIRED = [
 const AFTER_CAPTURE: typeof ROSTER = [
   { ghsa: "GHSA-2m3w-6mh6-8j3w", package: "papaparse", bunCopies: [{ key: "harper/papaparse", version: "5.7.0" }] },
   { ghsa: "GHSA-9pfw-68pj-348w", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-5vw7-xqq4-x9hg", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-2h56-6pjq-xv8m", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-hjrx-998g-jwmr", package: "tar", bunCopies: TAR },
 ];
 const sortedCopies = (copies: { key: string; version: string }[]) =>

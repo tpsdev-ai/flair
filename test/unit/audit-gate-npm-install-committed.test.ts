@@ -26,13 +26,17 @@ const BENCH_TAR_GHSAS = [
   "GHSA-jmj2-9c5q-vw73", "GHSA-mhqm-9wj8-w7r4", "GHSA-mpg7-vg3p-wc3m", "GHSA-p96f-8xj2-g85p", "GHSA-qv2w-fc3h-pm27",
   "GHSA-rgjp-p5j7-w36x", "GHSA-wpwg-r92p-fjjh", "GHSA-9hmx-4f52-v64x", "GHSA-xm6h-2993-3ch9",
   "GHSA-9239-v992-p74f", "GHSA-5qxq-cgm8-6j7r", "GHSA-343g-5v7x-x325", "GHSA-9pfw-68pj-348w", "GHSA-hjrx-998g-jwmr",
+  "GHSA-5vw7-xqq4-x9hg",
+  "GHSA-2h56-6pjq-xv8m",
 ];
 /** The day this observation was taken. */
 const OBSERVED_ON = "2026-12-29";
-const SEVERITIES: Record<string, string> = { "GHSA-p96f-8xj2-g85p": "moderate", "GHSA-9pfw-68pj-348w": "low", "GHSA-hjrx-998g-jwmr": "low" };
+const SEVERITIES: Record<string, string> = { "GHSA-p96f-8xj2-g85p": "moderate", "GHSA-9pfw-68pj-348w": "low", "GHSA-hjrx-998g-jwmr": "low", "GHSA-2h56-6pjq-xv8m": "low", "GHSA-5vw7-xqq4-x9hg": "moderate" };
 const severityOf = (ghsa: string) => SEVERITIES[ghsa] ?? "high";
 const RANGES: Record<string, string> = {
   "GHSA-7c32-79xj-j3jp": "<8.0.2", "GHSA-ph3c-p786-j4rp": ">=7.0.0 <7.5.24", "GHSA-9pfw-68pj-348w": "<=8.1.2", "GHSA-hjrx-998g-jwmr": "<8.1.1",
+  "GHSA-5vw7-xqq4-x9hg": ">=7.0.0 <8.1.4",
+  "GHSA-2h56-6pjq-xv8m": "<=8.1.5",
 };
 const rangeOf = (ghsa: string) => RANGES[ghsa] ?? "<8.0.0";
 const via = (ids: string[]) =>
