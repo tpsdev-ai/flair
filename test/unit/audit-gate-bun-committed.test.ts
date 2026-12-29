@@ -169,6 +169,20 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     expect(committed.length).toBe(ROSTER.length + AFTER_CAPTURE.length);
   });
 
+  it("C01 the exceptions for the node-forge advisories of 2026-12-28 cover harper's bundled 1.4.0 in the npm install until 2027-01-16", () => {
+    const published = [
+      "GHSA-4f24-j528-49r3", "GHSA-8vcw-c7rf-mfwq", "GHSA-9qhm-wq3j-j774", "GHSA-cr65-7wx4-q5vw", "GHSA-j9p8-jr9h-jf4f",
+      "GHSA-q5xr-2c22-5qfr", "GHSA-v27q-xm59-5w47",
+    ];
+    const committed = ALLOWLIST.entries.filter((e: any) => published.includes(e.ghsa));
+    expect(committed.map((e: any) => `${e.ghsa} ${e.sources} ${e.version} ${e.expires}`).sort()).toEqual([
+      "GHSA-4f24-j528-49r3 npm-install 1.4.0 2027-01-16",
+      "GHSA-j9p8-jr9h-jf4f npm-install 1.4.0 2027-01-16",
+      "GHSA-q5xr-2c22-5qfr npm-install 1.4.0 2027-01-16",
+      "GHSA-v27q-xm59-5w47 npm-install 1.4.0 2027-01-16",
+    ]);
+  });
+
   it("C01 the real gate admits every roster record against the replayed observation", () => {
     const res = replay(ENTRIES, { dropRetired: true });
     console.log("[C01] replay", res.status, summary(res));

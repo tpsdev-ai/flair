@@ -16,9 +16,9 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   collectDeps,
@@ -504,7 +504,7 @@ function ghostExemption(version: string): Record<string, unknown> {
  * would block that server's event loop. The env is built explicitly (no
  * ambient FLAIR_* can change the policy, the keep-current list or the root).
  */
-async function runGate(script: string, extraEnv: Record<string, string>, extraArgs: string[] = []) {
+async function runGate(script: string, extraEnv: Record<string, string>, extraArgs: string[] = [], cwd?: string) {
   if (!existsSync(script)) setupFailure(`gate script not found at ${script}`);
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "",
@@ -512,6 +512,7 @@ async function runGate(script: string, extraEnv: Record<string, string>, extraAr
     ...extraEnv,
   };
   const proc = Bun.spawn(["node", script, ...extraArgs], {
+    cwd,
     env,
     stdout: "pipe",
     stderr: "pipe",
@@ -2143,17 +2144,32 @@ describe("CLI fail-closed exit — the CI gate refuses the fixture-root override
     expect(exitCode).toBe(2);
   }, 30_000);
 
-  it("--ci without the override scans the real repository root", async () => {
+  it("--ci without the override scans the root the script stands in, here a copy of this repository's manifests", async () => {
+    // A copy without exemptions: an expired one in this repository would end the gate
+    // before its first request, and this case would fail on that day.
+    const root = join(scratch, "copy of this repository");
+    const manifests = readdirSync(join(REPO_ROOT, "packages"))
+      .map((name) => join("packages", name, "package.json"))
+      .filter((path) => existsSync(join(REPO_ROOT, path)));
+    const collector = join("scripts", "lib", "check-dep-ages-collect.mjs");
+    const script = join("scripts", "check-dep-ages.mjs");
+    for (const path of ["package.json", "bun.lock", ...manifests, script, collector]) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      copyFileSync(join(REPO_ROOT, path), join(root, path));
+    }
+    writeAllowlist(root, []);
     const registry = freshRegistry();
     try {
       const { exitCode, output } = await runGate(
-        CLI_SCRIPT,
+        join(root, script),
         { FLAIR_NPM_REGISTRY: registry.url },
         ["--ci"],
+        // Another repository, with one dep: the working directory does not choose the root.
+        writeFixtureRepo(join(scratch, "another working directory")),
       );
       // It did NOT refuse ...
       expect(output).not.toContain("Refusing to run");
-      // ... and it scanned the REAL root (several deps), not the one-dep fixture.
+      // ... and it scanned that root (several deps), not the one-dep fixture.
       expect(registry.requests.length).toBeGreaterThan(1);
       expect(registry.requests).not.toContain(`/${FIXTURE_DEP}`);
       // The fixture registry serves only FIXTURE_VERSION, so the real deps have
