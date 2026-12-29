@@ -1,1 +1,1 @@
-- **`--no-engine-snapshot` now skips the pre-upgrade snapshot it always promised to skip.** In 0.64.0 the option was accepted and the engine-change snapshot was taken anyway; opting out now prints what the upgrade gives up.
+- **`--no-engine-snapshot` now skips the pre-upgrade snapshot its help describes.** In 0.64.0 the option was accepted and the engine-change snapshot was taken anyway; opting out now prints what the upgrade gives up.
