@@ -664,6 +664,27 @@ describe("flair#3672 — CLI address selection with --port", () => {
     }
   }, 60_000);
 
+  it("bootstrap --port sends its context request to the --port instance, not the FLAIR_URL one", async () => {
+    const first = await instance();
+    const second = await startStub(200, { context: "fixture" });
+    const scratch = scratchHome();
+    try {
+      writeAgentKey(scratch.keys, "agent-a");
+      const { code } = await runCli(
+        ["bootstrap", "--agent", "agent-a", "--port", String(portOf(second.url))],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_URL: first.url }),
+        "bootstrap with --port over FLAIR_URL",
+      );
+      expect(code).toBe(0);
+      expect(second.seen).toContainEqual({ method: "POST", path: "/BootstrapMemories" });
+      expect(first.http.seen).toEqual([]);
+      expect(first.ops.seen).toEqual([]);
+    } finally {
+      scratch.cleanup();
+      await second.close();
+    }
+  }, 60_000);
+
   it("import sends its HTTP request to --url over --port and to --port over FLAIR_URL", async () => {
     const first = await instance();
     const second = await instance({ results: [], id: "instance-b" });
