@@ -129,6 +129,7 @@ function baseEnv(home: string, keys: string, extra: Record<string, string | unde
     "FLAIR_ADMIN_USER",
     "FLAIR_AGENT_ID",
     "FLAIR_TOKEN",
+    "HDB_ADMIN_PASSWORD",
   ]) {
     delete env[key];
   }
@@ -613,12 +614,17 @@ describe("flair#3672 — CLI address selection with --port", () => {
       { host: "[::1]", status: 200, body: { id: "instance-a", role: "spoke" }, stream: "stdout", says: "Local instance: instance-a" },
       { host: "[::1]", status: 403, body: { type: "error:AccessViolation" }, stream: "stderr", says: "cannot read LOCAL instance identity" },
     ];
+    // The errors for an address that this machine does not have. Bun gives EADDRINUSE for one on macOS;
+    // the stub asks for port 0, so that is no port in use.
+    const unavailable = ["EADDRNOTAVAIL", "EAFNOSUPPORT", "EADDRINUSE"];
+    const asserted = new Set<string>();
     for (const row of rows) {
       let other: Stub;
       try {
         other = await startStub(row.status, row.body, undefined, row.host);
       } catch (err: unknown) {
         const code = (err as { code?: string }).code ?? "no code";
+        if (!unavailable.includes(code)) throw err;
         console.log(`skipping the ${row.host} ${row.status} row: this machine cannot listen on that address (${code})`);
         continue;
       }
@@ -627,14 +633,19 @@ describe("flair#3672 — CLI address selection with --port", () => {
       try {
         const { stdout, stderr } = await runCli(
           ["federation", "pair", "http://127.0.0.1:1"],
-          baseEnv(scratch.home, scratch.keys, { FLAIR_URL: other.url, FLAIR_AGENT_ID: "agent-a", HDB_ADMIN_PASSWORD: undefined }),
+          baseEnv(scratch.home, scratch.keys, { FLAIR_URL: other.url, FLAIR_AGENT_ID: "agent-a" }),
           `federation pair with a ${row.host} FLAIR_URL answered ${row.status}`,
         );
         expect(row.stream === "stdout" ? stdout : stderr).toContain(row.says);
+        asserted.add(`${row.host} ${row.status}`);
       } finally {
         scratch.cleanup();
         await other.close();
       }
+    }
+    if (process.env.CI) {
+      const complete = ["127.0.0.2", "[::1]"].filter((host) => asserted.has(`${host} 200`) && asserted.has(`${host} 403`));
+      expect(complete, "CI has to run both rows of at least one of the two hosts").not.toEqual([]);
     }
   }, 60_000);
 
@@ -711,7 +722,7 @@ describe("flair#3672 — CLI address selection with --port", () => {
     const opsBodies: unknown[] = [];
     const http = await startStub(200, { id: "instance-b" }, ({ path }) => {
       if (path === "/FederationPeers") {
-        return { body: { peers: [{ id: "hub-b", role: "hub", status: "paired", address: "http://127.0.0.1:1" }] } };
+        return { body: { peers: [{ id: "hub-b", role: "hub", status: "paired", endpoint: "http://127.0.0.1:1" }] } };
       }
       if (path === "/FederationInstance") return { body: { id: "instance-b", role: "spoke" } };
       return undefined;
