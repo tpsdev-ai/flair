@@ -1,15 +1,6 @@
 // cli-typed-port-3672.test.ts — flair#3672.
 //
-// A `--port` typed on the command line names the instance on this host, so it
-// outranks FLAIR_TARGET and FLAIR_URL: one command must not read one instance
-// and write to another. `--target` and `--url` still win over `--port`.
-//
-// Most cases drive the built CLI against one or two Harper-shaped listeners, each
-// relaying to its own stub that records what it received, so "which listener
-// got the request" is a count, not an inference. The `federation pair` cases read
-// what the command prints; the "Remote" ones use a plain stub. Two cases run in
-// this process, not through the built CLI: `typedPort`, and `flair init`, which
-// binds that command's CLI helpers.
+// Check request destinations under competing address settings. Pair also checks the identity labels. typedPort and init run in-process.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
@@ -117,7 +108,7 @@ function runCli(
   });
 }
 
-/** A temporary HOME and key dir for one case; no real ~/.flair is read. */
+/** Temporary HOME and key directory for a CLI case. */
 function scratchHome(): { home: string; keys: string; cleanup: () => void } {
   const home = mkdtempSync(join(tmpdir(), "flair-3672-home-"));
   const keys = join(home, "keys");
@@ -149,7 +140,7 @@ function baseEnv(home: string, keys: string, extra: Record<string, string | unde
   return env;
 }
 
-/** A signing key so a write can authenticate. Value is a fixture, not a real key. */
+/** Write a fixed signing seed for the fixture agent. */
 function writeAgentKey(keysDir: string, agentId: string): void {
   writeFileSync(join(keysDir, `${agentId}.key`), Buffer.alloc(32, 7), { mode: 0o600 });
 }
@@ -158,7 +149,7 @@ beforeAll(() => {
   ensureCliBuild();
 }, 120_000);
 
-describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () => {
+describe("flair#3672 — CLI address selection with --port", () => {
   async function twoInstances(): Promise<{ first: Stub; second: Stub; firstUrl: string; secondPort: number; stop: () => Promise<void> }> {
     const first = await startStub(200, { results: [] });
     const second = await startStub(200, { results: [] });
@@ -211,7 +202,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     { name: "federation verify", args: ["federation", "verify", "--agent", "agent-a", "--wait", "0"] },
   ];
   for (const c of federationCases) {
-    it(`${c.name} with FLAIR_URL names the --port instance, not the FLAIR_URL one`, async () => {
+    it(`${c.name} sends a request to the --port instance and none to the FLAIR_URL instance`, async () => {
       const first = await instance();
       const second = await instance();
       const scratch = scratchHome();
@@ -330,7 +321,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("--target still wins over --port", async () => {
+  it("search prefers --target over --port", async () => {
     const { first, second, firstUrl, secondPort, stop } = await twoInstances();
     const scratch = scratchHome();
     try {
@@ -416,7 +407,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("--ops-port, FLAIR_OPS_PORT, --ops-target and FLAIR_OPS_TARGET each name the operations port of a typed --port", async () => {
+  it("federation instance list reaches the distinct ops port with each of the four ops settings", async () => {
     const second = await instanceWithDistinctOps({ results: [], id: "instance-b" });
     const opsUrl = `http://127.0.0.1:${second.opsPort}`;
     const rows: Array<{ name: string; args: string[]; env: Record<string, string> }> = [
@@ -442,7 +433,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("--url with --port gives the request to --url", async () => {
+  it("search prefers --url over --port", async () => {
     const first = await instance();
     const second = await instance();
     const scratch = scratchHome();
@@ -480,7 +471,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("--port abc with FLAIR_TARGET set leaves the work on the FLAIR_TARGET instance", async () => {
+  it("with --port abc, prune and instance list send requests to the FLAIR_TARGET instance", async () => {
     const first = await instance();
     const rows: Array<{ name: string; args: string[]; listener: "http" | "ops" }> = [
       { name: "federation prune", args: ["federation", "prune"], listener: "http" },
@@ -543,8 +534,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
 
   it("flair import with --port and --ops-port sends nothing to the FLAIR_TARGET instance", async () => {
     const first = await instance();
-    // The prepare read is answered; the 409 for the insert makes the command look
-    // up the stored row on the operations address, and that lookup ends it.
+    // The duplicate-agent response triggers the stored-agent lookup through ops.
     const second = await instanceWithDistinctOps({ results: [], id: "instance-b" }, ({ path, json }) => {
       if (path !== "/AgentAdminMutation") return undefined;
       const command = json as { op?: string; for?: string; id?: string } | undefined;
@@ -573,7 +563,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("federation pair with FLAIR_TARGET and --port labels the instance it contacts as Local", async () => {
+  it("federation pair prints Local with --port and a conflicting FLAIR_TARGET", async () => {
     const second = await instance({ results: [], peers: [], id: "instance-b" });
     const hub = await startStub();
     const hubUrl = hub.url;
@@ -591,7 +581,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("federation pair with a FLAIR_URL that is not a local name says Remote, also when the instance refuses the read", async () => {
+  it("federation pair labels a 0.0.0.0 identity URL Remote on success and REMOTE on AccessViolation", async () => {
     const answers = [
       { status: 200, body: { id: "instance-a", role: "spoke" }, says: "Remote instance: instance-a" },
       { status: 403, body: { type: "error:AccessViolation" }, says: "cannot read REMOTE instance identity" },
@@ -601,9 +591,6 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
       const scratch = scratchHome();
       writeAgentKey(scratch.keys, "agent-a");
       try {
-        // 0.0.0.0 connects to the listener on this host, and isLocalBase does not
-        // count it as local, so it stands for another machine without a network.
-        // No --token: pair ends after the identity read and sends nothing to the hub.
         const { stdout, stderr } = await runCli(
           ["federation", "pair", "http://127.0.0.1:1"],
           baseEnv(scratch.home, scratch.keys, { FLAIR_URL: `http://0.0.0.0:${portOf(other.url)}`, FLAIR_AGENT_ID: "agent-a" }),
@@ -617,7 +604,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("flair import: --url wins over --port, and --port wins over FLAIR_URL", async () => {
+  it("import sends its HTTP request to --url over --port and to --port over FLAIR_URL", async () => {
     const first = await instance();
     const second = await instance({ results: [], id: "instance-b" });
     const rows = [
@@ -660,7 +647,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   });
 
-  it("flair init hands resolveTarget no typed port, so FLAIR_TARGET still names a remote install", async () => {
+  it("init passes only the target option to resolveTarget when --port is supplied", async () => {
     const savedTarget = process.env.FLAIR_TARGET;
     process.env.FLAIR_TARGET = "http://127.0.0.1:1";
     const handed: Array<Record<string, unknown>> = [];

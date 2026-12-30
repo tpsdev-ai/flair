@@ -88,7 +88,7 @@ describe("federationStatusUrlSetting", () => {
     expect(federationStatusUrlSetting({ port: "19926" })).toBe("--port");
   });
 
-  test("a --port that is not a positive number is not the setting", () => {
+  test("--port abc leaves FLAIR_URL as the named setting", () => {
     process.env.FLAIR_URL = "http://env-url";
     expect(federationStatusUrlSetting({ port: "abc" })).toBe("FLAIR_URL");
   });

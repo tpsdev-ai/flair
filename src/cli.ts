@@ -1394,12 +1394,7 @@ function resolveHttpPort(opts: { port?: string | number; dataDir?: string }, mod
   );
 }
 
-// Unified base URL resolution. Precedence:
-//   --target > --url > a typed --port as http://127.0.0.1:<port> > FLAIR_TARGET env
-//   > FLAIR_URL env > http://127.0.0.1:<resolveHttpPort>
-//
-// A typed --port names the instance on this host, so it outranks both env vars
-// (flair#3672): a command must not read one instance and write to another.
+// HTTP order: --target > --url > positive --port on 127.0.0.1 > FLAIR_TARGET > FLAIR_URL > local defaults.
 //
 // Every user-facing command that talks to a Flair instance should call this
 // instead of hand-rolling the precedence. Keeps remote-target switching
@@ -2573,9 +2568,8 @@ export function classifyOpsSocketPosture(
 // ─── Target resolution (remote Flair instance) ─────────────────────────────────
 // --target <url> (or FLAIR_TARGET env) points all CLI operations at a remote
 // Flair instance instead of localhost. This enables bootstrapping and
-// managing Fabric-deployed Flair instances. A typed --port names the instance
-// on this host, so it resolves to its loopback URL and outranks FLAIR_TARGET
-// (flair#3672); --target still wins over it.
+// managing Fabric-deployed Flair instances.
+// Resolve --target, then a positive --port on loopback, then FLAIR_TARGET.
 
 function resolveTarget(opts: { target?: string; port?: string | number }): string | undefined {
   if (opts.target) return opts.target;
@@ -2591,13 +2585,7 @@ function resolveOpsTarget(opts: { opsTarget?: string }): string | undefined {
   return opts.opsTarget || process.env.FLAIR_OPS_TARGET || undefined;
 }
 
-/** Compute the effective ops API URL for remote commands.
- *  - If --ops-target or FLAIR_OPS_TARGET is set, use it directly (no derivation).
- *  - Else without --target and with a typed --port, the loopback ops endpoint
- *    of that port's instance (credentialOpsPort, flair#3672).
- *  - Else if --target or FLAIR_TARGET is set, derive ops URL via resolveOpsUrlFromTarget.
- *  - Else return undefined (fall back to localhost resolution).
- */
+/** Check operations URL overrides first, then --target, a positive --port and FLAIR_TARGET. */
 function resolveEffectiveOpsUrl(opts: { target?: string; port?: string | number; opsTarget?: string; opsPort?: string | number }): string | undefined {
   const opsTarget = resolveOpsTarget(opts);
   if (opsTarget) return opsTarget.replace(/\/$/, "");

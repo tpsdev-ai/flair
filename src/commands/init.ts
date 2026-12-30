@@ -1001,8 +1001,7 @@ addAdminPassOptions(
   .option("--flair-admin-pass <pass>", "Password for Flair's admin user (env: FLAIR_ADMIN_PASS; generated if omitted)")
   .action(async (opts) => {
     const agentId: string | undefined = opts.agentId ?? opts.agent;
-    // `flair init` reads FLAIR_TARGET even when --port is typed: here the env
-    // var names the install on another machine (flair#3672).
+    // Keep --port out of init's remote-target lookup (flair#3672).
     const target = resolveTarget({ target: opts.target });
     const opsTarget = resolveOpsTarget(opts);
 

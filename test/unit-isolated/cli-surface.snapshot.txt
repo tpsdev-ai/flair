@@ -276,10 +276,10 @@ flair keys prune
       description: Directory to scan for key files (else FLAIR_KEY_DIR, ~/.flair/keys)
       attr: keysDir
     --instance <url>
-      description: Flair instance to check registration against (else a typed --port, FLAIR_TARGET, FLAIR_URL, config)
+      description: Flair URL for registration checks
       attr: instance
     --port <port>
-      description: Harper HTTP port: selects the instance when --instance is not set; the local orphan check reads it too
+      description: Harper HTTP port
       attr: port
 
 flair hook
@@ -3403,10 +3403,8 @@ Options:
                     would move and why)
   --keys-dir <dir>  Directory to scan for key files (else FLAIR_KEY_DIR,
                     ~/.flair/keys)
-  --instance <url>  Flair instance to check registration against (else a typed
-                    --port, FLAIR_TARGET, FLAIR_URL, config)
-  --port <port>     Harper HTTP port: selects the instance when --instance is
-                    not set; the local orphan check reads it too
+  --instance <url>  Flair URL for registration checks
+  --port <port>     Harper HTTP port
   -h, --help        display help for command
 
 Global Options:

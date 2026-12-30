@@ -2133,13 +2133,8 @@ export function register(program: Command): void {
         opts,
         envAdminPass(),
       );
-      // One URL for the identity GET and the named error. resolveBaseUrl
-      // honors --target / --url / a typed --port / FLAIR_TARGET / FLAIR_URL —
-      // the same host the GET actually probes (do not cite resolveBaseUrl only
-      // in the rewriter while api() falls through to resolveHttpPort({})).
+      // Use the same base URL for the spoke identity GET and its diagnostic.
       const identityUrl = resolveBaseUrl(opts).replace(/\/$/, "");
-      // A typed --port resolves to a loopback URL on this host, so the side is
-      // whatever URL is actually contacted, not whether a target was set.
       const remoteInstance = !isLocalBase(identityUrl);
       // Set immediately before the hub's FederationPair request, so the outer
       // catch can say whether the one-time token may already be consumed.
