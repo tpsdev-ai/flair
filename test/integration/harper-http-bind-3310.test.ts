@@ -113,3 +113,30 @@ test("a Harper whose operations port is taken is started again on fresh ports", 
     finally { rmSync(root, { recursive: true, force: true }); }
   }
 }, 180_000);
+
+test("a caller's folder keeps its database when its Harper is started again", async () => {
+  if (process.env.HARPER_HTTP_URL) throw new Error("HTTP bind test requires a local Harper spawn");
+  const root = mkdtempSync(join(tmpdir(), "flair-bind-ops-"));
+  const installDir = mkdtempSync(join(tmpdir(), "flair-bind-own-"));
+  const marker = join(installDir, "database", "written-before-the-retry");
+  const originalLog = console.log;
+  console.log = (...args) => {
+    if (args.join(" ").includes("retrying with fresh ports")) writeFileSync(marker, "");
+    originalLog(...args);
+  };
+  let harper: HarperInstance | undefined;
+  try {
+    const preload = resolve(import.meta.dir, "../fixtures/harper-http-squatter-3310.cjs");
+    harper = await startHarper({ installDir, readinessTimeoutMs: 20_000, serverEnv: {
+      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${preload}`.trim(),
+      FLAIR_TEST_HTTP_SQUAT_DIR: root,
+      FLAIR_TEST_SQUAT_VAR: "OPERATIONSAPI_NETWORK_PORT",
+    } });
+    expect(existsSync(marker)).toBe(true);
+    expect(existsSync(join(installDir, "database-after-install"))).toBe(false);
+  } finally {
+    console.log = originalLog;
+    try { if (harper) await stopHarper(harper); }
+    finally { for (const dir of [root, installDir]) rmSync(dir, { recursive: true, force: true }); }
+  }
+}, 180_000);
