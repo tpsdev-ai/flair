@@ -496,6 +496,31 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
     expect(restartCalls).toBe(1);
   });
 
+  test("after a failed installation and a failed verification there is nothing to roll back", async () => {
+    const fixture = await prepareDataRollback();
+    const installs: string[] = [];
+    rebindCli({
+      runPackageInstall: (spec: string) => {
+        installs.push(spec);
+        throw new Error("no such version");
+      },
+      restartAfterUpgrade: async () => { fixture.events.push("restart"); },
+      verifyAuthedGet: async () => { throw new Error("no answer"); },
+    });
+    const before = dataFiles(fixture.dataDir);
+    const { code, out } = await runUpgrade(["--no-engine-snapshot"]);
+    expect(code).toBe(1);
+    expect(out).toContain("post-restart verification failed");
+    expect(out).toContain("there is nothing to roll back: @tpsdev-ai/flair@0.54.1 stays installed");
+    expect(out).toContain("Resolve the failures above, then: flair restart");
+    expect(out).not.toContain("new engine");
+    expect(out).not.toContain("JSON export");
+    expect(out).not.toContain("Rolling back");
+    expect(installs).toEqual(["@tpsdev-ai/flair@0.54.2"]);
+    expect(dataFiles(fixture.dataDir)).toEqual(before);
+    expect(fixture.events).toEqual(["restart"]);
+  });
+
   test("the same refusal leaves the new plain tree and the previous one where they are", async () => {
     const fixture = await prepareDataRollback();
     const tree = join(fixture.root, "package");
