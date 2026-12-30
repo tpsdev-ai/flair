@@ -598,7 +598,7 @@ describe("flair#3672 — CLI address selection with --port", () => {
           baseEnv(scratch.home, scratch.keys, { FLAIR_URL: `http://0.0.0.0:${portOf(other.url)}`, FLAIR_AGENT_ID: "agent-a" }),
           `federation pair with a FLAIR_URL that is not a local name, answered ${status}`,
         );
-        expect(stdout + stderr).toContain(says);
+        expect(status === 200 ? stdout : stderr).toContain(says);
       } finally {
         scratch.cleanup();
         await other.close();
