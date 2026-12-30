@@ -1425,7 +1425,7 @@ function resolveBaseUrl(opts: { target?: string; url?: string; port?: string | n
  * actually configured instead of reporting the recorded port unreachable.
  *
  * Returns `null` when an explicit override is in play (nothing to fall back
- * from) — a --target, a --url, FLAIR_TARGET, FLAIR_URL, or a typed --port — or
+ * from) — a --target, a --url, FLAIR_TARGET, FLAIR_URL, or a positive --port — or
  * when the two ports already agree.
  */
 function alternateConfiguredLocalPort(opts: { target?: string; url?: string; port?: string | number }): number | null {

@@ -248,4 +248,18 @@ describe("flair#3232: status sends no credential to /Health", () => {
     expect(output).not.toMatch(/unreachable|nothing answered/i);
     expect(exitCode).toBe(1);
   }, 20_000);
+
+  test("a typed --port is the only port that is asked (flair#3676)", async () => {
+    const configured = fakeServer(() => Response.json({ ok: true, version: "0.0.0-fixture" }));
+    const primaryPort = closedPort();
+    writeConfigPort(configured.port);
+
+    const { output, exitCode } = await runStatus(["--port", String(primaryPort)]);
+
+    expect(refused).toEqual([`http://127.0.0.1:${primaryPort}/Health`]);
+    expect(configured.seen).toEqual([]);
+    expect(output).toContain("unreachable");
+    expect(output).not.toContain("config.yaml");
+    expect(exitCode).toBe(1);
+  }, 20_000);
 });

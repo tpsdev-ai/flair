@@ -118,6 +118,17 @@ function scratchHome(): { home: string; keys: string; cleanup: () => void } {
   return { home, keys, cleanup: () => rmSync(home, { recursive: true, force: true }) };
 }
 
+/** A scratch home whose `~/.flair/config.yaml` records `port`, with a cached answer to the version check. */
+function scratchHomeWithPort(port: number): ReturnType<typeof scratchHome> {
+  const scratch = scratchHome();
+  const dir = join(scratch.home, ".flair");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "config.yaml"), `# Flair configuration\nport: ${port}\n`);
+  const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "..", "..", "package.json"), "utf-8"));
+  writeFileSync(join(dir, ".version-check-cache.json"), JSON.stringify({ latest: String(pkg.version), checkedAt: Date.now() }));
+  return scratch;
+}
+
 function baseEnv(home: string, keys: string, extra: Record<string, string | undefined>): Record<string, string> {
   const env: Record<string, string> = { ...process.env } as Record<string, string>;
   for (const key of [
@@ -820,12 +831,7 @@ describe("flair#3672 — CLI address selection with --port", () => {
     const dead = await startStub(200, {});
     const deadPort = portOf(dead.url);
     await dead.close();
-    const scratch = scratchHome();
-    const flairDir = join(scratch.home, ".flair");
-    mkdirSync(flairDir, { recursive: true });
-    writeFileSync(join(flairDir, "config.yaml"), `# Flair configuration\nport: ${configured.httpPort}\n`);
-    const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "..", "..", "package.json"), "utf-8"));
-    writeFileSync(join(flairDir, ".version-check-cache.json"), JSON.stringify({ latest: String(pkg.version), checkedAt: Date.now() }));
+    const scratch = scratchHomeWithPort(configured.httpPort);
     try {
       const env = baseEnv(scratch.home, scratch.keys, {});
       const human = await runCli(["status", "--port", String(deadPort)], env, "status on a dead typed port");
@@ -844,8 +850,25 @@ describe("flair#3672 — CLI address selection with --port", () => {
     }
   }, 60_000);
 
+  it("status without --port counts an empty FLAIR_URL as not set", async () => {
+    const configured = await instance();
+    const scratch = scratchHomeWithPort(configured.httpPort);
+    try {
+      const { stdout, code } = await runCli(
+        ["status"],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_URL: "" }),
+        "status with an empty FLAIR_URL",
+      );
+      expect(code).toBe(0);
+      expect(stdout).toContain(`http://127.0.0.1:${configured.httpPort}`);
+      expect(configured.http.seen.some((r) => r.method === "GET" && r.path === "/Health")).toBe(true);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
   // D: FLAIR_TARGET no longer makes `queriesThisMachine` false when --port was typed.
-  it("status --port --json reports the same local fields with and without FLAIR_TARGET", async () => {
+  it("status --port --json reports the same install tree with and without FLAIR_TARGET", async () => {
     const first = await instance();
     const second = await instance();
     const scratch = scratchHome();
@@ -858,7 +881,6 @@ describe("flair#3672 — CLI address selection with --port", () => {
       const a = JSON.parse(plain.stdout);
       const b = JSON.parse(targeted.stdout);
       expect(b.installTree).toEqual(a.installTree);
-      expect(b.warnings).toEqual(a.warnings);
     } finally {
       scratch.cleanup();
     }

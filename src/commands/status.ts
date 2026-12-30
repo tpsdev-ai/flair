@@ -332,7 +332,7 @@ export function isLocalhostUrl(url: string): boolean {
 /** The port of `url`, also when it is the default port of the protocol. */
 const portOf = (url: string): number => { const { port, protocol } = new URL(url); return Number(port || (protocol === "https:" ? 443 : 80)); };
 
-/** Whether the CLI reads the instance that it resolves on this machine. With a nonempty `--target` it never does, and neither does FLAIR_TARGET unless a positive --port was typed: the CLI then asks that local port. */
+/** Whether the CLI reads the instance that it resolves on this machine. With a nonempty `--target` it never does; with FLAIR_TARGET only when a positive --port was typed, which comes before it. */
 function queriesThisMachine(opts: any, baseUrl: string): boolean {
   if (!isLocalhostUrl(baseUrl) || opts.target || (process.env.FLAIR_TARGET && typedPort(opts) === null)) return false;
   return portOf(baseUrl) === resolveHttpPort(opts);
@@ -474,8 +474,11 @@ const statusCmd = program
     // When unreachable on a localhost URL, probe candidate ports to detect
     // config-vs-daemon port drift. Surface the actually-listening
     // port with a fix recipe — better UX than just "unreachable."
+    // A positive --port names the instance: the configured port was not asked,
+    // and no other port is looked for.
+    const portNamed = typedPort(opts) !== null;
     let discoveredPort: number | null = null;
-    if (!healthy && isLocalhostUrl(baseUrl)) {
+    if (!healthy && !portNamed && isLocalhostUrl(baseUrl)) {
       discoveredPort = await discoverLocalFlairPort(baseUrl, unauthorizedUrl);
     }
 
@@ -556,7 +559,7 @@ const statusCmd = program
         for (const line of formatPortDriftGuidance({
           baseUrl,
           discoveredPort: null,
-          configuredPort: readPortFromConfig(),
+          configuredPort: portNamed ? null : readPortFromConfig(),
         })) {
           console.log(line);
         }
