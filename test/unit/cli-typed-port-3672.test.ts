@@ -383,7 +383,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     const scratch = scratchHome();
     try {
       mkdirSync(join(scratch.home, ".flair"), { recursive: true });
-      writeFileSync(join(scratch.home, ".flair", "config.yaml"), `# Flair configuration\nport: ${first.httpPort}\nopsPort: 19999\n`);
+      writeFileSync(join(scratch.home, ".flair", "config.yaml"), `# Flair configuration\nport: ${first.httpPort}\nopsPort: ${first.httpPort - 1}\n`);
       const { stderr } = await runCli(
         ["federation", "instance", "list", "--admin-pass", "fixture-admin", "--port", String(second.httpPort)],
         baseEnv(scratch.home, scratch.keys, {}),
@@ -543,8 +543,8 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
 
   it("flair import with --port and --ops-port sends nothing to the FLAIR_TARGET instance", async () => {
     const first = await instance();
-    // The prepare read is answered so the command reaches the stored-row read
-    // on the operations address; a 409 for the insert ends it there.
+    // The prepare read is answered; the 409 for the insert makes the command look
+    // up the stored row on the operations address, and that lookup ends it.
     const second = await instanceWithDistinctOps({ results: [], id: "instance-b" }, ({ path, json }) => {
       if (path !== "/AgentAdminMutation") return undefined;
       const command = json as { op?: string; for?: string; id?: string } | undefined;
@@ -644,7 +644,7 @@ describe("flair#3672: a typed --port outranks FLAIR_URL and FLAIR_TARGET", () =>
     }
   }, 60_000);
 
-  it("typedPort: a positive number in either form, null for every other value", () => {
+  it("typedPort: a positive number as text or number; null for the absent, empty, zero, negative and non-numeric values listed", () => {
     const rows: Array<[unknown, number | null]> = [
       [undefined, null],
       [null, null],

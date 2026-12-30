@@ -227,8 +227,8 @@ addAdminPassOptions(
       seedOpsTarget = resolveEffectiveOpsUrl({
         target: opts.url,
         opsTarget: givenOpsTarget,
-        // Without --url the destination is this host's instance, named by the
-        // typed --port: pair its operations endpoint too (flair#3672).
+        // When --url is absent and --port was supplied, pair the operations
+        // endpoint with that local port (flair#3672).
         ...(opts.url === undefined ? { port: opts.port, opsPort: opts.opsPort } : {}),
       }) ?? opsPort;
     } catch {

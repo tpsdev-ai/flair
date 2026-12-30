@@ -660,7 +660,7 @@ export function register(program: Command): void {
     .option("--apply", "Actually move prunable keys (default: dry-run, prints what would move and why)")
     .option("--keys-dir <dir>", "Directory to scan for key files (else FLAIR_KEY_DIR, ~/.flair/keys)")
     .option("--instance <url>", "Flair instance to check registration against (else a typed --port, FLAIR_TARGET, FLAIR_URL, config)")
-    .option("--port <port>", "Harper HTTP port (used when --instance is not set)")
+    .option("--port <port>", "Harper HTTP port: selects the instance when --instance is not set; the local orphan check reads it too")
     .action(async (opts) => {
       let keysDir: string = opts.keysDir ?? process.env.FLAIR_KEY_DIR ?? defaultKeysDir();
       const apply = !!opts.apply;

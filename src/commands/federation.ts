@@ -2146,7 +2146,8 @@ export function register(program: Command): void {
       let hubContacted = false;
       try {
         // flair#820: the identity GET is pair's first step and is allowAdmin.
-        // A 403 here is LOCAL (or the --target instance), never the hub handshake.
+        // This refusal comes from the spoke identity GET at identityUrl, before
+        // the hub handshake.
         // Rewrite Harper's raw AccessViolation into a named role/grant error.
         let instance: any;
         try {

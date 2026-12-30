@@ -2592,10 +2592,10 @@ function resolveOpsTarget(opts: { opsTarget?: string }): string | undefined {
 }
 
 /** Compute the effective ops API URL for remote commands.
- *  - If --ops-target is set, use it directly (no derivation).
+ *  - If --ops-target or FLAIR_OPS_TARGET is set, use it directly (no derivation).
  *  - Else without --target and with a typed --port, the loopback ops endpoint
  *    of that port's instance (credentialOpsPort, flair#3672).
- *  - Else if --target is set, derive ops URL via resolveOpsUrlFromTarget.
+ *  - Else if --target or FLAIR_TARGET is set, derive ops URL via resolveOpsUrlFromTarget.
  *  - Else return undefined (fall back to localhost resolution).
  */
 function resolveEffectiveOpsUrl(opts: { target?: string; port?: string | number; opsTarget?: string; opsPort?: string | number }): string | undefined {
