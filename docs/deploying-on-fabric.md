@@ -152,8 +152,11 @@ A managed endpoint is HTTPS on 443 with no port. **Fabric's ops API runs on the 
 address, on any command that touches it: `init --target`, `agent add --target`, `federation token --target`.
 `--agent-id` does not accept a target with a path segment.
 
-Precedence: `--target` > `--url` > `FLAIR_TARGET` > `FLAIR_URL` > localhost. For ops:
-`--ops-target` > `FLAIR_OPS_TARGET` > derived > localhost.
+For `search` and `bootstrap`, the HTTP address order is
+`--target` > `--url` > a positive `--port` on `127.0.0.1` > `FLAIR_TARGET` > `FLAIR_URL` > local defaults.
+`federation sync` follows this order without `--url`.
+`import` uses `--url` or a local HTTP port.
+For `federation sync` and `import`, `--ops-target` and `FLAIR_OPS_TARGET` override operations URL derivation.
 
 ## Auth
 

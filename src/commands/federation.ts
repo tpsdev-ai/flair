@@ -15,6 +15,7 @@ import { encodeRecordId } from "../lib/record-id-path.js";
 import { forgetCommandInstanceGuards, InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { instanceOpsFetcher } from "../lib/instance-credential-send.js";
 import { normalizeHubUrl } from "../lib/hub-url.js";
+import { typedPort } from "../lib/typed-port.js";
 import { FETCH_WAIT_LIMIT_MS, sendFetch } from "../lib/long-request.js";
 import { PEER_STATUS, isPeerMemberStatus } from "../lib/peer-status.js";
 import { protoSafeRecord } from "../lib/proto-safe-record.js";
@@ -42,6 +43,7 @@ import {
   defaultAdminPassPath,
   envAdminPass,
   isLocalBase,
+  isLoopbackBase,
   resolveAdminUser,
   addAdminPassOptions,
   applyAdminPassFile,
@@ -89,9 +91,9 @@ import {
 
 export type FederationCli = {
   api: (...args: any[]) => Promise<any>;
-  resolveTarget: (opts: { target?: string }) => string | undefined;
+  resolveTarget: (opts: { target?: string; port?: string | number }) => string | undefined;
   resolveBaseUrl: (opts: { target?: string; url?: string; port?: string | number }) => string;
-  resolveEffectiveOpsUrl: (opts: { target?: string; opsTarget?: string }) => string | undefined;
+  resolveEffectiveOpsUrl: (opts: { target?: string; port?: string | number; opsTarget?: string; opsPort?: string | number }) => string | undefined;
   resolveOpsPort: (opts: { opsPort?: string | number; port?: string | number }) => number;
   addSharedCredentialOptions: (cmd: Command) => Command;
   addSharedIdentityOption: (cmd: Command) => Command;
@@ -115,13 +117,13 @@ export function bindCli(fns: FederationCli): void {
 function api(...args: any[]): Promise<any> {
   return cli.api(...args);
 }
-function resolveTarget(opts: { target?: string }): string | undefined {
+function resolveTarget(opts: { target?: string; port?: string | number }): string | undefined {
   return cli.resolveTarget(opts);
 }
 function resolveBaseUrl(opts: { target?: string; url?: string; port?: string | number }): string {
   return cli.resolveBaseUrl(opts);
 }
-function resolveEffectiveOpsUrl(opts: { target?: string; opsTarget?: string }): string | undefined {
+function resolveEffectiveOpsUrl(opts: { target?: string; port?: string | number; opsTarget?: string; opsPort?: string | number }): string | undefined {
   return cli.resolveEffectiveOpsUrl(opts);
 }
 function resolveOpsPort(opts: { opsPort?: string | number; port?: string | number }): number {
@@ -627,7 +629,7 @@ export async function persistLocalPeerPresenceSyncAt(args: {
  * and `error` when the peer list could not be read. A driver verdict is a
  * diagnostic aid; it must never be the reason `federation sync status` fails.
  */
-async function latestPeerContact(opts: { target?: string; adminPass?: string; adminUser?: string }): Promise<{ lastSyncAt: string | null; error: Error | null }> {
+async function latestPeerContact(opts: { target?: string; port?: string | number; adminPass?: string; adminUser?: string }): Promise<{ lastSyncAt: string | null; error: Error | null }> {
   try {
     const target = resolveTarget(opts);
     const baseUrl = target ? target.replace(/\/$/, "") : undefined;
@@ -661,7 +663,7 @@ async function latestPeerContact(opts: { target?: string; adminPass?: string; ad
  * `--target` points at someone else's hub would be a confident claim about a
  * machine we cannot see, so the driver block is suppressed for remote targets.
  */
-function driverCheckAppliesTo(opts: { target?: string }): boolean {
+function driverCheckAppliesTo(opts: { target?: string; port?: string | number }): boolean {
   const target = resolveTarget(opts);
   return !target || isLocalBase(target.replace(/\/$/, ""));
 }
@@ -675,9 +677,9 @@ function driverCheckAppliesTo(opts: { target?: string }): boolean {
  */
 export function federationStatusUrlSetting(opts: { target?: string; port?: string | number }): string {
   if (opts.target) return "--target";
+  if (typedPort(opts) !== null) return "--port";
   if (process.env.FLAIR_TARGET) return "FLAIR_TARGET";
   if (process.env.FLAIR_URL) return "FLAIR_URL";
-  if (opts.port !== undefined && opts.port !== null && String(opts.port) !== "") return "--port";
   return "FLAIR_URL or --port";
 }
 
@@ -2123,7 +2125,6 @@ export function register(program: Command): void {
       // trailing slash on the typed URL does not add an empty path segment to
       // the appended pairing route or the stored hub-peer endpoint.
       const hubUrl = normalizeHubUrl(hubUrlArg);
-      const target = resolveTarget(opts);
       // flair#1873: resolve the SPOKE admin credential FIRST, before any
       // request. `--admin-pass-file` is read in-process (mode 0600 enforced),
       // so a refusal sends nothing anywhere; combining it with --admin-pass is
@@ -2133,17 +2134,16 @@ export function register(program: Command): void {
         opts,
         envAdminPass(),
       );
-      // One URL for the identity GET and the named error. resolveBaseUrl
-      // honors --target / FLAIR_TARGET / FLAIR_URL / --port — the same host
-      // the GET actually probes (do not cite resolveBaseUrl only in the
-      // rewriter while api() falls through to resolveHttpPort({})).
+      // Use the same base URL for the spoke identity GET and its diagnostic.
       const identityUrl = resolveBaseUrl(opts).replace(/\/$/, "");
+      const remoteInstance = !isLoopbackBase(identityUrl);
       // Set immediately before the hub's FederationPair request, so the outer
       // catch can say whether the one-time token may already be consumed.
       let hubContacted = false;
       try {
         // flair#820: the identity GET is pair's first step and is allowAdmin.
-        // A 403 here is LOCAL (or --target REMOTE), never the hub handshake.
+        // This refusal comes from the spoke identity GET at identityUrl, before
+        // the hub handshake.
         // Rewrite Harper's raw AccessViolation into a named role/grant error.
         let instance: any;
         try {
@@ -2159,11 +2159,11 @@ export function register(program: Command): void {
         } catch (err: unknown) {
           throw rewriteFederationPairLocalAccessError(err, {
             url: redactUrl(identityUrl),
-            side: target ? "REMOTE" : "LOCAL",
+            side: remoteInstance ? "REMOTE" : "LOCAL",
             agentId: process.env.FLAIR_AGENT_ID,
           });
         }
-        console.log(`${target ? "Remote" : "Local"} instance: ${instance.id} (${instance.role})`);
+        console.log(`${remoteInstance ? "Remote" : "Local"} instance: ${instance.id} (${instance.role})`);
 
         // Determine token source: --token-from wins if both specified
         if (opts.tokenFrom && opts.token) {
