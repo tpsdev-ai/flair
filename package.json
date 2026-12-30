@@ -1,6 +1,6 @@
 {
   "name": "@tpsdev-ai/flair",
-  "version": "0.64.0",
+  "version": "0.65.0",
   "packageManager": "bun@1.4.5",
   "description": "Identity, memory, and soul for AI agents. Cryptographic identity (Ed25519), semantic memory with local embeddings, and persistent personality — all in a single process.",
   "type": "module",
@@ -71,7 +71,7 @@
     "jose": "6.2.2",
     "js-yaml": "^4.3.2",
     "semver": "7.8.6",
-    "tar": "8.0.2",
+    "tar": "8.2.2",
     "tweetnacl": "1.0.3"
   },
   "overrides": {
@@ -102,14 +102,14 @@
     "body-parser": "2.4.0",
     "joi": "17.13.9",
     "moment": "^2.31.0",
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.6",
     "http-cache-semantics": "^4.3.0",
     "proxy-addr": "^2.0.8",
     "@modelcontextprotocol/sdk": "1.32.0",
     "handlebars": "4.7.10",
     "simple-git": "4.0.2",
     "@simple-git/argv-parser": "2.0.1",
-    "node-forge": "1.4.4",
+    "node-forge": "1.5.0",
     "systeminformation": "5.33.16",
     "@hono/node-server": "2.1.6",
     "cross-spawn": "7.1.2",

@@ -1,0 +1,1 @@
+- **tar 8.2.2.** Flair reads and writes its snapshot archives with it. npm lists advisories for the version before, 8.0.2, two of them high: extracting a gzip archive that fails partway could end the process, and `ReadEntry.arrayBuffer()`, which Flair does not call, could return bytes from outside the entry.

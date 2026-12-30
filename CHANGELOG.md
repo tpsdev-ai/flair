@@ -18,6 +18,812 @@ node scripts/changelog-fragments.mjs check    # what CI checks
 version cut. **Do not add entries to this section by hand** — the release step replaces its body,
 so a hand-written entry here is lost.
 
+## [0.65.0] - 2026-12-29
+
+### Added
+
+- **`POST /RestoreSkill` stores an archived skill with all its versions in one transaction, or nothing of it.** ([#3602](https://github.com/tpsdev-ai/flair/issues/3602))
+  A stored version keeps its id and closing time. Only the operator may send it, with the instance's Basic administrator credential. `flair restore` uses it.
+
+- **`flair doctor` checks who owns the local HTTP listener.** ([#3367](https://github.com/tpsdev-ai/flair/pull/3367), [#3383](https://github.com/tpsdev-ai/flair/pull/3383))
+  Doctor reports an error if it identifies listeners that can accept the readiness probe at `127.0.0.1` and the verified Harper PID is missing from that list. It warns about shared or unverifiable ownership. After repairs that can change the listener, `--fix` reports the new reading.
+
+- **`POST /BootstrapMemories` takes an optional `ownMemoryFilter`, which limits which of the agent's own memories it uses, by their exact `source` value.** ([#3664](https://github.com/tpsdev-ai/flair/issues/3664))
+  It narrows one response and leaves the key's read permissions unchanged; `docs/api-reference.md` has the rules.
+
+- **Presence accepts the `waiting` activity.** ([#3393](https://github.com/tpsdev-ai/flair/pull/3393))
+  `flair presence set --activity waiting` and the stdio MCP tool `presence_set` can report a pending wait. The roster shows stale activity as `idle`.
+
+- **`POST /AgentAdminMutation` has a command, `restoreAgent`, that creates an agent from its archived row when the instance does not hold that id.** ([#3599](https://github.com/tpsdev-ai/flair/pull/3599))
+  Only the operator may send it, with the instance's Basic administrator credential. An id that the instance holds answers 409 `agent_already_exists`, and its row stays as it is.
+
+- **`scripts/search-trace-delete.mjs` removes a search trace and records the deletion.** ([#3453](https://github.com/tpsdev-ai/flair/pull/3453))
+  The script checks the journal, removes the switch and validates the trace files before deletion. A normal deletion records `pending` and `completed` in `<dataDir>/search-trace-deletions.jsonl`.
+
+  > **Heads-up:** From the root of a source checkout, run `node scripts/search-trace-delete.mjs <dataDir>`. Restart Flair before enabling another capture after deletion.
+
+- **`scripts/search-trace-recompute.mjs` checks returned search IDs offline.** ([#3409](https://github.com/tpsdev-ai/flair/pull/3409))
+  For eligible `mcp` and `rest` records it compares `returned` with the ordered IDs from the first `filters.limit` entries of `legs.fused` and reports mismatches.
+
+- **An optional search trace records candidate and returned IDs for recall evaluation.** ([#3406](https://github.com/tpsdev-ai/flair/pull/3406), [#3411](https://github.com/tpsdev-ai/flair/pull/3411), [#3413](https://github.com/tpsdev-ai/flair/pull/3413), [#3408](https://github.com/tpsdev-ai/flair/pull/3408))
+  With `FLAIR_SEARCH_TRACE=1` and an active `<dataDir>/search-trace.on` file, Flair can trace non-admin agent searches. The writer rejects symbolic links at the switch and trace directory. The process user must own the trace directory (`0700`) and the key and output files (`0600`). Output files must have a single link. `flair snapshot create` and the snapshot before an upgrade leave `search-trace` and `search-trace.on` out.
+
+  > **Heads-up:** The trace needs `FLAIR_SEARCH_TRACE=1` and the switch file `<dataDir>/search-trace.on`. Use a local filesystem. Exclude `search-trace/` from backups and sync. The data directory must not be writable by group or others. Removing the switch stops new captures. A write in progress can finish, and plaintext query files can remain.
+  > The switch expires after 168 hours by default (`FLAIR_SEARCH_TRACE_WINDOW_HOURS`). Touch it to renew the window. Workers check the total size before starting their trace (`FLAIR_SEARCH_TRACE_MAX_TOTAL_BYTES`, default 2 GiB). Active workers can exceed the threshold. A worker refused at the threshold needs a restart.
+
+### Changed
+
+- **`flair init --target` on a running instance checks the target before it sends the administrator password, with or without `--agent-id`.** ([#3513](https://github.com/tpsdev-ai/flair/issues/3513))
+  Local init applies the same check to its `using-flair` skill requests and its
+  audit-log read.
+
+  > **Heads-up:** a remote target must use HTTPS for both endpoints, on one
+  > hostname. For a local target, the process listening on both ports must be
+  > identified as Harper. A Docker published port or an `ssh -L` tunnel can
+  > prevent that: run the command where Harper runs. A local target is also
+  > refused while `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`, in upper or lower
+  > case, has a value, even when `NO_PROXY` includes the target. `flair import`
+  > refuses an empty or malformed `--url`, and an empty or malformed
+  > `--ops-target`, before it prepares a key, and says which form to use. Without
+  > `--ops-target` it checks a nonempty `FLAIR_OPS_TARGET` the same way.
+
+- **`flair agent add` and `flair principal add` create through the server's administrator command.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  Both commands use the operations API for preflight and `POST /AgentAdminMutation`
+  for preparation and creation. An eligible existing principal keeps its key,
+  creation time and home during write-back.
+
+  An untyped 404 or 405, or a 400 with `invalid_agent_command`, during preparation
+  prompts a server upgrade before a new key or Agent mutation.
+
+  > **Heads-up:** upgrade the server before the CLI. Flair 0.64.0 and earlier do not
+  > serve `POST /AgentAdminMutation`. Against such a server these commands stop, ask
+  > for the upgrade and change no Agent row: `flair agent add`, `agent remove`,
+  > `agent rotate-key`, `principal add`, `principal enable`, `principal promote`,
+  > `mcp grant`, `mcp revoke`, `mcp enable` for a principal that does not exist yet,
+  > and `init` and `import` when they register an agent. `principal disable` still
+  > works there.
+  >
+  > For a remote server, `flair agent add` needs the served HTTPS origin without a
+  > path in `--target` or `FLAIR_TARGET`, and the password in `--admin-pass-file` or
+  > `--admin-pass`. `--ops-target` or `FLAIR_OPS_TARGET` must use HTTPS on the same
+  > host and is refused without a target. For a local server, `agent add` and
+  > `principal add` have the same limits as a local target in the
+  > `flair init --target` entry.
+
+- **`flair agent remove` says before its prompt what a removal does on a paired instance, and which command keeps an agent out.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  The command names the paired instances, also with `--force`. When the list of paired instances cannot be read, it says so in one line and goes on. Where that read reaches its time limit, the line says how long it waited; `flair doctor`, `flair federation reachability`, `flair federation sync status` and `flair federation prune` now say it too. An instance with no paired instance prints nothing new, and the prompt and the exit codes are unchanged.
+
+  > **Heads-up:** a removal applies to the instance it runs on. A paired instance that
+  > still has the agent and syncs to this one can create it here again: when the agent's
+  > record changes there, or when that sync starts again from an older point. To remove an
+  > agent for good, run the command on every paired instance too. For an id that must never
+  > sign in again, use `flair principal disable <id>` instead, on each instance where it
+  > must not sign in, and again after restoring an archive from before it was disabled.
+
+- **Most changes to one agent's record now run one after another instead of at the same time.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  They take one lock for each agent: `POST /AgentAdminMutation`, which the
+  `flair` commands use, `PUT`, `PATCH` and `DELETE /Agent/<id>`, the home stamp,
+  key registration, and the first MCP tool call that creates a principal.
+  `POST /Agent`, `POST /AgentSeed`, a `jwt-bearer` grant that creates a
+  principal, the operations API and a federation sync write without it.
+
+  > **Heads-up:** `PUT`, `PATCH` and `DELETE` of an agent can now answer
+  > `503 agent_busy`, `503 agent_lock_unavailable`, `503 write_outcome_unknown`,
+  > `409 stored_row_changed`, `500 stored_row_lookup_failed` or
+  > `500 agent_write_not_applied`. After `503 write_outcome_unknown` the server
+  > does not know whether the change was stored. Look at the agent. If its
+  > record exists, run `flair principal recheck <id>` for the same instance: with
+  > `--ops-port <port>` for a local one or `--instance <url>` for a remote one, and with
+  > `--admin-pass-file <path>`. If there is none, restart the server
+  > before you use that id again. Until the command has read the agent's record, or the
+  > server restarts, changes that take this lock are refused for the agent, except an
+  > administrator's `PUT`, removal or change of `status`.
+
+- **Fabric provisioning registers its agent through the server's administrator command.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  `flair init --target … --cluster-admin-user … --agent-id …` prepares with `agentAdd`: an
+  instance without agents bootstraps, and one that already has agents takes ordinary mode.
+
+  > **Heads-up:** With `--agent-id`, init refuses these targets before it changes the
+  > cluster: `http` to a host other than `127.0.0.1` or `localhost`, `https` to a loopback
+  > host, two hosts for the two endpoints (`127.0.0.1` and `localhost` count as one), and a
+  > target with a path. With an existing agent id, the run goes on only when the stored key
+  > is the local one. When the result is unknown, init
+  > exits 1 and prints a command that resumes without provisioning again. That command reads
+  > `~/.tps/secrets/flair-fabric-hdb` for an `admin` this run created or updated, or the
+  > reused cluster administrator's own password file. If the instance already has other
+  > agents and this one was not stored, it stops and names `flair agent add`.
+
+- **A sync does not change the key or home of an agent that is an administrator on the receiving instance.** ([#3609](https://github.com/tpsdev-ai/flair/pull/3609))
+  This holds whoever the sender is. A record of the agent's home that would change
+  either is skipped whole as `agent_admin_identity_not_federated`; a record of another peer
+  keeps `agent_identity_not_from_home`, and earlier checks keep their own
+  reasons. An agent is an administrator there when its `role` is `"admin"` or
+  `FLAIR_ADMIN_AGENTS` names its id.
+
+  > **Heads-up:** when you change the key of such an agent, change it yourself on each
+  > paired instance where it is an administrator. `docs/federation.md` has the steps,
+  > under "An agent's key, home and admin fields in a sync".
+
+- **An instance refuses a pairing or a sync that carries its own instance id, with 409 `own_instance_id`.** ([#3612](https://github.com/tpsdev-ai/flair/pull/3612))
+  A refused pairing leaves the pairing token unused, and a refused sync reads no
+  record. `flair federation sync` sends nothing to a stored hub peer that has
+  this instance's own id, and names the row to delete. When the receiving
+  instance cannot read its own identity, it answers a sync with 503
+  `instance_identity_unreadable`. An earlier check can answer first in place of
+  the 409 or the 503, for example 403 for a sync from an unknown peer.
+
+  > **Heads-up:** a copy of an instance's data directory has the same id. On the
+  > copy, delete its Instance row as administrator (`DELETE /Instance/<id>`),
+  > restart it, and pair it again; `docs/federation.md` has the rest.
+
+- **Federation preserves valid visibility when creating a Memory record.** ([#3315](https://github.com/tpsdev-ai/flair/pull/3315))
+  Missing or null visibility defaults to `shared` for permanent and persistent records and `private` otherwise. Flair skips records with invalid visibility or a merge result that would make an ephemeral record shared.
+
+- **A new memory that supersedes none and names no `visibility` gets the default for its durability, also through `POST /FeedMemories`, `PATCH` and `POST /AgentSeed`.** ([#3306](https://github.com/tpsdev-ai/flair/pull/3306), [#3298](https://github.com/tpsdev-ai/flair/pull/3298), [#3288](https://github.com/tpsdev-ai/flair/pull/3288), [#3295](https://github.com/tpsdev-ai/flair/pull/3295))
+  `permanent` and `persistent` memories are `shared`. `standard` and `ephemeral` memories, and those without a durability, are `private`. A new skill version takes the visibility of the version before it instead (see its entry), and a memory that supersedes another agent's under a write grant takes that memory's. Any other new memory that supersedes one gets the default too. The starter memories of `POST /AgentSeed` are `persistent` when they name no durability. A `PUT` or `PATCH` of an ephemeral memory makes it `private` when neither the request nor the stored memory names a visibility. A `PATCH` that creates a memory also stores its id.
+
+  > **Heads-up:** for a `standard` memory that other agents should read, send
+  > `visibility: "shared"`. `POST /AgentSeed` takes no `visibility` for a starter memory:
+  > its `durability` decides.
+
+- **Local Flair installations now run on Harper 5.4.6.** ([#3436](https://github.com/tpsdev-ai/flair/pull/3436))
+
+  > **Heads-up:** Before a manual local upgrade, run `flair snapshot create` to capture the physical store for rollback. By default, `flair upgrade` snapshots the existing local data directory before changing Harper versions. `flair backup` is a logical export of Agent, Memory and Soul records. Reading data written under Harper 5.4.6 with an earlier Flair release has not been verified.
+
+- **`flair mcp enable` creates a missing IdP principal through the server's administrator command.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  The identity-mapping step sends `prepare` and `insertIdpPrincipal` to
+  `POST /AgentAdminMutation` on the served origin, and still writes the
+  Credential mapping through the operations API. A principal that already
+  exists needs no command.
+
+  > **Heads-up:** upgrade the server first (see the `flair agent add` entry). On
+  > an older server the step stops without writing the mapping when the principal
+  > does not exist yet.
+  > A create now passes the CLI's credential-destination check: a non-loopback
+  > target must use https, and a loopback target must have one Harper process
+  > owning both ports. A create also refuses an empty provider name or subject
+  > and an unpaired surrogate in either, a provider name with a colon, whitespace
+  > or a control character, of more than 64 characters, or `mcp-oauth`, and a
+  > subject of more than 255 characters, with a control character, or with
+  > whitespace at either end.
+
+- **Local init, init on a running remote instance, and import use the administrator command for Agent creation.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  Import keeps the creation mode returned by the server. Preparation precedes
+  new agent keys. Local init with an agent ID and `--skip-start` defers key
+  generation and registration.
+  Local init, init on a running remote instance, and import can be run again
+  after their Agent was created. They continue when the stored kind may act and
+  the stored public key, in hex, base64 or base64url, is the key
+  derived from the selected private key. Init needs a raw 32-byte seed file for
+  this. Import uses a private key already on disk in place of the exported one.
+
+  > **Heads-up:** upgrade the server first (see the `flair agent add` entry). Local
+  > init and init on a running remote instance register an agent only on an instance
+  > without agents. On an instance that has other agents and not this one, the server
+  > refuses with `409 bootstrap_roster_not_empty`: use `flair agent add` there.
+  > Earlier setup and key files may remain after a refusal.
+
+- **`flair mcp grant` creates its machine client through the server's administrator command.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489)) Its rollback is bound to the version that command returned.
+
+  > **Heads-up:** upgrade the server first (see the `flair agent add` entry). On an
+  > older server the grant refuses and writes no key file.
+
+- **`flair mcp revoke` removes its machine client through the server's administrator command.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489)) It prepares the removal, then sends one version-bound `remove` carrying the client's public key when one is readable, and cleans up the local key files and manifest entry only after the server confirms the deletion, or answers that the record is absent on the instance that publishes the client's issuer.
+
+  > **Heads-up:** upgrade the server first (see the `flair agent add` entry). On an
+  > older server the revoke refuses; the client stays active there, and deleting its
+  > key files only removes this copy. Upgrade, then run the revoke again.
+
+- **A `PUT` or `PATCH` of a stored memory candidate can change only its decision.** ([#3666](https://github.com/tpsdev-ai/flair/issues/3666))
+  When a non-admin agent moves a candidate out of `pending` with one, that agent is
+  stored as the reviewer, also when the request names `admin`, as earlier
+  `flair rem reject` does when neither `--reviewer` nor `FLAIR_AGENT_ID` names one.
+  The success line of `flair rem reject` no longer names a reviewer.
+
+  > **Heads-up:** `/MemoryCandidate` has new refusals. A request that another check
+  > refuses first gets that check's answer.
+  >
+  > - `409` `candidate_fixed`, for administrators too: a write that would change a field
+  >   outside the decision, for example a `PUT` without the `claim`. To correct a
+  >   pending candidate, reject it first and, only if that succeeds, `POST` a new one.
+  >   A `DELETE` can erase a completed review.
+  > - `404` `candidate_not_stored`: a `PUT` to an id without a candidate.
+  > - `400` `candidate_id_not_accepted`: a `POST` with an id in its body or path. The server chooses it.
+  > - `400` `candidate_already_decided`: a `POST` with a decision.
+  > - `403` `reviewer_not_caller`: a non-admin agent names a reviewer other than itself
+  >   or `admin`.
+
+- **`memory_store` answers `similarTo` instead of `deduplicated` and `matchedId`.** ([#3475](https://github.com/tpsdev-ai/flair/issues/3475))
+  A successful answer states `written: true`. Similarity never suppresses a write.
+
+  > **Heads-up:** a client that reads `deduplicated` or `matchedId` from this tool's
+  > answer now reads `similarTo`: the id of the similar memory, present only when the
+  > server reported a match. The REST response is unchanged.
+
+- **`flair principal enable`, `disable`, `promote` and `recheck` now go through the server's administrator command.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  Each sends one request to `POST /AgentAdminMutation`, which admits only an
+  administrator. The server writes the status or the trust tier under the lock
+  for that agent. `enable`, `disable` and `promote` report success only when the
+  server names exactly that principal and the value it stored. They print "no
+  change was made" only for a refusal they recognize. When you try to enable your
+  own deactivated principal, `enable` says to use another administrator.
+  `recheck` changes no record: it reads the principal and ends the refusals that
+  follow `503 write_outcome_unknown` (see the entry on changes to one agent's
+  record).
+
+  > **Heads-up:** upgrade the server first (see the `flair agent add` entry). On an
+  > older server `enable` and `promote` refuse. `disable` falls back to the operations
+  > API without the lock, prints a warning and exits 0 only when a read-back shows
+  > `deactivated`. A local server has the same limits as a local target in the
+  > `flair init --target` entry. `--ops-port` now selects the local instance also when
+  > `FLAIR_URL` is set, unless you give `--instance`. When a write reports "outcome
+  > not confirmed", run the `flair principal recheck` command it prints.
+
+- **`flair rem promote` promotes to Memory only: `--to soul` is refused before any request, and `--key` is gone.** ([#3668](https://github.com/tpsdev-ai/flair/issues/3668))
+  Write a Soul entry in your own words with `flair soul set`.
+
+- **A skill version created under a new ID inherits its predecessor’s valid visibility unless the request specifies `private` or `shared`.** ([#3313](https://github.com/tpsdev-ai/flair/pull/3313))
+  With visibility omitted or `null`, the new row gets the default for its durability if the predecessor lacks a valid value. A same-ID write that omits visibility preserves the stored value or its absence.
+
+- **Writes to tables of owned records, such as `/Memory`, check declared field types before processing, except the primary key and `Any` or `Blob` fields.** ([#3596](https://github.com/tpsdev-ai/flair/pull/3596))
+  This check runs for a `POST`, `PUT` or `PATCH` by an agent or an administrator to `/Memory`, `/Soul`, `/Relationship`, `/OrgEvent`, `/WorkspaceState`, `/Presence`, `/Integration`, `/Credential`, `/Asset`, `/MemoryGrant`, `/MemoryCandidate`, `/MemoryUsage` and `/Message`, and for a `PATCH` to `/Agent`. `POST` and `PUT /Agent`, and the tables without an owner field, keep Harper's check when the write commits. This check answers 400 with the code `ValidationError`, and the field in `detail[].path`. It does not repeat the value.
+
+  > **Heads-up:** a wrong type is now also refused in a declared field that the server drops
+  > or sets itself, such as `updatedAt` or `_safetyFlags` of a memory, or `embedding` in an
+  > agent's write. A wrong type that had an answer of its own, such as `invalid_visibility`,
+  > now gets `ValidationError`. This check passes over `null`, and over a field that the table
+  > does not declare.
+  >
+  > A `PATCH` with Harper's operation object, `{"__op__": "add", "value": 1}`, in a number
+  > field is refused as well; send the new value.
+  >
+  > On Harper 5.4.x, a `multipart/form-data` body to these tables, except `/Agent`, is
+  > refused with 400 `write_body_unreadable`; send JSON.
+
+### Removed
+
+- **The source checkout no longer includes the deploy script, Harper watchdog or its launchd template.** ([#3387](https://github.com/tpsdev-ai/flair/pull/3387))
+  The removed files are `scripts/deploy.sh`, `scripts/harper-watchdog.sh` and `scripts/ai.tpsdev.flair-watchdog.plist`.
+
+  > **Heads-up:** A watchdog job pointing at the removed script loses its checks, restarts and alerts. For the template’s label in your GUI domain, use `launchctl bootout gui/$(id -u)/ai.tpsdev.flair-watchdog` and remove its plist. Arrange separate monitoring.
+
+### Fixed
+
+- **`flair restore` creates the archived agents that the instance does not hold, with their public keys.** An agent that the instance holds is updated when its public key is the archived one, and is not written when it already equals the archive. ([#2703](https://github.com/tpsdev-ai/flair/issues/2703))
+  - An agent that is deactivated on the instance stays deactivated.
+  - An agent with another public key on the instance is not written, so it does not become an administrator either; restore names it. The archived Souls and Memories are written.
+  - `role` decides who is an administrator: an archived row with `admin: true` and another role is stored as no administrator.
+  - Restore prints before the first write, with `--dry-run` too, which agents it creates, updates or leaves alone because of another key, and who becomes an administrator by its role, stops being one, or becomes deactivated. It reads the archived agents first, and stops before any write when one cannot be read. It reads each agent again directly before it updates it, and leaves it alone if it has changed since.
+  - A Memory that was edited, or whose use was counted, before the backup is restored: restore leaves out `writeBackWriteId`, which only the server sets, and the promotion fields when none holds a value. When restore gets to a Memory that is no skill and has a promotion verdict, the server refuses it with HTTP 403, unless, without `--replace`, the instance holds it with the same verdict ([#2664](https://github.com/tpsdev-ai/flair/issues/2664)).
+  - `flair backup` writes the id of its instance into the archive (`instanceId`), and fails when that read fails.
+
+  > **Heads-up:** creating agents needs a server of this version. On an older one, `flair restore` stops before the first write and says to upgrade; upgrade the server first, then restore.
+  >
+  > When `flair restore --replace` deletes a Memory with a promotion verdict, it cannot write the verdict back: afterwards at most the archive holds it. Restore an archive that holds a verdict without `--replace`. A Memory with a verdict that the instance does not hold is refused then too.
+
+- **`flair restore` keeps an archived UTC ISO `createdAt` when it creates a missing Soul row.** Since 0.60.0 such a restore, and one with `--replace`, wrote the Soul rows and then exited 1, because the server gave each new Soul row the current time. A `PUT` that creates a Soul row now keeps the `createdAt` it sends if it is a UTC ISO time. A stored row still keeps its own. ([#2705](https://github.com/tpsdev-ai/flair/issues/2705))
+
+- **The Memory schema declares five more fields used by federation sync.** ([#3425](https://github.com/tpsdev-ai/flair/pull/3425))
+  These are `meta`, `kind`, `_originatorInstanceId`, `_syncedFrom` and `_syncedAt`.
+
+- **`flair mcp grant` rollback keeps both key files when the Agent deletion is refused or unconfirmed.** ([#3417](https://github.com/tpsdev-ai/flair/pull/3417))
+  The deletion is bound to the stored version that the creation returned. If the
+  server answers that the Agent no longer exists, the command removes the key files
+  it created and names any that it could not remove.
+
+- **`flair mcp enable`, `grant`, `revoke` and `token` reject issuers outside the canonical HTTP or HTTPS origin format.** ([#3470](https://github.com/tpsdev-ai/flair/pull/3470))
+  The issuer diagnostic omits user information, paths, queries and fragments.
+
+  > **Heads-up:** give the issuer as an origin only, such as
+  > `https://flair.example.com`. `flair mcp enable` takes it from `--issuer`, else from
+  > the instance URL. The other three take it from `--issuer`, `FLAIR_MCP_ISSUER` or
+  > `FLAIR_PUBLIC_URL`. With `--issuer`, `flair mcp token` also checks the one from the
+  > environment, unless `--client-id`, `--token-endpoint` and `--resource` are all given.
+  > A path, a query, a user name, a default port or uppercase letters are refused. One
+  > trailing slash is accepted.
+
+- **The credential guard names a wildcard address that it cannot accept for Flair's HTTP listener, and recommends binding to 127.0.0.1.** ([#3484](https://github.com/tpsdev-ai/flair/pull/3484), [#3481](https://github.com/tpsdev-ai/flair/issues/3481)) The listener proof does not accept a `::` listener for the default `127.0.0.1` HTTP endpoint on any platform, and accepts `0.0.0.0` only on Linux. `flair doctor` warns about such a configured bind: this HTTP bind alone cannot prove the 127.0.0.1 endpoint on this platform, and if Harper has no other qualifying listener on that port, the credential guard refuses local backup at its default address.
+
+- **An administrator's `DELETE` under `/Agent` that names no single agent is refused with 400 and removes nothing.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  `DELETE /Agent/<id>` and key registration now take the lock described in the
+  entry on changes to one agent's record. The DELETE answers a success only when
+  no record with that id is stored afterwards. Registration reads the registered
+  key back while it holds the lock.
+
+  > **Heads-up:** `DELETE /Agent/`, a DELETE with a query instead of an id
+  > (`/Agent?runtime=x`) and one with a trailing slash (`/Agent/<text>/`) answer an
+  > administrator with `400 agent_delete_requires_id`: name the agent in the path.
+  > `POST /AgentKeyRegister` registers nothing and answers `503 write_outcome_unknown`
+  > while the outcome of an earlier write to that agent is not known (the entry on
+  > changes to one agent's record says what to do), and `409 registration_conflict`
+  > when it held the lock for more than 1.5 seconds before its commit.
+
+- **An administrator's promotion, demotion or deactivation of an agent stays when it commits while the agent's own PATCH waits.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  The ordinary `PATCH /Agent/<id>` now decides and writes under the lock for that
+  agent, on the record it reads there. If another write changes or deletes that
+  record before the PATCH commits, the PATCH answers 409 and the other write
+  stands.
+
+  > **Heads-up:** an agent's own PATCH that sends `role` together with
+  > `admin: false` is refused with 403 when the agent was made an administrator
+  > while the PATCH waited.
+  > When a PATCH and another change made under the lock write the same field,
+  > the one that takes the lock last stands, whichever arrived first.
+  > `PATCH /Agent/` without an id answers `400 agent_patch_requires_id`. The other
+  > new answers are in the entry on changes to one agent's record.
+
+- **`flair agent remove` deletes the Agent row through the server's administrator command.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489)) The command prepares the removal before its prompt and again after the confirmation, then sends one version-bound `remove` under the server's write lock. A version that changed in between stops it before the first deletion.
+
+  > **Heads-up:** upgrade the server first (see the `flair agent add` entry). On an
+  > older server the command stops before it deletes anything.
+
+- **`flair agent remove` says when an id has no Agent row, and cleans up what is left for it.** ([#3552](https://github.com/tpsdev-ai/flair/pull/3552)) It asks for the same confirmation, deletes the id's Memory and Soul rows and its key files (unless `--keep-keys`), and ends with "it had no Agent row". If a memory pointer row is left, it stops before the key files and prints the cleanup command. With no Memory, Soul or pointer row left it deletes nothing, names key files that are still on the host (unless `--keep-keys`), and exits 1. For an id outside the agent-id rule it does not look for key files. On an unconfirmed preparation, leftover pointer rows, or a failed `remove` (other than a 404), the error asks you to look at the Agent row first and prints the `flair agent show` command for that. If it names a creation time, compare it with the row: an id that was added again in the meantime is a new agent, and the next run would remove it.
+
+  > **Heads-up:** on the server, `flair mcp revoke` deletes only the Agent row. Run `flair agent remove <id>` to delete the client's Memory and Soul rows too.
+
+- **When a record changes while a federation sync writes it, the sync decides once more on the changed record, or leaves it as it is.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  This holds for Agent, Soul, Relationship, Message and Memory records. Until
+  the record's deadline, the receiving instance decides once more, with every check of
+  the first decision, and compares `updatedAt`. When the record changed again, or was
+  removed, the synced one is skipped as `merge_target_changed`, and a removed record is
+  not created again by that decision.
+
+- **`flair agent rotate-key` writes the new key through the server's administrator command.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489)) The server refuses the rotation when the agent's record changed after the command read it.
+
+  > **Heads-up:** upgrade the server first (see the `flair agent add` entry). On an
+  > older server the command stops before it generates, backs up or stages a key.
+
+- **A failed `flair agent rotate-key` says exactly what to do with the new private key it kept.** ([#3544](https://github.com/tpsdev-ai/flair/pull/3544)) When Flair did not take the new public key, it tells you to delete the kept file. When Flair may have taken it, it prints the new public key, the command that reads the stored one and the environment that command needs. If the stored key is another one, it says when you can delete the kept file: at once if Flair had confirmed the rotation, otherwise only after a later rotation has completed, because an unconfirmed one can still take effect. The paths it prints are absolute, also with a relative `--keys-dir`.
+
+- **`flair principal link`, `unlink`, `links`, `enable`, `disable` and `recheck` refuse a badly written target URL, such as `https://https://host`.** ([#3511](https://github.com/tpsdev-ai/flair/issues/3511))
+  They refuse a broken `http` or `https` prefix, such as `https:/host`, a hostname of `http` or `https`, and a second `://`. The commands exit 1 for these targets before they send a request.
+
+- **`flair import` and a re-run of `flair init`, local or on a running remote instance, compare an existing agent's public key by its bytes.** ([#3523](https://github.com/tpsdev-ai/flair/issues/3523))
+  An agent whose key is stored as hex, base64 or base64url is recognised when
+  it is the key of the selected private key and the stored kind may act. Import
+  compares after the server answers that the agent already exists. Init needs
+  the existing private key file to be a raw 32-byte seed.
+
+- **Archiving, restoring or purging a memory answers 409 when another write changes the memory between the request's last read and its commit.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  A purge that waited for another write reads the memory after that write, and deletes it.
+  Recording the use of a memory does not overwrite a change by another write either.
+
+  > **Heads-up:** after a 409 from `POST /MemoryArchive` or `POST /MemoryPurge`, read the
+  > memory before you send the request again. The archive stores nothing on
+  > `memory_changed`; `stored_row_changed` can also follow an archive that was stored. The
+  > purge deletes nothing on `memory_purge_targets_changed`. On `memory_purge_unconfirmed`
+  > the memories in `ids` are still stored and those in `removedIds` are deleted: send
+  > only the `ids` again.
+
+- **A memory `PUT` or `PATCH` whose body is not one JSON object is refused with 400 `body_must_be_object`, unless an earlier check refuses it first.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524), [#3301](https://github.com/tpsdev-ai/flair/pull/3301))
+  It covers a list, a string, a number, a boolean and `null`, as for `POST`.
+
+  > **Heads-up:** send one `PUT /Memory/<id>` for each memory. A list sent to `PUT /Memory/`,
+  > with the trailing slash, is still accepted from an administrator, but can be stored only
+  > in part ([#3570](https://github.com/tpsdev-ai/flair/issues/3570)).
+
+- **An ordinary memory `PUT` or `PATCH` whose memory changes before it commits runs again on the changed memory, or answers 409.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  A further run applies the request to the memory as it is then, as if it had arrived later. There are at most three runs. The request runs again only for the same memory, and a request that sends a text only while the stored text is unchanged. When it does not run again, it stores nothing.
+  A `PUT` or `PATCH` that waited for another write to the same id checks the memory which that write left. A promotion verdict given meanwhile is kept, or dropped if the request changes the text. For an agent that is not an administrator, both answer 403 when the memory now belongs to another agent, and a `PATCH` answers 404 when it was deleted.
+  A `POST` or `PUT` that creates a memory, a `_reindex` and the closing of a superseded memory do not replace a row that changed before their commit. The elements of a list `PUT /Memory/` are written one after the other. A re-embed `PATCH` is not covered.
+
+  > **Heads-up:** a memory `PUT`, `PATCH` or `POST` can answer 409 with `error` or `code`
+  > `stored_row_changed`. It can also mean that the write was stored and the memory has
+  > changed since: look for the memory before you send the request again, because a `POST`
+  > without an id can store it twice. If another write took the id of a new memory, use
+  > another id, or `PUT /Memory/<id>` for your own memory.
+
+- **An agent's delete of its own credential, grant, workspace state, memory candidate or relationship answers 409 when another write keeps the row stored.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  The error is `stored_row_changed`, or `owner_changed` when a check before the delete finds another owner, and the change of the other write stays.
+
+  > **Heads-up:** after this 409 a row is still stored under the id. Read it, and
+  > repeat the delete if it should go.
+
+- **A memory `PATCH` that names the text or the summary, and a `POST /FeedMemories`, now run the content check that a `PUT` runs.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  The check covers both fields as the write leaves them stored. A `PATCH` that names neither keeps the stored flags. Only the server sets the result of the check, so `flair restore` does not compare `_safetyFlags`. A `PATCH` now counts `usedMemoryIds`. `GET /Health` lists `memory-patch-content-safety` in `capabilities`.
+
+  > **Heads-up:** with `FLAIR_CONTENT_SAFETY=strict` a `PATCH` and a `POST /FeedMemories`
+  > can answer 400 `content_safety_violation`. The cause can also be a stored text or
+  > summary that the request does not name: the other field of the same memory, or a field
+  > that a new skill version takes over.
+  >
+  > A `POST /FeedMemories` whose `content` holds an object, also inside a list, or a list in
+  > a list, is refused with 400 `memory_field_type`.
+  >
+  > The server sets `updatedAt` when a `PATCH` changes a memory; an `updatedAt` in the body
+  > is not stored. Federation compares `updatedAt`, so a tag or a visibility changed by
+  > `PATCH` now counts as the newer change to that memory.
+
+- **A skill update or delete whose live version changes before it commits runs again on the changed version, or answers 409 and stores nothing.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  This applies to `PUT`, `POST` and `DELETE /Memory` and to `POST /FeedMemories`. There are at most three runs, and only for the same version. A new version that names no `visibility` gets the one that the closed version has at the commit. When another write takes the id of the new version, the answer is 409 and that row stays. A `POST /FeedMemories` with `supersedes` is not refused with 403 because the version it closes has a promotion verdict. A `POST` of the reserved `skill:using-flair` id checks promotion fields against its stored row, also when the body names the id.
+
+  > **Heads-up:** a skill write can answer 409 `stored_row_changed`, or a 409 whose code
+  > starts with `skill_`. Read the live version, then send the
+  > write again if it is still wanted.
+
+- **An ordinary `memory_update` keeps the visibility, tags, archive state, metadata and usage count that another client stores while it runs.** ([#3524](https://github.com/tpsdev-ai/flair/issues/3524))
+  The tool, and `memory.update()` of `@tpsdev-ai/flair-client`, now send only what the caller changes. So does openclaw-flair when it closes a superseded memory. `memory_basement` and `memory_restore` of the built-in `/mcp` server now run `POST /MemoryArchive`, which takes an optional `claimedClient`. The whole memory is still sent for a skill, for an update with a host source, and by `memory.update()` to a server whose `GET /Health` does not list `memory-patch-content-safety` or does not answer 200.
+
+  > **Heads-up:** the result of `memory.update()` names `visibility` only when it was sent
+  > or the server's answer names it, and after a `PATCH` it has no `updatedAt`. Read the
+  > memory again if you need them. A text that another client stored before your update
+  > arrives is still replaced by yours, and so is its `metadata` when your update sends
+  > `metadata`. An ordinary update in place redacts credentials in the text it sends, not in the stored summary or trigger. When the text changes while the
+  > update is stored, the 409 now says to read the memory again.
+  >
+  > `/MemoryArchive` and the MCP tools `memory_update` (without `preserveHistory`),
+  > `memory_basement` and `memory_restore` now refuse another agent's memory with
+  > `forbidden: cannot modify Memory owned by another principal`. The status stays 403.
+  > They also refuse a memory without an owner; an administrator can change it.
+
+- **A second `flair_workspace_set` call for the same ref replaces the stored state instead of answering 409.** ([#3555](https://github.com/tpsdev-ai/flair/issues/3555))
+  This holds for the hosted `/mcp` tool and for the tool in `@tpsdev-ai/flair-mcp`. `flair workspace set` works the same way. A caller that is not an administrator can still write only its own state.
+  Exception in the `@tpsdev-ai/flair-mcp` tool: a ref with one dot followed by `json`, `csv`, `cbor`, `msgpack`, a column name of the table or an `Object.prototype` property name (`config.json`, `x.summary`, `config.toString`) is still only created, and a second call for it answers 409.
+
+  > **Heads-up:** each call writes the whole row, so a field that a later call leaves
+  > out is no longer stored: send every field you want to keep.
+
+- **A workspace ref such as `config.json` keeps its own row on `/WorkspaceState/<id>`.** ([#3557](https://github.com/tpsdev-ai/flair/issues/3557))
+  GET, PUT, PATCH and DELETE take the whole id from the path, also when the text after its first dot is `json`, `csv`, `cbor`, `msgpack` or a column name.
+
+  > **Heads-up:** `.json` or a column name after the id selects neither a format nor a column (see the `/Memory/plain.json` entry). POST and PUT answer 403 to an agent that is not an administrator for a row id with a colon, unless the id starts with `<own agent id>:`, or starts with `<own agent id>-` and the text before its first colon is not a stored agent's id. This rule does not apply to an id without a colon.
+
+- **A path such as `/Memory/plain.json` names the row `plain.json`: an ending such as `.json` is part of the row id.** ([#3562](https://github.com/tpsdev-ai/flair/issues/3562))
+  This holds for a REST path under a table when the text after the id's first dot is `json`, `csv`, `cbor` or `msgpack` and, except on `Memory`, when it is a column name. A POST of an ordinary memory to `/FeedMemories/plain.json` without an id in its body names the row `plain.json` too.
+
+  > **Heads-up:** `GET /<table>/<id>.json` asks for the row `<id>.json`: choose a format with the `Accept` header. `GET /<table>/<id>.<column>` asks for the row `<id>.<column>`: for one column, use `?select(<column>)`, where the table answers it. Only `Memory` takes a column name after the dot: an administrator gets that column, any other agent the whole row. Address a row whose id has such an ending by its path only on this version or a later one.
+
+- **`flair agent show`, `principal show` and `soul get` report an id without a row in one line, not with a stack trace.** ([#3568](https://github.com/tpsdev-ai/flair/issues/3568))
+  They exit 1 as before, and `--json` prints `null`. Any other HTTP error answer to these three commands, such as a `401`, is one line too, with the status and, if there is one, the reason.
+
+  > **Heads-up:** a successful answer without an `id` now counts as an id without a row, and the command exits 1. An empty id, for example, reads the table's list.
+
+- **A skill update or delete refused with 409 because another write changed only the live version's owner, hash or token leaves that version live.** ([#3569](https://github.com/tpsdev-ai/flair/issues/3569))
+  A skill write closes the live version and checks the close after its commit. When either is refused with `409 stored_row_changed` because another write changed only the version's owner, content hash or incarnation token, the version stays live with that change. When another write opens the version again, the update repeats the close: it can succeed, or answer 409 when another change prevents the close or the retries run out.
+
+  > **Heads-up:** when the undo cannot be confirmed, for example because another write
+  > changed the new version too, the update answers `500 skill_update_compensation_failed`.
+  > Either version, both or neither can then be live: read both before you try again.
+
+- **An ordinary memory approved before v0.63.0 can be updated and archived with Flair's own tools.** ([#3584](https://github.com/tpsdev-ai/flair/issues/3584))
+  A read shows the four approval fields of such a memory (`promotionStatus`, `promotedAt`,
+  `promotedBy` and `promotionContentHash`) as null, and a write that sends all four back as
+  read counts as not sending them. Unless an earlier check answers first, a change
+  to these fields is refused with 403. The same holds for an approval given to an earlier text.
+  Archiving and restoring keep the stored approval, and a new text drops it.
+
+  > **Heads-up:** a `POST /Memory` or `PATCH /Memory/<id>` without credentials
+  > is answered 401, also when it sends approval fields.
+
+- **Flair removes the group's write permission from its data directory, so `flair stop` and `flair restart` work without a manual `chmod`.** ([#3585](https://github.com/tpsdev-ai/flair/issues/3585))
+  This applies to a directory that you own inside `~/.flair`, when only its group can write to it and `~/.flair` is not a link. One line names the old and the new mode. Another data directory that its group or everyone can write to stays as it is, and Flair keeps no process record there. When that keeps `flair stop`, `start` or `restart` from recognizing a server that answers, they name the directory, the cause and the command that helps. So does `flair doctor`.
+
+- **`flair restore` compares a redacted Memory with the stored text that the server reports, so redaction alone is no longer a mismatch.** ([#3600](https://github.com/tpsdev-ai/flair/issues/3600))
+  A Soul, or a Memory other than a skill, whose write is refused with HTTP 4xx other than 409 is no longer read back, and the refusal of a skill assignment with `skill_source_not_durable` says what to do.
+
+- **`flair restore` writes archived skills with all their versions, also updated and removed ones, and `--replace` no longer deletes skills first.** ([#3602](https://github.com/tpsdev-ai/flair/issues/3602), [#3601](https://github.com/tpsdev-ai/flair/issues/3601))
+  It prints before the first write, with `--dry-run` too, what happens to each skill.
+
+  > **Heads-up:** without `--replace`, the merge can keep the skill that is on the instance, the shipped `skill:using-flair` included. Restore names such a skill, and that is no failure. Use `--replace` for the archived state. A restore with skills needs a server of this version; on an older one it stops before the first write and says to upgrade.
+
+- **An administrator's `PATCH /Agent/<id>` with `role` alone sets or ends the administrator role of that record, and `admin` follows.** ([#3607](https://github.com/tpsdev-ai/flair/issues/3607))
+
+  > **Heads-up:** an administrator's ordinary PATCH now answers 400
+  > `agent_role_mismatch`, and stores nothing, for `admin: false` alone while the
+  > stored `role` is `"admin"`, and for a `role` and an `admin` that contradict
+  > each other. Send `role`: `admin` follows from it.
+
+- **When a synced memory, soul, agent or relationship does not win over the stored row by `updatedAt`, the row keeps its recorded origin.** ([#3613](https://github.com/tpsdev-ai/flair/issues/3613))
+  An agent with a `pending` key that was created on the receiving instance is
+  still a local one after a peer has sent such a copy of it, so its key can
+  still be registered there.
+
+- **`POST /Message` reads the sender's stored key in every text form that the sign-in reads.** ([#3614](https://github.com/tpsdev-ai/flair/issues/3614))
+  The forms are hex, base64 and base64url. A message that is signed with another
+  key is still refused.
+
+- **`flair federation sync disable` and `flair rem nightly disable` remove the driver's files only when the driver is stopped or not active.** ([#3618](https://github.com/tpsdev-ai/flair/issues/3618))
+  When the stop command fails, or no scheduler file is there, they ask the service manager. A stop command that succeeds, or the answer that the driver is not active, counts as stopped. Without a readable answer and without any file of the driver, they report it as not installed and exit 0.
+
+  `flair federation sync status` and `flair rem nightly status` ask the service manager also when no scheduler file is there, and show a driver that is active without its files. `flair federation status` does the same where it checks the driver of this machine and can read the peers. The `enable` commands recognize how systemd 257 and newer report a missing user bus.
+
+  > **Heads-up:** both `disable` commands exit 1 and remove nothing when the driver is still loaded. They do the same when a file of the driver is on disk, the driver was not stopped, and the service manager gives no answer that can be read, for example `systemctl --user` without a user bus. The shim that an earlier `disable` left counts as such a file. The report lists the files, to delete by hand where no service manager exists. Without such an answer, `flair doctor` can warn about an installed driver where it counted an issue, and exit 0 where it exited 1.
+
+- **The `flair principal recheck` command that the CLI prints for a local instance has a password option.** ([#3619](https://github.com/tpsdev-ai/flair/issues/3619))
+  For a local instance, `flair agent stamp-home` and `flair principal enable`, `disable` and `promote` print `--admin-pass-file '<path>'`: put the path of the administrator password file in its place. Without a password for a local instance, the error of `flair principal enable`, `disable`, `promote` and `recheck` names `--admin-pass-file` too.
+
+- **The `flair principal recheck` and `disable` commands that the CLI prints name the administrator and a password file.** ([#3625](https://github.com/tpsdev-ai/flair/issues/3625))
+  They carry `--admin-user` and `--admin-pass-file '<path>'`: `recheck` for a local and for a remote instance, `disable` for a local one.
+  22 errors about a missing password name `--admin-pass-file` too.
+  When the stamp fails for good, `flair agent stamp-home` prints the error without the CLI's stack trace and exits 1.
+
+- **The driver reports name a missing unit file and a first run that is not confirmed.** ([#3629](https://github.com/tpsdev-ai/flair/issues/3629))
+  `flair federation sync status` and `flair rem nightly status` name the systemd unit file that is missing when the other one is there. With `--json`, `flair federation sync status` has it as `driver.missingUnit`. If an outside signal ends `systemctl --user start` before its deadline, `enable` names the signal and says that the first run is not confirmed. The `disable` commands quote the kept files for the shell where a path needs it.
+
+  For a driver without its files, `flair doctor` names the status command. It calls the REM nightly driver "not installed" instead of "not enabled". When the `Nightly` line of `flair status` reads unknown, it names `flair rem nightly status`.
+
+- **On Linux, a slow first run of a scheduled driver is no longer reported as an unreachable service manager.** ([#3630](https://github.com/tpsdev-ai/flair/issues/3630))
+  `flair federation sync enable` and `flair rem nightly enable` say that it did not
+  complete within 12 s. A load command over 30 s is reported as not confirmed.
+
+- **`flair init` repeats a port check that gets no answer within 1 s, with at most three attempts.** ([#3636](https://github.com/tpsdev-ai/flair/issues/3636))
+
+- **`flair status` shows whether the REM nightly on this machine is active.** ([#3641](https://github.com/tpsdev-ai/flair/issues/3641))
+  When the server gives its REM state, `flair status`, `flair status rem` and `flair status deep` ask launchd or systemd about the nightly of the instance on this machine. They do not ask with `--target`, `FLAIR_TARGET`, a remote address, or another port than the CLI resolves; an installed nightly then reads as unknown. `/HealthDetail` no longer asks, so an installed nightly alone no longer gives the warning "REM nightly driver state unknown". "Last nightly" comes from the end of the nightly log. When the answer is "active" and that time is more than 48 hours ago, `flair status` and `flair status deep` warn.
+
+- **The REM work requests now wait for their answer until `FLAIR_REM_REQUEST_TIMEOUT_MS`, 30 minutes by default.** ([#3643](https://github.com/tpsdev-ai/flair/issues/3643))
+  Node's `fetch` ended them after 300 seconds without response headers or between two parts of the body, as it did requests with a `FLAIR_REQUEST_TIMEOUT_MS` above that. A request with such a deadline does not follow a redirect.
+
+- **`flair backup --ops-timeout-ms` and `flair federation reachability --peer-timeout` no longer stop waiting for an answer after 300 seconds when their limit is higher.** ([#3646](https://github.com/tpsdev-ai/flair/issues/3646))
+  Node's `fetch` ended the request after 300 seconds. The connection must still be up within 10 seconds. With a `--peer-timeout` above 300 seconds a redirect is the peer's answer; it is not followed. `reachability` no longer stays open when the body of a 200 does not end.
+
+- **`flair status` warns when the last REM nightly run failed, was refused or is unresolved.** ([#3652](https://github.com/tpsdev-ai/flair/issues/3652))
+  The line "Last nightly" ends with the status, `--json` has it in `rem.lastNightlyStatus`, and `flair rem nightly status` shows the last run from the local log; a run that the log marks as a dry run does not count, and there is no warning when the nightly is reported as disabled.
+
+- **`flair status` names the address that the REM nightly works for, when it finds another one than the instance's.** ([#3653](https://github.com/tpsdev-ai/flair/issues/3653))
+  It compares them when it asks this machine about an active nightly and can read the address in the job file. With `--json`, the other address is in `rem.nightlyInstance`, and `rem.nightlyEnabled` is `false` or `null`. `flair rem nightly status` shows the instance and the agent, and `flair rem nightly enable` prints at most the scheme, host and port of the address.
+
+- **When a refused stamp ends `flair agent stamp-home --apply`, the message names the agent and the HTTP status instead of printing the raw answer.** ([#3660](https://github.com/tpsdev-ai/flair/issues/3660))
+  When available, the message includes cleaned error text or a shortened excerpt, with the sent password and Authorization value replaced. An empty answer shows the status alone. An excerpt that cannot be cleaned safely is withheld.
+  When no answer arrives (a timeout, for example), or a successful one breaks off or is not JSON, it says that the outcome is not known and prints the `flair principal recheck` command to run before the next try.
+  When the instance's identity cannot be read, the message is one line instead of an exception with its stack trace.
+
+- **`flair federation token` makes the hub ready to pair: it creates the pairing role and the hub's identity and marks the instance as a hub.** ([#839](https://github.com/tpsdev-ai/flair/issues/839)) What is already there is not written again. A hub set up with `flair init` could not mint a token before: the command failed with `flair_pair_initiator role not found`. If the command cannot make the hub ready, or finds a role of that name with other rights or several roles of that name, it stops with one error and writes no token. The pairing errors that name this role, or the hub's missing identity, now point to `flair federation token`. When the peers can be read, a hub's own spokes and its identity key no longer make `flair doctor` ask for the federation sync driver.
+
+  > **Heads-up:** `flair federation token` now adds the `flair_pair_initiator` role to the instance and marks the instance as a hub. Run it only on an instance that is meant to be a hub. On an existing hub it now stops, where it minted a token before, when a role of that name has other rights or the instance has more than one identity row. The error says what to remove. Once the instance is marked as a hub, Flair also deletes its expired pairing tokens and the pairing users no longer needed.
+
+- **Non-admin agents using TPS-Ed25519 authentication over HTTP or WebSocket require the provisioned `flair-agent` account.** ([#3291](https://github.com/tpsdev-ai/flair/pull/3291))
+
+  > **Heads-up:** Flair sets up this account at each start. If the account check
+  > fails, these agents get HTTP 503 `agent_account_unavailable`, or their WebSocket
+  > connection is refused. Run `flair restart`. If the refusals go on, read the server
+  > log line marked `[flair-agent-role]`.
+
+- **`flair export --include-key` normalizes Ed25519 private keys to base64-encoded 32-byte seeds.** ([#3345](https://github.com/tpsdev-ai/flair/pull/3345))
+  It skips empty key files. `flair import` checks exported keys before creating the keys directory and validates existing private keys before use.
+
+- **On macOS and Linux, the agent key directory check covers every directory and link on the way.** ([#3549](https://github.com/tpsdev-ai/flair/pull/3549))
+  The check starts at `/`. Where the path goes through a link, the directories
+  and links on the way to that link's target are checked too. A path
+  through more than 32 links is refused. The part of the path that exists is checked before anything is
+  created or changed; missing directories are then created with mode 0700, and the
+  whole path is checked again. A directory you own from a real `~/.flair` down to the key directory is still
+  tightened instead of refused when the path is written from your `~/.flair`,
+  also when your home directory is itself reached through a link. A directory
+  in `~/.flair` that needs the sticky bit and lacks it is refused when a link or
+  a `..` leads the path away from it, and another spelling of the same path can
+  be refused too.
+
+  > **Heads-up:** commands that create or replace an agent key also check the path of a key directory where it goes through a link. Every directory and link on the way to the link's target must belong to you or root, and a directory there that its group or others can write to needs the sticky
+  > bit. A link to a missing directory is refused. The message names the directory or
+  > link and what to change.
+
+- **`PUT /Agent/<id>` and each stamp of `flair agent stamp-home` answer 409 when another write changes the record between their read under the lock and commit.** ([#3567](https://github.com/tpsdev-ai/flair/pull/3567)) The other write stands. The same holds for the write-back that `flair principal add` of 0.64.0 and earlier sends.
+
+  For a refused Agent row, `flair restore` prints the `error` name of the answer, if it has one, as it does for Soul rows. `flair agent stamp-home --apply` sends a stamp again at once, up to three more times, after `503 agent_busy` or `409 stored_row_changed`.
+
+  > **Heads-up:** the other new answers are in the entry on changes to one agent's record. An agent whose administrator status comes from its own row, and that writes that row with a `PUT` or a home stamp, must still be an active administrator on the row read under the lock, or it is refused with 403. A `PUT /Agent/` with a list stores each element on its own: a refused element answers the request with its refusal and the others are stored. An element whose id has no record, or is outside the agent-id rule, is not stored, and the request can still answer 200. After `503 write_outcome_unknown`, `flair agent stamp-home` prints the `flair principal recheck` command to run first. It needs the administrator password: `--admin-pass-file <path>` before the `--`, or, without that option, `FLAIR_ADMIN_PASS`. Run it, then run the stamp again.
+
+- **A `PUT` or `PATCH` of a memory candidate that is no longer pending is refused, and `flair rem reject` sends only its decision.** ([#3597](https://github.com/tpsdev-ai/flair/issues/3597))
+  The `409` `candidate_not_pending` names the stored decision.
+
+- **Direct `flair start` launches discard inherited `HARPER_DEFAULT_CONFIG`, `HARPER_CONFIG` and `HARPER_SET_CONFIG` regardless of case.** ([#3399](https://github.com/tpsdev-ai/flair/pull/3399))
+
+- **Flair writes `flair-daemon.json` only when `hdb.pid` names the running process and that process's start time can be read.** ([#3371](https://github.com/tpsdev-ai/flair/pull/3371), [#3382](https://github.com/tpsdev-ai/flair/pull/3382), [#3385](https://github.com/tpsdev-ai/flair/pull/3385), [#3381](https://github.com/tpsdev-ai/flair/pull/3381))
+  `flair stop`, `start` and `restart` use this file to recognize the process they act on. The Harper process now writes it too, so it can be there before Flair answers HTTP requests. `hdb.pid` counts only as a regular file of at most 32 bytes that holds a process id from 1 to 2147483647. Flair does not write the file into a data directory that is a symlink or that others can write to. A directory that its group can write to is refused too, unless Flair may remove that permission itself ([#3585](https://github.com/tpsdev-ai/flair/issues/3585)).
+
+- **`flair doctor --fix` can move misplaced `npm:` entries for pi-flair from `extensions` to `packages` in pi’s user settings.** ([#3348](https://github.com/tpsdev-ai/flair/pull/3348), [#3429](https://github.com/tpsdev-ai/flair/pull/3429))
+  Doctor reports unreadable settings and gives a manual remedy for misplaced project entries. Manual wiring messages escape line breaks in the path and error.
+
+- **`flair doctor` warns when it cannot read `hdb.pid` or when the file holds no process id, and goes on.** ([#3374](https://github.com/tpsdev-ai/flair/pull/3374), [#3375](https://github.com/tpsdev-ai/flair/pull/3375), [#3403](https://github.com/tpsdev-ai/flair/pull/3403), [#3369](https://github.com/tpsdev-ai/flair/pull/3369))
+  A process id is a decimal number from 1 to 2147483647. When the file cannot be read and the health check gets no answer from Flair, doctor reports an unknown process state, what it found on the port and what to look at next. `--fix` removes a stale file only when no process has the id in it and a second look finds the same file. When doctor cannot tell whether that process exists, it leaves the file and shows how to check.
+
+- **`GET /FederationPeers` returns HTTP 503 `peers_unreadable` if the Peer table read fails.** ([#3322](https://github.com/tpsdev-ai/flair/pull/3322))
+  An empty table returns `{"peers": []}`. On a failed read, `flair federation prune` exits unsuccessfully, `flair federation sync status` reports unknown last contact and `flair doctor` warns that the peer count is unverified.
+
+- **`/HealthDetail` no longer reads the embeddings to compute its memory statistics.** ([#3392](https://github.com/tpsdev-ai/flair/pull/3392))
+  It skips invalid timestamps when determining the latest write.
+
+- **On Harper 5.4.x, background updates and the org event cleanup keep a newer write to the same record.** ([#3528](https://github.com/tpsdev-ai/flair/pull/3528))
+  Background updates are, for example, usage counts, promotion marks, `POST /MemoryReindex` and the records a federation sync writes. `POST /OrgEventMaintenance` keeps an expired event whose stored version is already newer than its own read, and counts it as `ahead` in its answer. An event kept because a newer write arrives after that read counts as `skipped`.
+
+- **For the SessionStart and `--continuity` hooks, `flair hook install` and `flair hook uninstall` no longer report success when they stopped before changing the settings file.** ([#3572](https://github.com/tpsdev-ai/flair/pull/3572))
+  They stop when the settings file is a link to a missing file, or when another program replaces the file each time they try. Outside a dry run, `flair hook install` also stops when it has a hook to write but cannot read Flair's own version. `flair upgrade` and `flair uninstall --purge` no longer count such a hook as done.
+
+  For a link to a missing file, their message now names that file and says what to do, and their `--dry-run` and `flair hook status` report it too. The same goes for `flair hook install` with `--action-recall` or `--capture`: it already failed on such a link, but its `--dry-run` said it would write the hook.
+
+  Under Bun on Linux, one replacement of a config file at the wrong moment was enough to stop a write to it. Flair now looks at the file again.
+
+  > **Heads-up:** these commands now print the reason and exit 1, not 0, when the
+  > settings file is a link to a missing file or another program keeps replacing it.
+  > Outside a dry run, `flair hook install` does the same when it has a hook to write but
+  > cannot read Flair's own version. Keeping a newer version pin still exits 0. For a
+  > link to a missing file, create that file or remove the link, then run the command
+  > again.
+
+- **Startup fails when another process listens on Flair's HTTP port and Flair's own process does not.** ([#3347](https://github.com/tpsdev-ai/flair/pull/3347))
+  The check uses the address probed for readiness. With a known PID and a readable listener table, startup also fails if the port has no socket and a TCP probe is refused. An inconclusive owner check prints a warning and lets startup continue.
+
+  > **Heads-up:** when the message names a process that holds the port, stop it or choose
+  > another port. When it says that nothing listens there, look in `hdb.log`. Then run
+  > `flair restart`.
+
+- **On POSIX, `flair keys prune --apply` checks the keys directory and its parents before moving files.** ([#3417](https://github.com/tpsdev-ai/flair/pull/3417))
+
+  > **Heads-up:** the command moves nothing when the keys directory is a symlink,
+  > belongs to someone else, or can be written to by its group or others. The parents
+  > on the resolved path must belong to you or root and need the sticky bit if their
+  > group or others can write to them. The message names the directory and the remedy,
+  > such as `chmod go-w` or the real directory in `--keys-dir`.
+
+- **Flair distinguishes an incomplete credential check from a rejected credential during launchd installation and repair.** ([#3349](https://github.com/tpsdev-ai/flair/pull/3349))
+
+- **Flair says that it could not check who listens on a port when `lsof` fails, instead of reporting that nothing listens.** ([#3380](https://github.com/tpsdev-ai/flair/pull/3380))
+  Only an exit code of 1 without any output means that nothing listens.
+
+- **On macOS, the process start time by which Flair recognizes its own process no longer depends on the time zone.** ([#3372](https://github.com/tpsdev-ai/flair/pull/3372))
+
+- **`flair mcp enable` skips identity provider prompts for an unsupported `--principal-kind`.** ([#3460](https://github.com/tpsdev-ai/flair/pull/3460))
+
+- **With `FLAIR_MCP_JIT_PROVISION` on, a login's first MCP tool call writes its principal and credential together.** ([#3489](https://github.com/tpsdev-ai/flair/issues/3489))
+  Both rows are stored or neither is, and the new credential's id is derived from
+  the login. Parallel first calls wait for one another and share one principal; a
+  call whose wait runs out answers -32000. A creation that failed or could not be
+  confirmed answers -32000 instead of a -32001 refusal. A stored row under the
+  derived id that does not map the login still answers -32001. Every -32000 answer
+  about resolving the login carries `data: {"retryable": true}`.
+
+- **`flair mcp grant` and `flair mcp revoke` replace the client manifest atomically.** ([#3328](https://github.com/tpsdev-ai/flair/pull/3328))
+  A partial write leaves the previous `mcp-clients.json` intact.
+
+- **On macOS and Linux, `flair mcp grant` and `flair mcp revoke` check who can write to the directory of the client manifest.** ([#3400](https://github.com/tpsdev-ai/flair/pull/3400), [#3547](https://github.com/tpsdev-ai/flair/pull/3547))
+  This includes a custom `--manifest` path. The directory may be a link, such as a `~/.flair` moved to another disk.
+
+  > **Heads-up:** the two commands now refuse a manifest directory that its group or others can
+  > write to, the default `~/.flair` included. If yours is, run `chmod go-w ~/.flair` first. The
+  > directory must belong to you, and every directory and link on the way to it to you or root. A
+  > directory on the way that its group or others can write to needs the sticky bit, as `/tmp` has.
+
+- **Memory writes refuse an id or `supersedes` reference, and deletes an id, whose text after the first dot is a column name, such as `notes.summary`.** ([#3441](https://github.com/tpsdev-ai/flair/pull/3441))
+  On `Memory`, a path such as `/Memory/notes.summary` addresses the memory `notes`. An
+  encoded dot, as in `notes%2Esummary`, counts as a dot.
+
+  > **Heads-up:** a write or delete with such an id, or a write with such a `supersedes`
+  > reference, is refused: choose another id. Unless an earlier check answers first, the
+  > answer is HTTP 400 `memory_id_attribute_suffix`, or `memory_id_content_suffix` for an
+  > id that ends in `.content`. A federation sync skips such a record.
+
+- **An array `PUT /Memory/` returns the status and body of a refused element.** ([#3459](https://github.com/tpsdev-ai/flair/pull/3459))
+  Other elements may already have been written.
+
+- **Deleting an ordinary memory keeps a newer edit that another write stores after the delete has read the memory.** ([#3510](https://github.com/tpsdev-ai/flair/pull/3510), [#3311](https://github.com/tpsdev-ai/flair/pull/3311), [#3404](https://github.com/tpsdev-ai/flair/pull/3404))
+  The delete applies to the version it read. When a newer one is stored, it answers HTTP 409 `delete_not_applied`, or `stored_row_changed` or `owner_changed` when the id now holds another memory or has another owner. `delete_not_applied` can also mean that the memory was last written by another instance whose clock is ahead: try again later. When Flair cannot confirm that it took back what a failed delete had already written, the answer is HTTP 500 `delete_compensation_failed`. When a delete did not take effect although nothing newer was stored, the server log names the memory, the attempt and the versions, where they can be read.
+
+- **An otherwise accepted memory `PATCH` that names no `agentId` answers 404 and stores nothing when the memory is not stored.** ([#3611](https://github.com/tpsdev-ai/flair/pull/3611))
+  With an `agentId` in the body, an administrator or a trusted internal call can create the row; an agent that is not an administrator gets the 404 too. When their own `PATCH` gets this 404, the built-in `memory_update` tool answers `memory not found` with status 404, and openclaw-flair reports `supersedeClosed: "not-found"` for the memory that it closes.
+
+- **A `PATCH` that changes a memory's text now updates the keyword search index before it answers.** ([#3304](https://github.com/tpsdev-ai/flair/pull/3304))
+
+- **`flair federation reachability` and `flair federation prune` report an HTTP status or error type for failed peer reads.** ([#3349](https://github.com/tpsdev-ai/flair/pull/3349))
+
+- **pi-flair and stdio MCP report `field_refused` for HTTP 403 responses from the authority guard.** ([#3442](https://github.com/tpsdev-ai/flair/pull/3442), [#3431](https://github.com/tpsdev-ai/flair/pull/3431))
+  The message names the server-managed field.
+
+- **The stdio MCP `memory_update` tool omits promotion and write-back fields when preserving history.** ([#3431](https://github.com/tpsdev-ai/flair/pull/3431))
+  This also applies to `memory.update(id, content, { preserveHistory: true })` in `@tpsdev-ai/flair-client`. New skill versions stored under a new ID do not inherit these fields.
+
+- **`flair principal add` names the key files it has just created when the principal's creation is refused, not sent or not confirmed.** ([#3452](https://github.com/tpsdev-ai/flair/issues/3452))
+  It says when it reused a key that was already there. The creation request follows no redirect.
+  When creating a pair, the command refuses to overwrite an existing public key file.
+
+  > **Heads-up:** A later run can reuse the private key. Keep both files unless
+  > key operations have stopped, both files match the reported fingerprint,
+  > and no instance uses the key or has a registration pending.
+
+- **`POST /PromoteMemoryCandidate` stores its memory and its decision together, only over the pending candidate that it read.** ([#3639](https://github.com/tpsdev-ai/flair/issues/3639))
+  Otherwise it stores nothing: a `409` `candidate_not_pending` names the stored decision, and `stored_row_changed` means that another write stored or removed the candidate meanwhile.
+
+- **A memory `PUT` that names no `visibility` keeps the stored one, also when the memory supersedes another agent's.**
+  Superseding another agent's memory needs a write grant. When a `PUT` of such an ordinary memory leaves `supersedes` and the visibility as stored, it does not write the superseded memory once that has a `validTo`, and the two may have different visibilities. ([#3598](https://github.com/tpsdev-ai/flair/pull/3598))
+
+  > **Heads-up:** under a write grant, a `PUT` that changes `supersedes` and names no
+  > `visibility` is refused with 403 `grant_cannot_change_visibility` when the memory that
+  > `supersedes` names has another visibility than the stored one. Name the visibility of
+  > that memory, or store a new memory without naming one.
+
+- **A single-memory reindex keeps the fields the request leaves out, and refuses to write over a memory that differs or changed.** ([#3482](https://github.com/tpsdev-ai/flair/pull/3482), [#3478](https://github.com/tpsdev-ai/flair/pull/3478), [#3455](https://github.com/tpsdev-ai/flair/pull/3455), [#3487](https://github.com/tpsdev-ai/flair/pull/3487))
+  This is an administrator's `PUT /Memory/<id>` with `_reindex: true`. It keeps an omitted `contentHash`, `retrievalCount`, `lastRetrieved` and `usageCount`, and the stored id in the form it has when the body names none. A `meta` or `metadata` of `null` for a memory that has no such field answers 409 `reindex_would_change_row`. When the memory changes or goes before the commit, the answer is 409 `stored_row_changed` and nothing is stored.
+  Empty vectors are stored as null. After a successful signed `PUT` by id, automatic embedding backfill can replace missing vectors or short vectors and their model stamps.
+
+  > **Heads-up:** a `PUT /Memory/<id>` with `_reindex: true` that changes only one of
+  > `embedding` and `embeddingModel` answers 409, unless both stored values are null
+  > or absent. Omit both to keep the pair, send both to replace it, or send two nulls
+  > to clear it.
+
+- **With the candidate owner's key in `~/.flair/keys` as the only credential and no `FLAIR_AGENT_ID`, `flair rem reject` defaults to that agent as reviewer.** ([#3667](https://github.com/tpsdev-ai/flair/issues/3667))
+  v0.64.0 defaulted to `admin`.
+
+- **Human `flair rem` candidates, nightly reports and restore results no longer print raw control or format characters from stored and server text, except line breaks.** ([#3597](https://github.com/tpsdev-ai/flair/issues/3597))
+  `flair rem candidates` indents each LF-separated line of a claim below its candidate. The reflection prompt and JSON output are unchanged.
+
+- **In merge mode, `flair restore` skips a principal’s Soul and Memory rows after an Agent PUT returns HTTP 400 or 403.** ([#3474](https://github.com/tpsdev-ai/flair/pull/3474))
+  The skip covers writes and verification reads with a matching `agentId`. Restore records the refusal as a failure.
+
+- **When `flair init` retries storing its `using-flair` skill, the reads before each retry count against the same time limit.** ([#3094](https://github.com/tpsdev-ai/flair/pull/3094))
+  On retry after `memory_provider_timeout`, it skips rewriting an already current `using-flair` skill.
+
+- **`flair start` names its own error instead of a timeout, and an error after the HTTP port check no longer unloads the launchd job.** ([#3591](https://github.com/tpsdev-ai/flair/pull/3591))
+  An invalid `FLAIR_SOCKET_GROUP` is such an error. Only a health wait that runs out still says that Flair failed to start within the timeout.
+  Under launchd, `flair start`, `flair restart` and `flair upgrade` wait for the server and check which process holds the HTTP port. When the server does not come up by then, the job is still unloaded, and Flair starts directly only when that is confirmed. An error after this check leaves the job loaded.
+  The exit codes for an invalid `FLAIR_SOCKET_GROUP` do not change. One other exit code can: when the group is valid but the job ends while Flair sets up the socket, `flair start` exits 1, where the direct start could make it 0 before.
+
+  > **Heads-up:** when `flair start` names an invalid `FLAIR_SOCKET_GROUP`, the server is
+  > up: correct the value and run `flair restart`.
+
+- **On POSIX, `flair status` checks local key permissions across loopback addresses and localhost names.** ([#3410](https://github.com/tpsdev-ai/flair/pull/3410))
+  This includes IPv4-mapped loopback addresses. `flair status` and `flair doctor` escape unsafe characters in terminal warnings about key file permissions.
+
+- **`flair principal promote` and `flair agent rotate-key` refuse an id that has no Agent row.** ([#3472](https://github.com/tpsdev-ai/flair/pull/3472))
+  The server answers 404 `agent_not_found`. `promote` changes nothing, and `rotate-key`
+  stops before it generates a key.
+
+- **`POST /AutoPromoteCandidates` stores a new memory and its decision together, and every decision only over the pending candidate that it read.** ([#3639](https://github.com/tpsdev-ai/flair/issues/3639))
+  When another write changes, decides or removes a candidate meanwhile, that write stands, and the sweep stores no new memory for it.
+
+- **Startup readiness polling does not follow HTTP redirects.** ([#3361](https://github.com/tpsdev-ai/flair/pull/3361))
+  Pre-request waits, HTTP requests and polling delays use the remaining time before the startup deadline.
+
+- **`/Agent`, `/Memory` and other tables of owned records refuse a record that is not a plain object, alone or in a list.** ([#3611](https://github.com/tpsdev-ai/flair/pull/3611))
+  Except for an empty heartbeat, the answer is 400 `body_must_be_object`, for a `POST`, `PUT` or `PATCH` that the caller may make, to `/Agent` and to the tables whose field types are checked. The check sees the body as Harper has decoded it. Such a record is, for example, a string, bytes, `null` or a CBOR `Map`. `/Agent` takes a list only in a collection `PUT`, such as `PUT /Agent/`; if an element is `null` or a primitive value, such as a string or a number, Harper refuses the whole list with a 400 of its own, and nothing is stored. The field types of a `POST` or `PUT` to `/Agent` are checked when the write commits.
+
+  > **Heads-up:** a heartbeat, `POST /Presence`, may still be empty: without a body, or
+  > with one that Harper decodes as `undefined`, `null`, empty text or no bytes. One with
+  > content is refused when it is sent as `text/plain` or as `application/octet-stream`;
+  > send JSON with `Content-Type: application/json`. In process, the methods of `Agent`
+  > refuse a row object as Harper returns it; pass `{ ...row }`.
+
+### Security
+
+- **Flair refuses a principal whose stored kind is neither `agent` nor `human`.** ([#3426](https://github.com/tpsdev-ai/flair/pull/3426), [#3443](https://github.com/tpsdev-ai/flair/pull/3443), [#3458](https://github.com/tpsdev-ai/flair/pull/3458), [#3575](https://github.com/tpsdev-ai/flair/pull/3575))
+  A principal without a stored kind counts as `agent`; a stored `null` counts as another kind. A principal with another kind cannot sign in, and no new login is linked to it: a `Credential` POST, PUT or PATCH that would make one active, `flair principal link` and `flair mcp enable` refuse it. If the principal's record is removed while a `Credential` write checks it, the write gets HTTP 409 `stored_row_changed`.
+  Agent writes, `POST /AgentSeed`, `flair principal add`, `flair restore` and identity provisioning through `flair mcp enable` also refuse to store another kind, and a federation sync skips such a record. `flair principal promote`, `flair agent rotate-key` and key registration refuse a principal that has one; `flair principal enable` and `disable` still work on it.
+
+  > **Heads-up:** over REST, a principal with another kind now gets HTTP 403 `principal_policy_invalid`, or `surface_principal_dormant` for `surface`. `flair principal list` shows the kinds; it shows a stored `null` as `agent`. To correct one, send an `update` of `flair.Agent` with its `id` and `kind` through the operations API.
+  > `flair import` requires the exported agent kind to be absent or `agent`. To register a human without importing the export, use `flair principal add --kind human -- <id>`.
+
+- **domutils 4.1.1 and hono 4.13.26 in Flair's own lockfile.** ([#3540](https://github.com/tpsdev-ai/flair/pull/3540)) Two exact root overrides move the domutils
+  copies that linkedom's packages bring into the development install from 4.0.2 and 3.2.2 to 4.1.1, and
+  hono from 4.13.16 to 4.13.26, which clears GHSA-42h4-gpjh-8xhf, GHSA-qx47-vpjg-465w,
+  GHSA-f3vc-4w2g-4762, GHSA-5pwf-qwq7-cwxj, GHSA-pvqx-4ghw-x6gp and GHSA-fchq-xxfc-3c5m there.
+
+  > **Heads-up:** when another project installs a published Flair package, npm ignores the overrides in
+  > Flair's package.json and chooses the versions itself.
+
+- **Signed Memory and Soul feeds over SSE and WebSocket require continued authorization.** ([#3439](https://github.com/tpsdev-ai/flair/pull/3439))
+  Subscribers need an active, eligible principal and, for administrator feeds, administrator privileges. Feeds admitted under `flair-agent` require that account to remain provisioned.
+
+- **node-forge 1.5.0 in Flair's own lockfile.** ([#3677](https://github.com/tpsdev-ai/flair/pull/3677)) An exact root override moves the copy
+  there from 1.4.4 to 1.5.0, which clears GHSA-4f24-j528-49r3, GHSA-j9p8-jr9h-jf4f, GHSA-q5xr-2c22-5qfr and
+  GHSA-v27q-xm59-5w47 there.
+
+  > **Heads-up:** Harper 5.4.6 ships node-forge 1.4.0 inside its own package, so an install of Flair still has
+  > that copy. Flair's npm audit exceptions for it expire 2027-01-16.
+
+- **Flair's own lockfile moves to protobufjs 7.6.6 and css-what 8.1.0.** ([#3346](https://github.com/tpsdev-ai/flair/pull/3346))
+
+- **Local `/Health` readiness polling sends no credentials.** ([#3342](https://github.com/tpsdev-ai/flair/pull/3342))
+
+- **Flair pins semver 7.8.6 for its own copy**, outside the moderate range-parsing advisory
+  GHSA-rfgr-cjwv-66j6 (semver >=7.0.0 <7.8.6). ([#3412](https://github.com/tpsdev-ai/flair/pull/3412))
+
+  > **Heads-up:** Harper 5.4.6 ships semver 7.8.5 inside its own package, so an install of Flair keeps that
+  > copy alongside Flair's own 7.8.6. Flair's npm audit exception for it expires 2027-01-16.
+
+- **Flair disables Harper’s thread debugger by default in new local launch configurations and the launchd launcher.** ([#3340](https://github.com/tpsdev-ai/flair/pull/3340), [#3344](https://github.com/tpsdev-ai/flair/pull/3344), [#3401](https://github.com/tpsdev-ai/flair/pull/3401))
+  When `flair doctor --fix` edits the saved setting, the file keeps its permission bits and line endings. A link to the file is followed, and a file that belongs to another user is left alone.
+
+  > **Heads-up:** `flair doctor` flags saved `threads.debug: true` settings. `--fix` can disable the debugger in supported configurations. A restart applies the saved change unless launch settings override it.
+
 ## [0.64.0] - 2026-12-07
 
 ### Added

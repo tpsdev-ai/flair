@@ -18,6 +18,7 @@ export const REAL = "test/integration/surface-barrier.test.ts";
 export const MAP_UNIT = "test/unit/surface-barrier-map.test.ts";
 export const REGISTRATION_CENSUS = "test/integration/registration-census.test.ts";
 export const ADMIN_HANDLERS = "test/unit-isolated/admin-classification-failed-read-2084.test.ts";
+export const MCP_UNIT = "test/unit/mcp-handler.test.ts";
 
 export interface Anchor { file: string; text: string; count?: number }
 export interface TestRef { file: string; name: string }
@@ -172,8 +173,7 @@ export const BRANCHES: Record<string, Branch> = {
     claim: "E7",
     layers: ["native-mapped"],
     anchors: [{ file: MCP, text: 'layer: "native-mapped"' }],
-    tests: [],
-    missing: "unit: requireActivePrincipal refuses a surface mapped principal at native-mapped (on the wire, a request the pre-dispatch check runs on reads the same record there first, so this branch is masked for it)",
+    tests: [{ file: MCP_UNIT, name: "refuses a surface mapped principal at native-mapped" }],
   },
   "mcp-notification": {
     claim: "E7 (availability)",
