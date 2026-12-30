@@ -5,7 +5,8 @@ import { describe, it, expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ALLOWLIST, REPO_ROOT, runGate, summary } from "../helpers/audit-npm-install-fixture.ts";
+import { MOVED_LOCK_LINES, recordedLockWithMovedLines } from "../helpers/audit-bun-lock.ts";
+import { ALLOWLIST, REPO_BUN_LOCK, REPO_ROOT, runGate, summary } from "../helpers/audit-npm-install-fixture.ts";
 // @ts-expect-error — plain .mjs helper, no type declarations by design.
 import { flattenAdvisories } from "../../scripts/audit-gate.mjs";
 
@@ -14,33 +15,12 @@ const STDOUT_PATH = join(EVIDENCE, "bun-audit-stdout.json");
 const CAPTURE = JSON.parse(readFileSync(join(EVIDENCE, "capture.json"), "utf8"));
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 /**
- * The recorded lockfile text, with flair's own tar copy and harper's minimatch copy replaced by
- * the committed ones. The observation was captured with tar 8.0.2 and harper/minimatch 11.0.13;
- * the committed lockfile has 8.2.2 and 11.0.25, so only those three lines change. The fixture
- * file and its sha256 stay as recorded.
+ * The observation was captured with tar 8.0.2 and harper/minimatch 11.0.13; the committed lockfile
+ * has 8.2.2 and 11.0.25. The gate gets the recorded text with those three lines from the committed
+ * lockfile. The fixture file and its sha256 stay as recorded.
  */
-function recordedLock(): string {
-  const linesOf = (path: string) => readFileSync(path, "utf8").split("\n");
-  const recorded = linesOf(join(EVIDENCE, "bun.lock.txt"));
-  const committed = linesOf(join(REPO_ROOT, "bun.lock"));
-  const unique = (lines: string[], match: (line: string) => boolean, what: string) => {
-    const hits = lines.filter(match);
-    if (hits.length !== 1) throw new Error(`lockfile: expected exactly one ${what} line, found ${hits.length}`);
-    return hits[0]!;
-  };
-  const tarDep = (version: string) => (line: string) => line.trim() === `"tar": "${version}",`;
-  const row = (key: string, spec: string) => (line: string) => line.trimStart().startsWith(`"${key}": ["${spec}"`);
-  const moved = new Map([
-    [unique(recorded, tarDep("8.0.2"), "tar dependency"), unique(committed, tarDep("8.2.2"), "committed tar dependency")],
-    [unique(recorded, row("tar", "tar@8.0.2"), "tar row"), unique(committed, row("tar", "tar@8.2.2"), "committed tar row")],
-    [
-      unique(recorded, row("harper/minimatch", "minimatch@11.0.13"), "harper/minimatch row"),
-      unique(committed, row("harper/minimatch", "minimatch@11.0.25"), "committed harper/minimatch row"),
-    ],
-  ]);
-  return recorded.map((line) => moved.get(line) ?? line).join("\n");
-}
-const RECORDED_LOCK = recordedLock();
+const CAPTURED_LOCK = readFileSync(join(EVIDENCE, "bun.lock.txt"), "utf8");
+const RECORDED_LOCK = recordedLockWithMovedLines(CAPTURED_LOCK, REPO_BUN_LOCK);
 /** The day the observation is replayed on, with the allowlist history committed that day. */
 const REPLAY_DAY = "2026-12-07";
 const CASE_MS = 60_000;
@@ -134,6 +114,7 @@ const OBSERVED = new Map<string, { severity: string; vulnerableVersions: string 
 /** Runs the real gate on the committed lock observation, with `bun` replaying the captured stdout and exit status 1. */
 function replay(entries: object[], opts: { dropRetired?: boolean } = {}) {
   let replayedIds: string[] = [];
+  let suppliedLock = "";
   const result = runGate({
     entries,
     // The allowlist's bunCopies bind to the recorded lock; the audit output stays the pin.
@@ -141,6 +122,7 @@ function replay(entries: object[], opts: { dropRetired?: boolean } = {}) {
     today: REPLAY_DAY,
     historyDate: `${REPLAY_DAY}T12:00:00Z`,
     after: (root) => {
+      suppliedLock = readFileSync(join(root, "bun.lock"), "utf8");
       const target = join(root, "bun-audit-stdout.json");
       if (opts.dropRetired) {
         const observed = JSON.parse(readFileSync(STDOUT_PATH, "utf8")) as Record<string, { url?: string }[]>;
@@ -156,7 +138,7 @@ function replay(entries: object[], opts: { dropRetired?: boolean } = {}) {
       chmodSync(join(root, "bin/bun"), 0o755);
     },
   });
-  return { ...result, replayedIds };
+  return { ...result, replayedIds, suppliedLock };
 }
 
 describe("C01 committed_bun_entries_match_pinned_observation", () => {
@@ -173,6 +155,37 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     expect(CAPTURE.install.status).toBe(0);
     expect(CAPTURE.audit).toEqual({ status: 1, stderr: "" });
   });
+
+  it("C01 the lockfile that the gate reads is the capture with three lines moved and every other line kept", () => {
+    const supplied = replay(ENTRIES).suppliedLock.split("\n");
+    const captured = CAPTURED_LOCK.split("\n");
+    expect(supplied.length).toBe(captured.length);
+    const changed = captured.flatMap((line, i) => (supplied[i] === line ? [] : [{ line: i + 1, from: line, to: supplied[i]! }]));
+    expect(changed.map((c) => [c.line, c.from.trim().slice(0, 40), c.to.trim().slice(0, 40)])).toEqual([
+      [16, '"tar": "8.0.2",', '"tar": "8.2.2",'],
+      [1569, '"tar": ["tar@8.0.2", "", {}, "sha512-1ke', '"tar": ["tar@8.2.2", "", {}, "sha512-SD0'],
+      [2269, '"harper/minimatch": ["minimatch@11.0.13"', '"harper/minimatch": ["minimatch@11.0.25"'],
+    ]);
+    const committed = REPO_BUN_LOCK.split("\n");
+    for (const { to } of changed) expect(committed).toContain(to);
+  }, CASE_MS);
+
+  for (const { what, recorded, committed } of MOVED_LOCK_LINES) {
+    for (const [side, start] of [["recorded", recorded], ["committed", committed]] as const) {
+      const without = (text: string) => text.split("\n").filter((line) => !line.trimStart().startsWith(start)).join("\n");
+      const twice = (text: string) =>
+        text.split("\n").flatMap((line) => (line.trimStart().startsWith(start) ? [line, line] : [line])).join("\n");
+      it(`C01 a ${side} lockfile without its ${what} line, or with two, is refused`, () => {
+        for (const [edit, found] of [[without, 0], [twice, 2]] as const) {
+          const texts = { recorded: CAPTURED_LOCK, committed: REPO_BUN_LOCK };
+          texts[side] = edit(texts[side]);
+          expect(() => recordedLockWithMovedLines(texts.recorded, texts.committed)).toThrow(
+            `lockfile: expected exactly one ${side} ${what} line, found ${found}`,
+          );
+        }
+      });
+    }
+  }
 
   it("C01 the roster has 32 records, each with source bun", () => {
     expect(ROSTER.length).toBe(32);
