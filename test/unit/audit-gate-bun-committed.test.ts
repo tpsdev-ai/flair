@@ -14,9 +14,10 @@ const STDOUT_PATH = join(EVIDENCE, "bun-audit-stdout.json");
 const CAPTURE = JSON.parse(readFileSync(join(EVIDENCE, "capture.json"), "utf8"));
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 /**
- * The recorded lockfile text, with flair's own tar copy replaced by the committed one.
- * The observation was captured while flair pinned tar 8.0.2, and the committed lockfile now
- * pins 8.1.12, so only that copy changes; the fixture file and its sha256 stay as recorded.
+ * The recorded lockfile text, with flair's own tar copy and harper's minimatch copy replaced by
+ * the committed ones. The observation was captured with tar 8.0.2 and harper/minimatch 11.0.13;
+ * the committed lockfile has 8.2.2 and 11.0.25, so only those three lines change. The fixture
+ * file and its sha256 stay as recorded.
  */
 function recordedLock(): string {
   const linesOf = (path: string) => readFileSync(path, "utf8").split("\n");
@@ -27,11 +28,17 @@ function recordedLock(): string {
     if (hits.length !== 1) throw new Error(`lockfile: expected exactly one ${what} line, found ${hits.length}`);
     return hits[0]!;
   };
-  const depFrom = unique(recorded, (line) => line.trim() === '"tar": "8.0.2",', "tar dependency");
-  const depTo = unique(committed, (line) => line.trim() === '"tar": "8.1.12",', "committed tar dependency");
-  const rowFrom = unique(recorded, (line) => line.trimStart().startsWith('"tar": ["tar@8.0.2"'), "tar package row");
-  const rowTo = unique(committed, (line) => line.trimStart().startsWith('"tar": ["tar@8.1.12"'), "committed tar package row");
-  return recorded.map((line) => (line === depFrom ? depTo : line === rowFrom ? rowTo : line)).join("\n");
+  const tarDep = (version: string) => (line: string) => line.trim() === `"tar": "${version}",`;
+  const row = (key: string, spec: string) => (line: string) => line.trimStart().startsWith(`"${key}": ["${spec}"`);
+  const moved = new Map([
+    [unique(recorded, tarDep("8.0.2"), "tar dependency"), unique(committed, tarDep("8.2.2"), "committed tar dependency")],
+    [unique(recorded, row("tar", "tar@8.0.2"), "tar row"), unique(committed, row("tar", "tar@8.2.2"), "committed tar row")],
+    [
+      unique(recorded, row("harper/minimatch", "minimatch@11.0.13"), "harper/minimatch row"),
+      unique(committed, row("harper/minimatch", "minimatch@11.0.25"), "committed harper/minimatch row"),
+    ],
+  ]);
+  return recorded.map((line) => moved.get(line) ?? line).join("\n");
 }
 const RECORDED_LOCK = recordedLock();
 /** The day the observation is replayed on, with the allowlist history committed that day. */
@@ -45,10 +52,10 @@ const MINIMATCH = [
   { key: "minimatch", version: "10.2.6" },
   { key: "@earendil-works/pi-coding-agent/minimatch", version: "10.2.5" },
   { key: "glob/minimatch", version: "10.2.5" },
-  { key: "harper/minimatch", version: "11.0.13" },
+  { key: "harper/minimatch", version: "11.0.25" },
 ];
 const TAR = [
-  { key: "tar", version: "8.1.12" },
+  { key: "tar", version: "8.2.2" },
   { key: "cmake-js/tar", version: "7.5.22" },
   { key: "openclaw/tar", version: "7.5.22" },
   { key: "openclaw-supported/tar", version: "7.5.22" },
@@ -97,6 +104,7 @@ const RETIRED = [
 const AFTER_CAPTURE: typeof ROSTER = [
   { ghsa: "GHSA-2m3w-6mh6-8j3w", package: "papaparse", bunCopies: [{ key: "harper/papaparse", version: "5.7.0" }] },
   { ghsa: "GHSA-9pfw-68pj-348w", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-q375-c72j-q2hj", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-fv35-hr65-fh5c", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-qm2x-gh7j-rqqf", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-p4w4-63wp-74wq", package: "tar", bunCopies: TAR },
@@ -216,22 +224,30 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
 
   it("C01 each node-forge advisory of 2026-12-29 and 2026-12-30 has one entry: npm install, version 1.4.0, until 2027-01-16", () => {
     const published = [
-      "GHSA-2j99-9xr9-8qvj", "GHSA-4f2g-8g52-xpr2", "GHSA-6pgf-8pq2-6hv6", "GHSA-7748-3pxh-4r6r",
-      "GHSA-c2f4-jhh5-6jxf", "GHSA-c8g7-6j84-27x3", "GHSA-ch2x-r546-f75q", "GHSA-fmgx-xj44-xhxr",
-      "GHSA-hvfg-x766-5wj9", "GHSA-mvv2-m5qf-cfcc", "GHSA-x728-49rf-gm68",
+      "GHSA-2c5r-wgj8-9fr5", "GHSA-2j99-9xr9-8qvj", "GHSA-4f2g-8g52-xpr2", "GHSA-6jp5-wpxx-g65c",
+      "GHSA-6pgf-8pq2-6hv6", "GHSA-7748-3pxh-4r6r", "GHSA-7v6x-962f-pq9p", "GHSA-c2f4-jhh5-6jxf",
+      "GHSA-c8g7-6j84-27x3", "GHSA-ch2x-r546-f75q", "GHSA-fmgx-xj44-xhxr", "GHSA-gf9w-p28v-g2cc",
+      "GHSA-hvfg-x766-5wj9", "GHSA-mvv2-m5qf-cfcc", "GHSA-w9q8-q27m-pgqx", "GHSA-wh4r-fjr5-fj52",
+      "GHSA-x728-49rf-gm68",
     ];
     const committed = ALLOWLIST.entries.filter((e: any) => published.includes(e.ghsa));
     expect(committed.map((e: any) => `${e.ghsa} ${e.sources} ${e.version} ${e.expires}`).sort()).toEqual([
+      "GHSA-2c5r-wgj8-9fr5 npm-install 1.4.0 2027-01-16",
       "GHSA-2j99-9xr9-8qvj npm-install 1.4.0 2027-01-16",
       "GHSA-4f2g-8g52-xpr2 npm-install 1.4.0 2027-01-16",
+      "GHSA-6jp5-wpxx-g65c npm-install 1.4.0 2027-01-16",
       "GHSA-6pgf-8pq2-6hv6 npm-install 1.4.0 2027-01-16",
       "GHSA-7748-3pxh-4r6r npm-install 1.4.0 2027-01-16",
+      "GHSA-7v6x-962f-pq9p npm-install 1.4.0 2027-01-16",
       "GHSA-c2f4-jhh5-6jxf npm-install 1.4.0 2027-01-16",
       "GHSA-c8g7-6j84-27x3 npm-install 1.4.0 2027-01-16",
       "GHSA-ch2x-r546-f75q npm-install 1.4.0 2027-01-16",
       "GHSA-fmgx-xj44-xhxr npm-install 1.4.0 2027-01-16",
+      "GHSA-gf9w-p28v-g2cc npm-install 1.4.0 2027-01-16",
       "GHSA-hvfg-x766-5wj9 npm-install 1.4.0 2027-01-16",
       "GHSA-mvv2-m5qf-cfcc npm-install 1.4.0 2027-01-16",
+      "GHSA-w9q8-q27m-pgqx npm-install 1.4.0 2027-01-16",
+      "GHSA-wh4r-fjr5-fj52 npm-install 1.4.0 2027-01-16",
       "GHSA-x728-49rf-gm68 npm-install 1.4.0 2027-01-16",
     ]);
   });

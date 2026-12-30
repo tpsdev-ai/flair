@@ -1,1 +1,0 @@
-- **tar 8.1.12.** Flair reads and writes its snapshot archives with it. The version before, 8.0.2, had two low-severity parsing advisories: an archive with GNU sparse continuation blocks, or with a PAX record key that starts with whitespace, could be read as other entries than GNU tar reads.
