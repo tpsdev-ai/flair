@@ -97,6 +97,11 @@ const RETIRED = [
 const AFTER_CAPTURE: typeof ROSTER = [
   { ghsa: "GHSA-2m3w-6mh6-8j3w", package: "papaparse", bunCopies: [{ key: "harper/papaparse", version: "5.7.0" }] },
   { ghsa: "GHSA-9pfw-68pj-348w", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-qm2x-gh7j-rqqf", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-p4w4-63wp-74wq", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-844h-fxvq-x544", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-8282-h5g3-523j", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-5mp5-f8vr-fwgg", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-5vw7-xqq4-x9hg", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-2h56-6pjq-xv8m", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-hjrx-998g-jwmr", package: "tar", bunCopies: TAR },
@@ -210,13 +215,15 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
 
   it("C01 each node-forge advisory of 2026-12-29 has one entry: npm install, version 1.4.0, until 2027-01-16", () => {
     const published = [
-      "GHSA-4f2g-8g52-xpr2", "GHSA-7748-3pxh-4r6r", "GHSA-c2f4-jhh5-6jxf", "GHSA-mvv2-m5qf-cfcc", "GHSA-x728-49rf-gm68",
+      "GHSA-4f2g-8g52-xpr2", "GHSA-7748-3pxh-4r6r", "GHSA-c2f4-jhh5-6jxf", "GHSA-ch2x-r546-f75q",
+      "GHSA-mvv2-m5qf-cfcc", "GHSA-x728-49rf-gm68",
     ];
     const committed = ALLOWLIST.entries.filter((e: any) => published.includes(e.ghsa));
     expect(committed.map((e: any) => `${e.ghsa} ${e.sources} ${e.version} ${e.expires}`).sort()).toEqual([
       "GHSA-4f2g-8g52-xpr2 npm-install 1.4.0 2027-01-16",
       "GHSA-7748-3pxh-4r6r npm-install 1.4.0 2027-01-16",
       "GHSA-c2f4-jhh5-6jxf npm-install 1.4.0 2027-01-16",
+      "GHSA-ch2x-r546-f75q npm-install 1.4.0 2027-01-16",
       "GHSA-mvv2-m5qf-cfcc npm-install 1.4.0 2027-01-16",
       "GHSA-x728-49rf-gm68 npm-install 1.4.0 2027-01-16",
     ]);
