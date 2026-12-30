@@ -43,6 +43,7 @@ import {
   defaultAdminPassPath,
   envAdminPass,
   isLocalBase,
+  isLoopbackBase,
   resolveAdminUser,
   addAdminPassOptions,
   applyAdminPassFile,
@@ -2135,7 +2136,7 @@ export function register(program: Command): void {
       );
       // Use the same base URL for the spoke identity GET and its diagnostic.
       const identityUrl = resolveBaseUrl(opts).replace(/\/$/, "");
-      const remoteInstance = !isLocalBase(identityUrl);
+      const remoteInstance = !isLoopbackBase(identityUrl);
       // Set immediately before the hub's FederationPair request, so the outer
       // catch can say whether the one-time token may already be consumed.
       let hubContacted = false;
