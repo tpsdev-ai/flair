@@ -2749,6 +2749,86 @@
       "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper."
     },
     {
+      "ghsa": "GHSA-2j99-9xr9-8qvj",
+      "package": "node-forge",
+      "severity": "low",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> node-forge",
+      "version": "1.4.0",
+      "reason": "Added 2026-12-30. Affected <=1.4.4, fixed in 1.4.5. An npm install of flair puts node-forge 1.4.0 at node_modules/harper/node_modules/node-forge, bundled by harper 5.4.6, the version flair pins (package.json:69) and npm's latest; npm does not apply flair's overrides to a consumer's install. bun.lock has the fixed 1.5.0 through the root override. This advisory is about RC2 decryption, also as part of PKCS#12 files and encrypted private keys. In harper 5.4.6's compiled runtime, dist/security/keys.js (loadForge, line 70) is the only place that loads node-forge. That module decrypts nothing with node-forge. flair does not import node-forge.",
+      "added": "2026-12-30",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-6pgf-8pq2-6hv6",
+      "package": "node-forge",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> node-forge",
+      "version": "1.4.0",
+      "reason": "Added 2026-12-30. Affected <=1.4.4, fixed in 1.4.5. An npm install of flair puts node-forge 1.4.0 at node_modules/harper/node_modules/node-forge, bundled by harper 5.4.6, the version flair pins (package.json:69) and npm's latest; npm does not apply flair's overrides to a consumer's install. bun.lock has the fixed 1.5.0 through the root override. This advisory is about iteration counts read from PKCS#12 files and encrypted private keys. In harper 5.4.6's compiled runtime, dist/security/keys.js (loadForge, line 70) is the only place that loads node-forge. That module calls no PKCS#12 and no key-decryption function; the function it reads keys with, pki.privateKeyFromPem(), throws on an encrypted key. flair does not import node-forge.",
+      "added": "2026-12-30",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-c8g7-6j84-27x3",
+      "package": "node-forge",
+      "severity": "low",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> node-forge",
+      "version": "1.4.0",
+      "reason": "Added 2026-12-30. Affected <=1.4.4, fixed in 1.4.5. An npm install of flair puts node-forge 1.4.0 at node_modules/harper/node_modules/node-forge, bundled by harper 5.4.6, the version flair pins (package.json:69) and npm's latest; npm does not apply flair's overrides to a consumer's install. bun.lock has the fixed 1.5.0 through the root override. This advisory is about asn1.oidToDer() accepting malformed OID strings. In harper 5.4.6's compiled runtime, dist/security/keys.js (loadForge, line 70) is the only place that loads node-forge. That module passes no OID string: it names its extensions and subject fields, and otherwise reuses the subject of a certificate that node-forge parsed. flair does not import node-forge.",
+      "added": "2026-12-30",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-fmgx-xj44-xhxr",
+      "package": "node-forge",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> node-forge",
+      "version": "1.4.0",
+      "reason": "Added 2026-12-30. Affected <=1.4.4, fixed in 1.4.5. An npm install of flair puts node-forge 1.4.0 at node_modules/harper/node_modules/node-forge, bundled by harper 5.4.6, the version flair pins (package.json:69) and npm's latest; npm does not apply flair's overrides to a consumer's install. bun.lock has the fixed 1.5.0 through the root override. This advisory is about RSA verify() and encrypt() with oversized keys, and the certificate and CSR checks built on them. In harper 5.4.6's compiled runtime, dist/security/keys.js (loadForge, line 70) is the only place that loads node-forge. That module calls none of these functions; it only signs, with the instance's own key. flair does not import node-forge.",
+      "added": "2026-12-30",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-hvfg-x766-5wj9",
+      "package": "node-forge",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> node-forge",
+      "version": "1.4.0",
+      "reason": "Added 2026-12-30. Affected <=1.4.4, fixed in 1.4.5. An npm install of flair puts node-forge 1.4.0 at node_modules/harper/node_modules/node-forge, bundled by harper 5.4.6, the version flair pins (package.json:69) and npm's latest; npm does not apply flair's overrides to a consumer's install. bun.lock has the fixed 1.5.0 through the root override. This advisory is about the time asn1.fromDer() needs for a crafted input, which also covers the functions that read a PEM certificate or key. In harper 5.4.6's compiled runtime, dist/security/keys.js (loadForge, line 70) is the only place that loads node-forge, and it does call those functions. That module parses PEM only from the instance's configured and stored certificate material, and from keys and certificates that it generates in memory. flair does not import node-forge.",
+      "added": "2026-12-30",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper."
+    },
+    {
       "ghsa": "GHSA-hjrx-998g-jwmr",
       "package": "tar",
       "severity": "low",
@@ -3185,6 +3265,55 @@
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
       "reason": "Added 2026-12-30. The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.1 (^7.5.6). 7.5.24 is in this advisory's affected range (<=8.0.2).",
+      "added": "2026-12-30",
+      "expires": "2027-01-16",
+      "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range, or the flair-bench consumer install no longer reports this advisory"
+    },
+    {
+      "ghsa": "GHSA-fv35-hr65-fh5c",
+      "package": "tar",
+      "severity": "moderate",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "tar",
+          "version": "8.1.12"
+        },
+        {
+          "key": "cmake-js/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw/tar",
+          "version": "7.5.22"
+        },
+        {
+          "key": "openclaw-supported/tar",
+          "version": "7.5.22"
+        }
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.1.12. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (>=6.1.9 <8.0.0); 8.1.12 is not.",
+      "added": "2026-12-30",
+      "expires": "2027-01-16",
+      "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
+    },
+    {
+      "ghsa": "GHSA-fv35-hr65-fh5c",
+      "package": "tar",
+      "version": "7.5.24",
+      "severity": "moderate",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-bench"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
+      "reason": "Added 2026-12-30. The flair-bench consumer install resolves tar 7.5.24 at node_modules/tar, pulled by node-llama-cpp 3.22.3 through cmake-js 8.0.1 (^7.5.6). 7.5.24 is in this advisory's affected range (>=6.1.9 <8.0.0).",
       "added": "2026-12-30",
       "expires": "2027-01-16",
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range, or the flair-bench consumer install no longer reports this advisory"

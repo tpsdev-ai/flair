@@ -97,6 +97,7 @@ const RETIRED = [
 const AFTER_CAPTURE: typeof ROSTER = [
   { ghsa: "GHSA-2m3w-6mh6-8j3w", package: "papaparse", bunCopies: [{ key: "harper/papaparse", version: "5.7.0" }] },
   { ghsa: "GHSA-9pfw-68pj-348w", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-fv35-hr65-fh5c", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-qm2x-gh7j-rqqf", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-p4w4-63wp-74wq", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-844h-fxvq-x544", package: "tar", bunCopies: TAR },
@@ -213,17 +214,23 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     ]);
   });
 
-  it("C01 each node-forge advisory of 2026-12-29 has one entry: npm install, version 1.4.0, until 2027-01-16", () => {
+  it("C01 each node-forge advisory of 2026-12-29 and 2026-12-30 has one entry: npm install, version 1.4.0, until 2027-01-16", () => {
     const published = [
-      "GHSA-4f2g-8g52-xpr2", "GHSA-7748-3pxh-4r6r", "GHSA-c2f4-jhh5-6jxf", "GHSA-ch2x-r546-f75q",
-      "GHSA-mvv2-m5qf-cfcc", "GHSA-x728-49rf-gm68",
+      "GHSA-2j99-9xr9-8qvj", "GHSA-4f2g-8g52-xpr2", "GHSA-6pgf-8pq2-6hv6", "GHSA-7748-3pxh-4r6r",
+      "GHSA-c2f4-jhh5-6jxf", "GHSA-c8g7-6j84-27x3", "GHSA-ch2x-r546-f75q", "GHSA-fmgx-xj44-xhxr",
+      "GHSA-hvfg-x766-5wj9", "GHSA-mvv2-m5qf-cfcc", "GHSA-x728-49rf-gm68",
     ];
     const committed = ALLOWLIST.entries.filter((e: any) => published.includes(e.ghsa));
     expect(committed.map((e: any) => `${e.ghsa} ${e.sources} ${e.version} ${e.expires}`).sort()).toEqual([
+      "GHSA-2j99-9xr9-8qvj npm-install 1.4.0 2027-01-16",
       "GHSA-4f2g-8g52-xpr2 npm-install 1.4.0 2027-01-16",
+      "GHSA-6pgf-8pq2-6hv6 npm-install 1.4.0 2027-01-16",
       "GHSA-7748-3pxh-4r6r npm-install 1.4.0 2027-01-16",
       "GHSA-c2f4-jhh5-6jxf npm-install 1.4.0 2027-01-16",
+      "GHSA-c8g7-6j84-27x3 npm-install 1.4.0 2027-01-16",
       "GHSA-ch2x-r546-f75q npm-install 1.4.0 2027-01-16",
+      "GHSA-fmgx-xj44-xhxr npm-install 1.4.0 2027-01-16",
+      "GHSA-hvfg-x766-5wj9 npm-install 1.4.0 2027-01-16",
       "GHSA-mvv2-m5qf-cfcc npm-install 1.4.0 2027-01-16",
       "GHSA-x728-49rf-gm68 npm-install 1.4.0 2027-01-16",
     ]);
