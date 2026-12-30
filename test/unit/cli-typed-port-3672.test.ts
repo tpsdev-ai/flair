@@ -706,6 +706,43 @@ describe("flair#3672 — CLI address selection with --port", () => {
     }
   }, 60_000);
 
+  it("federation sync --port reads peers and instance from the --port instance and searches its operations listener", async () => {
+    const first = await instance();
+    const opsBodies: unknown[] = [];
+    const http = await startStub(200, { id: "instance-b" }, ({ path }) => {
+      if (path === "/FederationPeers") {
+        return { body: { peers: [{ id: "hub-b", role: "hub", status: "paired", address: "http://127.0.0.1:1" }] } };
+      }
+      if (path === "/FederationInstance") return { body: { id: "instance-b", role: "spoke" } };
+      return undefined;
+    });
+    const ops = await startStub(200, [], ({ json }) => {
+      opsBodies.push(json);
+      return undefined;
+    });
+    const second = await fronts.pair(http.url, ops.url);
+    const scratch = scratchHome();
+    try {
+      const { stderr } = await runCli(
+        ["federation", "sync", "--admin-pass", "fixture-admin", "--port", String(portOf(second.url))],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_TARGET: first.url }),
+        "federation sync with --port over FLAIR_TARGET",
+      );
+      expect(stderr).not.toContain("unproven_local_instance");
+      expect(http.seen).toContainEqual({ method: "GET", path: "/FederationPeers" });
+      expect(http.seen).toContainEqual({ method: "GET", path: "/FederationInstance" });
+      const searches = opsBodies.filter((b) => (b as { operation?: string } | undefined)?.operation === "search_by_conditions");
+      expect(searches.length).toBeGreaterThan(0);
+      expect(ops.seen.filter((s) => s.method === "POST").length).toBeGreaterThan(0);
+      expect(first.http.seen).toEqual([]);
+      expect(first.ops.seen).toEqual([]);
+    } finally {
+      scratch.cleanup();
+      await http.close();
+      await ops.close();
+    }
+  }, 60_000);
+
   it("import sends its HTTP request to --url over --port and to --port over FLAIR_URL", async () => {
     const first = await instance();
     const second = await instance({ results: [], id: "instance-b" });
