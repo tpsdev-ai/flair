@@ -685,6 +685,27 @@ describe("flair#3672 — CLI address selection with --port", () => {
     }
   }, 60_000);
 
+  it("keys prune --port reads the agent registration from the --port instance, not the FLAIR_URL one", async () => {
+    const first = await instance();
+    const second = await startStub(200, { id: "agent-a" });
+    const scratch = scratchHome();
+    try {
+      writeAgentKey(scratch.keys, "agent-a");
+      const { stderr } = await runCli(
+        ["keys", "prune", "--port", String(portOf(second.url))],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_URL: first.url }),
+        "keys prune with --port over FLAIR_URL",
+      );
+      expect(stderr).not.toContain("unproven_local_instance");
+      expect(second.seen).toContainEqual({ method: "GET", path: "/Agent/agent-a" });
+      expect(first.http.seen).toEqual([]);
+      expect(first.ops.seen).toEqual([]);
+    } finally {
+      scratch.cleanup();
+      await second.close();
+    }
+  }, 60_000);
+
   it("import sends its HTTP request to --url over --port and to --port over FLAIR_URL", async () => {
     const first = await instance();
     const second = await instance({ results: [], id: "instance-b" });
