@@ -638,6 +638,32 @@ describe("flair#3672 — CLI address selection with --port", () => {
     }
   }, 60_000);
 
+  it("federation pair --port reads the --port instance identity and names it LOCAL on AccessViolation", async () => {
+    const first = await instance();
+    const second = await startStub(403, { type: "error:AccessViolation" });
+    const hub = await startStub();
+    const scratch = scratchHome();
+    writeAgentKey(scratch.keys, "agent-a");
+    try {
+      const { code, stderr } = await runCli(
+        ["federation", "pair", hub.url, "--token", "fixture-token", "--port", String(portOf(second.url))],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_TARGET: first.url, FLAIR_AGENT_ID: "agent-a" }),
+        "federation pair with --port over FLAIR_TARGET answered 403",
+      );
+      expect(code).toBe(1);
+      expect(stderr).toContain("cannot read LOCAL instance identity");
+      expect(stderr).toContain(second.url);
+      expect(second.seen).toContainEqual({ method: "GET", path: "/FederationInstance" });
+      expect(first.http.seen).toEqual([]);
+      expect(first.ops.seen).toEqual([]);
+      expect(hub.seen).toEqual([]);
+    } finally {
+      scratch.cleanup();
+      await second.close();
+      await hub.close();
+    }
+  }, 60_000);
+
   it("import sends its HTTP request to --url over --port and to --port over FLAIR_URL", async () => {
     const first = await instance();
     const second = await instance({ results: [], id: "instance-b" });
