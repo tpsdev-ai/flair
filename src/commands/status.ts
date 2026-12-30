@@ -8,6 +8,7 @@
  */
 import { Command } from "commander";
 import { isLoopbackUrl } from "../component-env.js";
+import { typedPort } from "../lib/typed-port.js";
 import { ApiHttpError, resolveAdminUser } from "../lib/auth-resolve.js";
 import { InstanceGuardRefusal } from "../lib/guarded-instance-fetch.js";
 import { instanceRestRequest, SignedFallbackOtherAgent, type InstanceCredential } from "../lib/instance-credential-send.js";
@@ -331,9 +332,9 @@ export function isLocalhostUrl(url: string): boolean {
 /** The port of `url`, also when it is the default port of the protocol. */
 const portOf = (url: string): number => { const { port, protocol } = new URL(url); return Number(port || (protocol === "https:" ? 443 : 80)); };
 
-/** Whether the CLI reads the instance that it resolves on this machine. With a nonempty `--target` or FLAIR_TARGET it never does. */
+/** Whether the CLI reads the instance that it resolves on this machine. With a nonempty `--target` it never does, and neither does FLAIR_TARGET unless a positive --port was typed: the CLI then asks that local port. */
 function queriesThisMachine(opts: any, baseUrl: string): boolean {
-  if (!isLocalhostUrl(baseUrl) || opts.target || process.env.FLAIR_TARGET) return false;
+  if (!isLocalhostUrl(baseUrl) || opts.target || (process.env.FLAIR_TARGET && typedPort(opts) === null)) return false;
   return portOf(baseUrl) === resolveHttpPort(opts);
 }
 
