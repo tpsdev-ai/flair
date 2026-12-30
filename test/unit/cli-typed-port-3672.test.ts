@@ -48,7 +48,8 @@ interface Stub {
 /** A per-request answer: an HTTP status and body, or undefined for the stub's default. */
 type Answer = (request: { method: string; path: string; json: unknown }) => { status?: number; body?: unknown } | undefined;
 
-function startStub(status = 200, body: unknown = { ok: true }, answer?: Answer): Promise<Stub> {
+/** `host` is the URL form of the listen address (`127.0.0.2`, `[::1]`). */
+function startStub(status = 200, body: unknown = { ok: true }, answer?: Answer, host = "127.0.0.1"): Promise<Stub> {
   const seen: Array<{ method: string; path: string }> = [];
   return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
@@ -64,11 +65,12 @@ function startStub(status = 200, body: unknown = { ok: true }, answer?: Answer):
       });
     });
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    const listenHost = host.startsWith("[") ? host.slice(1, -1) : host;
+    server.listen(0, listenHost, () => {
       const port = (server.address() as { port: number }).port;
       resolve({
         server,
-        url: `http://127.0.0.1:${port}`,
+        url: `http://${host}:${port}`,
         seen,
         close: () => new Promise<void>((r) => server.close(() => r())),
       });
@@ -597,6 +599,38 @@ describe("flair#3672 — CLI address selection with --port", () => {
           `federation pair with a FLAIR_URL that is not a local name, answered ${status}`,
         );
         expect(stdout + stderr).toContain(says);
+      } finally {
+        scratch.cleanup();
+        await other.close();
+      }
+    }
+  }, 60_000);
+
+  it("federation pair labels a 127.0.0.2 or [::1] identity URL Local on success and LOCAL on AccessViolation", async () => {
+    const rows: Array<{ host: string; status: number; body: unknown; stream: "stdout" | "stderr"; says: string }> = [
+      { host: "127.0.0.2", status: 200, body: { id: "instance-a", role: "spoke" }, stream: "stdout", says: "Local instance: instance-a" },
+      { host: "127.0.0.2", status: 403, body: { type: "error:AccessViolation" }, stream: "stderr", says: "cannot read LOCAL instance identity" },
+      { host: "[::1]", status: 200, body: { id: "instance-a", role: "spoke" }, stream: "stdout", says: "Local instance: instance-a" },
+      { host: "[::1]", status: 403, body: { type: "error:AccessViolation" }, stream: "stderr", says: "cannot read LOCAL instance identity" },
+    ];
+    for (const row of rows) {
+      let other: Stub;
+      try {
+        other = await startStub(row.status, row.body, undefined, row.host);
+      } catch (err: unknown) {
+        const code = (err as { code?: string }).code ?? "no code";
+        console.log(`skipping the ${row.host} ${row.status} row: this machine cannot listen on that address (${code})`);
+        continue;
+      }
+      const scratch = scratchHome();
+      writeAgentKey(scratch.keys, "agent-a");
+      try {
+        const { stdout, stderr } = await runCli(
+          ["federation", "pair", "http://127.0.0.1:1"],
+          baseEnv(scratch.home, scratch.keys, { FLAIR_URL: other.url, FLAIR_AGENT_ID: "agent-a", HDB_ADMIN_PASSWORD: undefined }),
+          `federation pair with a ${row.host} FLAIR_URL answered ${row.status}`,
+        );
+        expect(row.stream === "stdout" ? stdout : stderr).toContain(row.says);
       } finally {
         scratch.cleanup();
         await other.close();
