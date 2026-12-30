@@ -29,6 +29,17 @@
       "added": "2026-12-29",
       "expires": "2027-01-10",
       "reason": "Root override pins node-forge 1.5.0, outside the affected range of the seven advisories listed here (two of them high), which block the Dependency Audit gate for the 1.4.4 that bun.lock had. Its only consumer in the lockfile is harper 5.4.6 (node-forge ^1.3.1), which the pin satisfies; that row is marked bundled, so an install keeps harper's own copy on disk. 1.5.0 was published 2026-12-27T18:29:25.212Z, inside the 7-day bake window; it reaches the bake age at 2027-01-03T18:29:25.212Z; remove this entry after that and before it expires."
+    },
+    {
+      "package": "tar",
+      "version": "8.2.2",
+      "ghsa": [
+        "GHSA-q375-c72j-q2hj",
+        "GHSA-h4px-73qx-fmc4"
+      ],
+      "added": "2026-12-30",
+      "expires": "2027-01-10",
+      "reason": "Flair's own exact pin (dependencies). GHSA-q375-c72j-q2hj covers every tar up to 8.2.0 and blocks the Dependency Audit gate for 8.1.12; GHSA-h4px-73qx-fmc4 covers 8.2.0 and 8.2.1, so 8.2.2 is the first version outside both, and there is no fixed 8.1 release. 8.2.2 was published 2026-12-27T00:59:07.082Z, inside the 7-day bake window; it reaches the bake age at 2027-01-03T00:59:07.082Z; remove this entry after that and before it expires."
     }
   ]
 }
