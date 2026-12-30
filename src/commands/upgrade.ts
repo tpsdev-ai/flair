@@ -1858,6 +1858,20 @@ program
         process.exit(1);
       }
 
+      // Before anything is replaced: the old Harper cannot read data written by
+      // the new engine, so an old package beside this data must never be left.
+      if (engineVersionChanging && !snapshotPath) {
+        console.error(`\n❌ Cannot roll back: the Harper engine version changed (${currentEngineVersion ?? "?"} → ${targetEngineVersion ?? "?"}) and no pre-upgrade snapshot exists.`);
+        console.error(`   The old Harper cannot read data written by the new engine. Nothing was rolled back: @tpsdev-ai/flair@${expectedFlairVersion ?? "unknown"} stays installed, and ${upgradeDataDir} was not changed by the rollback.`);
+        console.error(snapshotDecision === "nudge"
+          ? `   A snapshot was skipped because --no-engine-snapshot was passed.`
+          : `   No snapshot was taken (data directory may not have existed, or the snapshot step was skipped).`);
+        console.error(`   Recovery options:`);
+        console.error(`   1. Keep the installed version: resolve the failure above, then: flair restart`);
+        console.error(`   2. Go back to ${toVersion}: install it, and restore from a ` + "`flair backup`" + ` JSON export on a fresh data directory.`);
+        process.exit(1);
+      }
+
       console.log(`\nRolling back @tpsdev-ai/flair to ${toVersion}...`);
       try {
         if (treePlan) {
@@ -1891,7 +1905,7 @@ program
       // flair#1053: when the engine (Harper) version changed, the pre-upgrade
       // snapshot is the ONLY way back — the old Harper cannot read data written
       // by the new one (e.g. 5.2 LZ4-compressed storage is unreadable by 5.1).
-      // Restore it before restarting, or refuse loudly when none exists.
+      // Restore it before restarting. Without one, the refusal above has exited.
       if (engineVersionChanging) {
         if (snapshotPath) {
           console.log(`\nEngine version changed — restoring pre-upgrade snapshot before rollback...`);
@@ -1940,22 +1954,6 @@ program
             console.error(`   Then: flair start`);
             process.exit(1);
           }
-        } else {
-          // No snapshot exists — the old Harper WILL NOT BOOT against the new
-          // data. Refuse loudly rather than attempting a guaranteed failure.
-          console.error(`\n❌ Cannot roll back: the Harper engine version changed (${currentEngineVersion ?? "?"} → ${targetEngineVersion ?? "?"}) and no pre-upgrade snapshot exists.`);
-          console.error(`   The old Harper cannot read data written by the new engine — restarting without a snapshot restore would fail.`);
-          console.error(`   @tpsdev-ai/flair@${toVersion} is installed but NOT running.`);
-          if (snapshotDecision === "nudge") {
-            console.error(`   A snapshot was skipped because --no-engine-snapshot was passed.`);
-            console.error(`   Recovery options:`);
-            console.error(`   1. Re-upgrade to the version that wrote this data: npm install -g @tpsdev-ai/flair@${expectedFlairVersion ?? "latest"} && flair start`);
-            console.error(`   2. Restore from a ` + "`flair backup`" + ` JSON export on a fresh data directory.`);
-          } else {
-            console.error(`   No snapshot was taken (data directory may not have existed, or the snapshot step was skipped).`);
-            console.error(`   Recovery: re-upgrade to the version that wrote this data, or restore from a ` + "`flair backup`" + ` JSON export.`);
-          }
-          process.exit(1);
         }
       }
 

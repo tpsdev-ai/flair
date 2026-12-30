@@ -472,22 +472,54 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
     }
   });
 
-  test("a failed upgrade with the option refuses the rollback without touching the data directory", async () => {
+  test("a failed upgrade with the option refuses the rollback before it replaces the package or the data", async () => {
     const fixture = await prepareDataRollback();
+    const installs: string[] = [];
+    rebindCli({ runPackageInstall: (spec: string) => { installs.push(spec); } });
     const before = dataFiles(fixture.dataDir);
     const rootBefore = readdirSync(fixture.root);
     const { code, out } = await runUpgrade(["--no-engine-snapshot"]);
     expect(code).toBe(1);
     expect(out).toContain("Cannot roll back");
+    expect(out).toContain("Nothing was rolled back: @tpsdev-ai/flair@0.54.2 stays installed");
     expect(out).toContain("A snapshot was skipped because --no-engine-snapshot was passed.");
     expect(out).toContain("Recovery options:");
-    expect(out).toContain("Re-upgrade to the version that wrote this data");
-    expect(out).toContain("Restore from a `flair backup` JSON export");
+    expect(out).toContain("1. Keep the installed version: resolve the failure above, then: flair restart");
+    expect(out).toContain("2. Go back to 0.54.1: install it, and restore from a `flair backup` JSON export");
+    expect(out).not.toContain("Rolling back");
+    expect(out).not.toContain("NOT running");
     expect(out).not.toContain("snapshot restored");
+    expect(installs).toEqual(["@tpsdev-ai/flair@0.54.2"]);
     expect(dataFiles(fixture.dataDir)).toEqual(before);
     expect(readdirSync(fixture.root)).toEqual(rootBefore);
     expect(fixture.events).toEqual(["restart"]);
     expect(restartCalls).toBe(1);
+  });
+
+  test("the same refusal leaves the new plain tree and the previous one where they are", async () => {
+    const fixture = await prepareDataRollback();
+    const tree = join(fixture.root, "package");
+    const writeTree = (version: string) => {
+      mkdirSync(join(tree, "dist"), { recursive: true });
+      writeFileSync(join(tree, "package.json"), JSON.stringify({ name: "@tpsdev-ai/flair", version }));
+      writeFileSync(join(tree, "dist", "cli.js"), "#!/usr/bin/env node\n");
+    };
+    writeTree("0.54.1");
+    let previousDir = "";
+    rebindCli({
+      applyPlainTreeUpgrade: async (plan) => {
+        previousDir = plan.previousDir;
+        fs.renameSync(plan.treeDir, plan.previousDir);
+        writeTree("0.54.2");
+      },
+    });
+    const { code, out } = await runUpgrade(["--no-verify", "--no-engine-snapshot", "--tree", tree]);
+    const versionIn = (dir: string) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
+    expect(code).toBe(1);
+    expect(out).toContain("Nothing was rolled back: @tpsdev-ai/flair@0.54.2 stays installed");
+    expect(out).not.toContain("restored previous tree");
+    expect([versionIn(tree), versionIn(previousDir)]).toEqual(["0.54.2", "0.54.1"]);
+    expect(fixture.events).toEqual(["restart"]);
   });
 });
 

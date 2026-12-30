@@ -250,13 +250,15 @@ with failure. Prior liveness and the swap flag are not inputs to this decision.
 
 The shared rollback path refuses a target reported deprecated by the registry
 lookup and exits with failure. Failed or unusable lookups, including a null
-`deprecated` field, allow the attempt. npm-global attempts to reinstall the
+`deprecated` field, allow the attempt. It also refuses, before it replaces
+anything, when the engine version changed or may have changed and there is no
+pre-upgrade snapshot: the installed package stays as it is. npm-global attempts to reinstall the
 previous package version; plain-tree attempts to restore the saved tree when
 it exists and skips restoration when it is absent. The tree restore first
 attempts to move the live path to `.upgrade-failed` when it exists.
 
-After that stage, an engine change requires a snapshot path and successful
-snapshot restoration before restart. Before restoring, rollback stops the
+After that stage, an engine change requires successful snapshot restoration
+before restart. Before restoring, rollback stops the
 instance and requires fresh daemon evidence that it is stopped. It then moves
 the current data directory to a unique, timestamped sibling named
 `<data-dir>.pre-rollback-<timestamp>-<suffix>` and prints that retained path.
@@ -603,7 +605,7 @@ restart error instead keeps a swapped Flair package after a refused pre-upgrade
 `/Health` connection (`keep`, successful exit). No swap, or no previous version
 after a running or indeterminate probe, selects `no-target`; a swap with that
 probe and a nonempty previous version selects rollback. Reported deprecation
-blocks rollback; a missing saved plain-tree directory skips tree restoration.
+blocks rollback, and so does an engine change without a pre-upgrade snapshot; a missing saved plain-tree directory skips tree restoration.
 Engine-change data restoration requires a confirmed stop and retention of the
 current directory. See [Restart, verification and rollback](#restart-verification-and-rollback)
 for the decisions and retained-data recovery instructions. This section is for
