@@ -1895,7 +1895,7 @@ program
           : `   1. Go on to ${flairFinding?.latest ?? "the new version"}: resolve the failure above, install it, then: flair restart`);
         console.error((previousPackageVersion === toVersion
           ? `   2. Go back to ${toVersion}: install it, and restore from a `
-          : `   2. Go back: the version check before this upgrade reported ${toVersion}, but ${swappedPackageRoot} held ${previousPackageVersion ?? "a version that could not be read"}. Find out which version served this data, install it, and restore from a `)
+          : `   2. Go back: the version check before this upgrade reported ${toVersion}${previousPackageVersion === null ? `. The package folder is ${swappedPackageRoot}; the previous Flair version in this folder could not be established` : `, but ${swappedPackageRoot} held ${previousPackageVersion}`}. Find out which version served this data, install it, and restore from a `)
           + "`flair backup`" + ` JSON export on a fresh data directory.`);
         process.exit(1);
       }

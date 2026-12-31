@@ -258,10 +258,11 @@ refusal names the version it reads from the package folder, or says that the
 version could not be read. Without a data directory before the upgrade, no
 engine change is recorded and this refusal does not apply.
 
-Otherwise npm-global attempts to reinstall the previous package version;
-plain-tree attempts to restore the saved tree when it exists and skips
-restoration when it is absent. The tree restore first attempts to move the live
-path to `.upgrade-failed` when it exists.
+Otherwise npm-global requests the version reported by the pre-upgrade check.
+That version can differ from the version in the package folder. Plain-tree
+attempts to restore the saved tree when it exists and skips restoration when it
+is absent. The tree restore first attempts to move the live path to
+`.upgrade-failed` when it exists.
 
 After that stage, a recorded engine change requires successful snapshot
 restoration before restart. Rollback handles the package or tree step first. A
