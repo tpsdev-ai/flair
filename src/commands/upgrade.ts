@@ -758,8 +758,8 @@ export const UPGRADE_SNAPSHOT_NUDGE_LINES: readonly string[] = [
 
 /**
  * The lines printed instead of {@link UPGRADE_SNAPSHOT_NUDGE_LINES} when the
- * Harper engine version is changing and --no-engine-snapshot opted out of the
- * automatic snapshot: the operator is told what that opt-out gives up.
+ * Harper engine version is changing, or may change, and --no-engine-snapshot
+ * opted out of the automatic snapshot: they say what that opt-out gives up.
  */
 export function upgradeEngineSnapshotOptOutLines(fromLabel: string | null, toLabel: string | null): readonly string[] {
   const from = fromLabel ?? "unknown";
@@ -1711,8 +1711,8 @@ program
       console.log(`\n(no data directory at ${upgradeDataDir} yet — nothing to snapshot)`);
     } else if (snapshotDecision === "engine-version-change") {
       // Engine version is changing — snapshot is unconditional (flair#1047).
-      // The operator can opt out with --no-engine-snapshot, which lands in the
-      // nudge branch above and prints what is being given up.
+      // Without --snapshot, --no-engine-snapshot lands in the nudge branch
+      // above instead and prints what is being given up.
       const fromLabel = currentEngineVersion ?? "unknown";
       const toLabel = targetEngineVersion ?? "unknown";
       console.log(`\nHarper engine version changing (${fromLabel} → ${toLabel}) — snapshotting data before upgrade...`);
@@ -1858,21 +1858,32 @@ program
         process.exit(1);
       }
 
-      // Before anything is replaced: the old Harper cannot read data written by
-      // the new engine, so an old package beside this data must never be left.
+      // The engine version changed or may have changed for data that existed
+      // before this upgrade, and this run recorded no snapshot of it. Refuse
+      // here, before the package or the tree is replaced.
       if (engineVersionChanging && !snapshotPath) {
-        if (flairInstallFailed) {
-          console.error(`\n❌ The new version could not be installed, so there is nothing to roll back: @tpsdev-ai/flair@${expectedFlairVersion ?? "unknown"} stays installed, and ${upgradeDataDir} was not changed by the rollback.`);
+        // Read what is installed from the package folder: the installer's result
+        // does not prove it.
+        const installed = resolveInstalledFlairCli(swappedPackageRoot, null);
+        const installedEngine = readInstalledHarperVersion(swappedPackageRoot);
+        if (installed.ok && installed.version === toVersion && installedEngine !== null && installedEngine === currentEngineVersion) {
+          console.error(`\n❌ Nothing to roll back: @tpsdev-ai/flair@${toVersion} with Harper ${installedEngine} is installed, the versions from before this upgrade. ${upgradeDataDir} was not changed by the rollback.`);
           console.error(`   Resolve the failures above, then: flair restart`);
           process.exit(1);
         }
-        console.error(`\n❌ Cannot roll back: the Harper engine version changed (${currentEngineVersion ?? "?"} → ${targetEngineVersion ?? "?"}) and no pre-upgrade snapshot exists.`);
-        console.error(`   The old Harper cannot read data written by the new engine. Nothing was rolled back: @tpsdev-ai/flair@${expectedFlairVersion ?? "unknown"} stays installed, and ${upgradeDataDir} was not changed by the rollback.`);
+        const engineChangeSeen = installedEngine !== null && currentEngineVersion !== null && installedEngine !== currentEngineVersion;
+        console.error(`\n❌ Cannot roll back: the Harper engine version ${engineChangeSeen ? "changed" : "may have changed"} (${currentEngineVersion ?? "?"} → ${(engineChangeSeen ? installedEngine : targetEngineVersion) ?? "?"}), and this upgrade took no snapshot.`);
+        console.error(`   The previous Flair may not be able to open the current data. Nothing was rolled back, and ${upgradeDataDir} was not changed by the rollback.`);
+        console.error(installed.ok
+          ? `   Installed now: @tpsdev-ai/flair@${installed.version}`
+          : `   The installed version of @tpsdev-ai/flair could not be read: ${installed.reason}`);
         console.error(snapshotDecision === "nudge"
           ? `   A snapshot was skipped because --no-engine-snapshot was passed.`
           : `   No snapshot was taken (data directory may not have existed, or the snapshot step was skipped).`);
         console.error(`   Recovery options:`);
-        console.error(`   1. Keep the installed version: resolve the failure above, then: flair restart`);
+        console.error(installed.ok
+          ? `   1. Keep the installed version: resolve the failure above, then: flair restart`
+          : `   1. Go on to ${flairFinding?.latest ?? "the new version"}: resolve the failure above, install it, then: flair restart`);
         console.error(`   2. Go back to ${toVersion}: install it, and restore from a ` + "`flair backup`" + ` JSON export on a fresh data directory.`);
         process.exit(1);
       }
@@ -1910,7 +1921,9 @@ program
       // flair#1053: when the engine (Harper) version changed, the pre-upgrade
       // snapshot is the ONLY way back — the old Harper cannot read data written
       // by the new one (e.g. 5.2 LZ4-compressed storage is unreadable by 5.1).
-      // Restore it before restarting. Without one, the refusal above has exited.
+      // Restore it before restarting. Without a recorded path, the refusal above
+      // has exited. The archive itself is validated only here, after the package
+      // or the tree was replaced.
       if (engineVersionChanging) {
         if (snapshotPath) {
           console.log(`\nEngine version changed — restoring pre-upgrade snapshot before rollback...`);

@@ -1,14 +1,17 @@
 /**
  * Exercises the real upgrade command and real snapshot/rename/extract I/O.
- * Only HTTP transport, package installation, and daemon lifecycle are mocked;
+ * Only HTTP transport, the npm prefix lookup, package installation, and daemon
+ * lifecycle are mocked;
  * no listener or installed service is needed. Run in its own Bun process.
  */
-import { describe, test, expect, mock, spyOn, afterAll, setDefaultTimeout } from "bun:test";
+import { describe, test, expect, mock, spyOn, afterAll, afterEach, setDefaultTimeout } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { DaemonEvidence } from "../../src/lib/daemon-liveness.ts";
+import * as globalBinPath from "../../src/install/global-bin-path.ts";
 import * as snapshotExtract from "../../src/lib/safe-snapshot-extract.ts";
 import * as plainTree from "../../src/lib/upgrade-plain-tree.ts";
 
@@ -54,6 +57,7 @@ function bindSeams(): void {
     probeLibVersion: () => null,
     probeOpenclawPluginVersion: () => null,
     runPackageInstall: () => {},
+    applyPlainTreeUpgrade: async () => { throw new Error("this test did not expect a plain-tree swap"); },
     resolveHttpPort: () => 19926,
   });
 }
@@ -357,8 +361,89 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
     "If this upgrade has to be rolled back, the previous Flair may not start on the changed data, and this upgrade leaves no snapshot to restore.",
   ];
 
+  const knownOptOutLines = [
+    "Harper engine version changing (4.6.0 → 4.7.0); no snapshot is taken because --no-engine-snapshot was passed.",
+    optOutLines[1],
+  ];
+
   function snapshotEntries(): string[] {
     return existsSync(SNAPSHOT_ROOT) ? readdirSync(SNAPSHOT_ROOT) : [];
+  }
+
+  interface PackageParts { version?: string; cli?: boolean; harper?: string }
+
+  /** Replace the package folder with real files; a part that is left out is absent from the disk. */
+  function writePackage(dir: string, parts: PackageParts): void {
+    rmSync(dir, { recursive: true, force: true });
+    if (parts.version) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@tpsdev-ai/flair", version: parts.version }));
+    }
+    if (parts.cli) {
+      mkdirSync(join(dir, "dist"), { recursive: true });
+      writeFileSync(join(dir, "dist", "cli.js"), "#!/usr/bin/env node\n");
+    }
+    if (parts.harper) {
+      const harperDir = join(dir, "node_modules", "harper");
+      mkdirSync(harperDir, { recursive: true });
+      writeFileSync(join(harperDir, "package.json"), JSON.stringify({ name: "harper", version: parts.harper }));
+    }
+  }
+
+  const PREVIOUS: PackageParts = { version: "0.54.1", cli: true, harper: "4.6.0" };
+  const UPGRADED: PackageParts = { version: "0.54.2", cli: true, harper: "4.7.0" };
+
+  let prefixSpy: { mockRestore(): void } | undefined;
+  afterEach(() => {
+    prefixSpy?.mockRestore();
+    prefixSpy = undefined;
+  });
+
+  /** Real package files at the place npm uses for a global install, so that the command takes the npm lane. */
+  function installGlobally(fixture: { root: string }, parts: PackageParts): string {
+    const prefix = join(fixture.root, "npm");
+    const packageDir = globalBinPath.npmGlobalFlairPackageDir(prefix, process.platform);
+    writePackage(packageDir, parts);
+    prefixSpy = spyOn(globalBinPath, "resolveNpmGlobalPrefix").mockResolvedValue(prefix);
+    rebindCli({ flairPackageDir: () => packageDir });
+    return packageDir;
+  }
+
+  /** The opt-out warning: its first line and the one printed after it, without colour codes. */
+  function warning(lines: string[]): string[] {
+    const plain = lines.map((line) => stripVTControlCharacters(line));
+    const start = plain.findIndex((line) => line.includes("because --no-engine-snapshot was passed."));
+    return start === -1 ? [] : plain.slice(start, start + 2);
+  }
+
+  /** The lines from the refusal's headline to the end of the output. */
+  function refusal(lines: string[]): string[] {
+    const start = lines.findIndex((line) => /^\n❌ (Cannot|Nothing to) roll back: /.test(line));
+    return start === -1 ? [] : lines.slice(start);
+  }
+
+  function nothingToRollBack(dataDir: string): string[] {
+    return [
+      `\n❌ Nothing to roll back: @tpsdev-ai/flair@0.54.1 with Harper 4.6.0 is installed, the versions from before this upgrade. ${dataDir} was not changed by the rollback.`,
+      "   Resolve the failures above, then: flair restart",
+    ];
+  }
+
+  function cannotRollBack(dataDir: string, engine: string, installed: { version: string } | { unreadable: string }): string[] {
+    const known = "version" in installed;
+    return [
+      `\n❌ Cannot roll back: the Harper engine version ${engine}, and this upgrade took no snapshot.`,
+      `   The previous Flair may not be able to open the current data. Nothing was rolled back, and ${dataDir} was not changed by the rollback.`,
+      known
+        ? `   Installed now: @tpsdev-ai/flair@${installed.version}`
+        : `   The installed version of @tpsdev-ai/flair could not be read: ${installed.unreadable}`,
+      "   A snapshot was skipped because --no-engine-snapshot was passed.",
+      "   Recovery options:",
+      known
+        ? "   1. Keep the installed version: resolve the failure above, then: flair restart"
+        : "   1. Go on to 0.54.2: resolve the failure above, install it, then: flair restart",
+      "   2. Go back to 0.54.1: install it, and restore from a `flair backup` JSON export on a fresh data directory.",
+    ];
   }
 
   /** The default fixture has no installed engine metadata, so the engine is treated as changing. */
@@ -371,13 +456,12 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
   test("an engine change with the option takes no snapshot and says what is given up", async () => {
     const fixture = await prepareWithRestart();
     const before = snapshotEntries();
-    const { code, out } = await runUpgrade(["--no-verify", "--no-engine-snapshot"]);
+    const { code, out, lines } = await runUpgrade(["--no-verify", "--no-engine-snapshot"]);
     expect(code).toBe(0);
     expect(out).not.toContain("✅ Snapshot:");
     expect(snapshotEntries()).toEqual(before);
     expect(fixture.events).toEqual([]);
-    expect(out).toContain(optOutLines[0]);
-    expect(out).toContain(optOutLines[1]);
+    expect(warning(lines)).toEqual(optOutLines);
     expect(out).not.toContain("No pre-upgrade snapshot will be taken.");
   });
 
@@ -409,15 +493,31 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
     expect(out).not.toContain(optOutLines[1]);
   });
 
-  test("known installed and target versions are both named in the opt-out line", async () => {
+  test.each([
+    ["without the option", [], "Harper engine version changing (4.6.0 → 4.7.0) — snapshotting data before upgrade..."],
+    ["with the option", ["--no-engine-snapshot"], null],
+    ["with --snapshot beside the option", ["--snapshot", "--no-engine-snapshot"], "Snapshotting data before upgrade..."],
+  ])("a known engine change from 4.6.0 to 4.7.0, %s", async (_label, args, announced) => {
     const fixture = await prepareWithRestart();
-    const harperDir = join(fixture.root, "package", "node_modules", "harper");
-    mkdirSync(harperDir, { recursive: true });
-    writeFileSync(join(harperDir, "package.json"), JSON.stringify({ name: "harper", version: "4.6.0" }));
-    const { code, out } = await runUpgrade(["--no-verify", "--no-engine-snapshot"]);
+    installGlobally(fixture, PREVIOUS);
+    const before = snapshotEntries();
+    const { code, out, lines } = await runUpgrade(["--no-verify", ...args]);
+    const archive = out.match(/✅ Snapshot: (\S+)/)?.[1];
     expect(code).toBe(0);
-    expect(out).toContain("Harper engine version changing (4.6.0 → 4.7.0); no snapshot is taken because --no-engine-snapshot was passed.");
     expect(out).not.toContain("may change");
+    if (announced) {
+      expect(archive).toBeDefined();
+      expect(before).not.toContain(basename(archive!));
+      expect(snapshotEntries()).toContain(basename(archive!));
+      expect(lines).toContain(`\n${announced}`);
+      expect(fixture.events).toEqual(["stop", "snapshot-restart"]);
+      expect(warning(lines)).toEqual([]);
+    } else {
+      expect(archive).toBeUndefined();
+      expect(snapshotEntries()).toEqual(before);
+      expect(fixture.events).toEqual([]);
+      expect(warning(lines)).toEqual(knownOptOutLines);
+    }
   });
 
   test("an unknown target with the option prints the short registry sentence and the may-change line", async () => {
@@ -427,11 +527,14 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
     writeFileSync(join(harperDir, "package.json"), JSON.stringify({ name: "harper", version: "4.6.0" }));
     registryDependencies = {};
     try {
-      const { code, out } = await runUpgrade(["--no-verify", "--no-engine-snapshot"]);
+      const { code, out, lines } = await runUpgrade(["--no-verify", "--no-engine-snapshot"]);
       expect(code).toBe(0);
       expect(out).toContain("Could not determine the target Harper version from the npm registry.");
       expect(out).not.toContain("forcing a pre-upgrade snapshot");
-      expect(out).toContain("The Harper engine version may change (4.6.0 → unknown); no snapshot is taken because --no-engine-snapshot was passed.");
+      expect(warning(lines)).toEqual([
+        "The Harper engine version may change (4.6.0 → unknown); no snapshot is taken because --no-engine-snapshot was passed.",
+        optOutLines[1],
+      ]);
       expect(out).not.toContain("✅ Snapshot:");
     } finally {
       registryDependencies = { harper: "4.7.0" };
@@ -472,78 +575,173 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
     }
   });
 
-  test("a failed upgrade with the option refuses the rollback before it replaces the package or the data", async () => {
+  test("after a failed restart the rollback is refused before the package or the data is replaced", async () => {
     const fixture = await prepareDataRollback();
+    const packageDir = installGlobally(fixture, PREVIOUS);
     const installs: string[] = [];
-    rebindCli({ runPackageInstall: (spec: string) => { installs.push(spec); } });
+    rebindCli({ runPackageInstall: (spec: string) => { installs.push(spec); writePackage(packageDir, UPGRADED); } });
     const before = dataFiles(fixture.dataDir);
-    const rootBefore = readdirSync(fixture.root);
-    const { code, out } = await runUpgrade(["--no-engine-snapshot"]);
+    const { code, out, lines } = await runUpgrade(["--no-engine-snapshot"]);
     expect(code).toBe(1);
-    expect(out).toContain("Cannot roll back");
-    expect(out).toContain("Nothing was rolled back: @tpsdev-ai/flair@0.54.2 stays installed");
-    expect(out).toContain("A snapshot was skipped because --no-engine-snapshot was passed.");
-    expect(out).toContain("Recovery options:");
-    expect(out).toContain("1. Keep the installed version: resolve the failure above, then: flair restart");
-    expect(out).toContain("2. Go back to 0.54.1: install it, and restore from a `flair backup` JSON export");
+    expect(out).toContain(`restart failed: ${START_ERROR}`);
+    expect(refusal(lines)).toEqual(cannotRollBack(fixture.dataDir, "changed (4.6.0 → 4.7.0)", { version: "0.54.2" }));
     expect(out).not.toContain("Rolling back");
     expect(out).not.toContain("NOT running");
     expect(out).not.toContain("snapshot restored");
     expect(installs).toEqual(["@tpsdev-ai/flair@0.54.2"]);
     expect(dataFiles(fixture.dataDir)).toEqual(before);
-    expect(readdirSync(fixture.root)).toEqual(rootBefore);
+    expect(readdirSync(fixture.root).sort()).toEqual(["data", "npm"]);
     expect(fixture.events).toEqual(["restart"]);
     expect(restartCalls).toBe(1);
   });
 
-  test("after a failed installation and a failed verification there is nothing to roll back", async () => {
+  /**
+   * One upgrade whose restart succeeds and whose verification fails. The installer
+   * leaves `after` in the package folder, then throws when `installFails` is set.
+   */
+  async function failVerification(before: PackageParts, after: PackageParts, installFails: boolean) {
     const fixture = await prepareDataRollback();
+    const packageDir = installGlobally(fixture, before);
     const installs: string[] = [];
     rebindCli({
       runPackageInstall: (spec: string) => {
         installs.push(spec);
-        throw new Error("no such version");
+        writePackage(packageDir, after);
+        if (installFails) throw new Error("installer failed");
       },
       restartAfterUpgrade: async () => { fixture.events.push("restart"); },
       verifyAuthedGet: async () => { throw new Error("no answer"); },
     });
-    const before = dataFiles(fixture.dataDir);
-    const { code, out } = await runUpgrade(["--no-engine-snapshot"]);
+    const data = dataFiles(fixture.dataDir);
+    const { code, out, lines } = await runUpgrade(["--no-engine-snapshot"]);
     expect(code).toBe(1);
     expect(out).toContain("post-restart verification failed");
-    expect(out).toContain("there is nothing to roll back: @tpsdev-ai/flair@0.54.1 stays installed");
-    expect(out).toContain("Resolve the failures above, then: flair restart");
-    expect(out).not.toContain("new engine");
-    expect(out).not.toContain("JSON export");
     expect(out).not.toContain("Rolling back");
     expect(installs).toEqual(["@tpsdev-ai/flair@0.54.2"]);
-    expect(dataFiles(fixture.dataDir)).toEqual(before);
+    expect(dataFiles(fixture.dataDir)).toEqual(data);
+    expect(readdirSync(fixture.root).sort()).toEqual(["data", "npm"]);
     expect(fixture.events).toEqual(["restart"]);
+    return { fixture, packageDir, out, printed: refusal(lines) };
+  }
+
+  test.each([
+    ["reported success", false],
+    ["failed", true],
+  ])("an unchanged package on disk means nothing to roll back when the installer %s", async (_label, installFails) => {
+    const { fixture, out, printed } = await failVerification(PREVIOUS, PREVIOUS, installFails);
+    expect(printed).toEqual(nothingToRollBack(fixture.dataDir));
+    expect(out).not.toContain("flair backup");
   });
 
-  test("the same refusal leaves the new plain tree and the previous one where they are", async () => {
+  test.each([
+    ["reported success", false],
+    ["failed after the replacement", true],
+  ])("a replaced package on disk is named when the installer %s", async (_label, installFails) => {
+    const { fixture, printed } = await failVerification(PREVIOUS, UPGRADED, installFails);
+    expect(printed).toEqual(cannotRollBack(fixture.dataDir, "changed (4.6.0 → 4.7.0)", { version: "0.54.2" }));
+  });
+
+  test("a missing package is reported as an installed version that could not be read", async () => {
+    const { fixture, packageDir, printed } = await failVerification(PREVIOUS, {}, true);
+    expect(printed).toEqual(cannotRollBack(fixture.dataDir, "may have changed (4.6.0 → 4.7.0)", {
+      unreadable: `no dist/cli.js at ${join(packageDir, "dist", "cli.js")}`,
+    }));
+  });
+
+  test("a half replaced package without dist/cli.js is reported as unreadable", async () => {
+    const { fixture, packageDir, printed } = await failVerification(PREVIOUS, { version: "0.54.1", harper: "4.6.0" }, true);
+    expect(printed).toEqual(cannotRollBack(fixture.dataDir, "may have changed (4.6.0 → 4.7.0)", {
+      unreadable: `no dist/cli.js at ${join(packageDir, "dist", "cli.js")}`,
+    }));
+  });
+
+  test("a half replaced package without package.json is reported as unreadable", async () => {
+    const { packageDir, out, printed } = await failVerification(PREVIOUS, { cli: true, harper: "4.6.0" }, true);
+    expect(printed[0]).toContain("Cannot roll back: the Harper engine version may have changed (4.6.0 → 4.7.0)");
+    expect(printed[2]).toContain(`The installed version of @tpsdev-ai/flair could not be read: could not read ${join(packageDir, "package.json")}: `);
+    expect(printed[5]).toBe("   1. Go on to 0.54.2: resolve the failure above, install it, then: flair restart");
+    expect(out).not.toContain("Nothing to roll back");
+  });
+
+  test.each([
+    ["with the new Harper", { ...PREVIOUS, harper: "4.7.0" }, "changed (4.6.0 → 4.7.0)"],
+    ["without Harper", { version: "0.54.1", cli: true }, "may have changed (4.6.0 → 4.7.0)"],
+  ] satisfies Array<[string, PackageParts, string]>)("the previous Flair %s on disk is not called nothing to roll back", async (_label, after, engine) => {
+    const { fixture, printed } = await failVerification(PREVIOUS, after, true);
+    expect(printed).toEqual(cannotRollBack(fixture.dataDir, engine, { version: "0.54.1" }));
+  });
+
+  test.each([
+    ["an unknown target and an unchanged Harper", "4.6.0", {}, "4.6.0", "may have changed (4.6.0 → ?)"],
+    ["an unknown target and a changed Harper", "4.6.0", {}, "4.7.0", "changed (4.6.0 → 4.7.0)"],
+    ["an unknown previous Harper", undefined, { harper: "4.7.0" }, "4.7.0", "may have changed (? → ?)"],
+  ] satisfies Array<[string, string | undefined, Record<string, string>, string, string]>)("the refusal says what is known about the engine: %s", async (_label, harperBefore, declared, harperAfter, engine) => {
+    registryDependencies = declared;
+    try {
+      const { fixture, printed } = await failVerification(
+        { version: "0.54.1", cli: true, harper: harperBefore },
+        { version: "0.54.2", cli: true, harper: harperAfter },
+        false,
+      );
+      expect(printed).toEqual(cannotRollBack(fixture.dataDir, engine, { version: "0.54.2" }));
+    } finally {
+      registryDependencies = { harper: "4.7.0" };
+    }
+  });
+
+  test("an unchanged Flair without a readable Harper is not called nothing to roll back", async () => {
+    const bare: PackageParts = { version: "0.54.1", cli: true };
+    const { fixture, printed } = await failVerification(bare, bare, true);
+    expect(printed).toEqual(cannotRollBack(fixture.dataDir, "may have changed (? → ?)", { version: "0.54.1" }));
+  });
+
+  test("the refusal leaves the new plain tree, the previous one and the data where they are", async () => {
     const fixture = await prepareDataRollback();
-    const tree = join(fixture.root, "package");
-    const writeTree = (version: string) => {
-      mkdirSync(join(tree, "dist"), { recursive: true });
-      writeFileSync(join(tree, "package.json"), JSON.stringify({ name: "@tpsdev-ai/flair", version }));
-      writeFileSync(join(tree, "dist", "cli.js"), "#!/usr/bin/env node\n");
-    };
-    writeTree("0.54.1");
+    const tree = join(fixture.root, "tree");
+    writePackage(tree, PREVIOUS);
+    const data = dataFiles(fixture.dataDir);
+    expect(Object.keys(data).sort()).toEqual(["config.yaml", join("database", "wal.bin")]);
     let previousDir = "";
     rebindCli({
       applyPlainTreeUpgrade: async (plan) => {
         previousDir = plan.previousDir;
         fs.renameSync(plan.treeDir, plan.previousDir);
-        writeTree("0.54.2");
+        writePackage(plan.treeDir, UPGRADED);
       },
     });
-    const { code, out } = await runUpgrade(["--no-verify", "--no-engine-snapshot", "--tree", tree]);
+    const { code, out, lines } = await runUpgrade(["--no-verify", "--no-engine-snapshot", "--tree", tree]);
     const versionIn = (dir: string) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
     expect(code).toBe(1);
-    expect(out).toContain("Nothing was rolled back: @tpsdev-ai/flair@0.54.2 stays installed");
+    expect(refusal(lines)).toEqual(cannotRollBack(fixture.dataDir, "changed (4.6.0 → 4.7.0)", { version: "0.54.2" }));
     expect(out).not.toContain("restored previous tree");
     expect([versionIn(tree), versionIn(previousDir)]).toEqual(["0.54.2", "0.54.1"]);
+    expect(dataFiles(fixture.dataDir)).toEqual(data);
+    expect(readdirSync(fixture.root).sort()).toEqual(["data", "tree", basename(previousDir)].sort());
+    expect(fixture.events).toEqual(["restart"]);
+  });
+
+  test("a plain tree that a failed swap left missing is reported as unreadable", async () => {
+    const fixture = await prepareDataRollback();
+    const tree = join(fixture.root, "tree");
+    writePackage(tree, PREVIOUS);
+    // The other package folder on this host must not answer for the tree.
+    writePackage(join(fixture.root, "package"), PREVIOUS);
+    const data = dataFiles(fixture.dataDir);
+    rebindCli({
+      applyPlainTreeUpgrade: async (plan) => {
+        fs.renameSync(plan.treeDir, plan.previousDir);
+        throw new Error("could not move staged tree into place");
+      },
+      restartAfterUpgrade: async () => { fixture.events.push("restart"); },
+      verifyAuthedGet: async () => { throw new Error("no answer"); },
+    });
+    const { code, lines } = await runUpgrade(["--no-engine-snapshot", "--tree", tree]);
+    expect(code).toBe(1);
+    expect(refusal(lines)).toEqual(cannotRollBack(fixture.dataDir, "may have changed (4.6.0 → 4.7.0)", {
+      unreadable: `no dist/cli.js at ${join(tree, "dist", "cli.js")}`,
+    }));
+    expect(dataFiles(fixture.dataDir)).toEqual(data);
+    expect(readdirSync(fixture.root).filter((name) => name.startsWith("data"))).toEqual(["data"]);
     expect(fixture.events).toEqual(["restart"]);
   });
 });
