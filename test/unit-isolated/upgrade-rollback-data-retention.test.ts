@@ -1,8 +1,6 @@
 /**
- * Runs the real upgrade command and real snapshot/rename/extract I/O, except
- * where a test injects a failure. HTTP requests, version probes, the home
- * directory, paths and port, the npm prefix lookup, package installation,
- * daemon lifecycle and the signed verification request are replaced; no
+ * Runs the real upgrade command with real snapshot, rename and extract I/O,
+ * except where a test injects a failure. The stand-ins are set up below; no
  * listener or installed service is needed. Run in its own Bun process.
  */
 import { describe, test, expect, mock, spyOn, afterAll, afterEach, setDefaultTimeout } from "bun:test";
