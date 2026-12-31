@@ -1038,6 +1038,7 @@ describe("the closed outcome table, all four verbs (B8)", () => {
   ];
   const ORIGIN = REMOTE_INSTANCE.replace(/\/$/, "");
   const secondLine = "A deactivated principal cannot re-enable itself; run enable as a different eligible administrator.";
+  const olderFlairLine = "If this instance runs an older Flair than this CLI, upgrade it first, then retry.";
 
   for (const verb of VERBS) {
     for (const pair of PAIRS) {
@@ -1095,6 +1096,7 @@ describe("the closed outcome table, all four verbs (B8)", () => {
         if (known) {
           const subject = pair.status === 404 && pair.code === "agent_not_found" ? `no principal alice on ${origin}` : pair.code;
           const lines = [`Error: ${verb} refused for alice on ${origin}: ${subject}; no change was made`];
+          if (pair.status === 400 && pair.code === "invalid_agent_command") lines.push(olderFlairLine);
           if (verb === "enable" && pair.status === 401) lines.push(secondLine);
           expect(result.errors).toBe(lines.join("\n"));
         } else if (verb === "recheck") {
@@ -1424,4 +1426,32 @@ describe("a served-origin redirect never reaches its destination (B9)", () => {
     expect(result.errors.split("\n").filter((line) => line.startsWith("warning:"))).toHaveLength(1);
     expect(result.calls.slice(1).map((call) => call.body.operation)).toEqual(["search_by_value"]);
   });
+});
+
+/** flair#3681: a 400 invalid_agent_command from an older instance names the upgrade remedy. */
+describe("an older instance's invalid_agent_command (flair#3681)", () => {
+  const upgradeLine = "If this instance runs an older Flair than this CLI, upgrade it first, then retry.";
+  const answer = (call: Call) => call.body.operation === "get_configuration"
+    ? Response.json({ http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` }, operationsApi: { network: { port: LOCAL_OPS_PORT } } })
+    : Response.json({ error: "invalid_agent_command" }, { status: 400 });
+  const argsFor = (verb: "enable" | "promote") => verb === "enable"
+    ? ["enable", "alice", "--instance", REMOTE_INSTANCE, "--admin-pass", "target-pass-2114"]
+    : ["promote", "alice", "endorsed", "--ops-port", String(LOCAL_OPS_PORT), "--admin-pass", "local-pass"];
+
+  for (const verb of ["enable", "promote"] as const) {
+    test(`${verb} prints the upgrade line on 400 invalid_agent_command`, async () => {
+      const result = await invoke(argsFor(verb), answer);
+      expect(result.code).toBe(1);
+      expect(result.errors).toContain(upgradeLine);
+    });
+
+    test(`${verb} does not print it on 404 agent_not_found`, async () => {
+      const result = await invoke(argsFor(verb), (call) => call.body.operation === "get_configuration"
+        ? Response.json({ http: { port: `127.0.0.1:${LOCAL_HTTP_PORT}` }, operationsApi: { network: { port: LOCAL_OPS_PORT } } })
+        : Response.json({ error: "agent_not_found" }, { status: 404 }));
+      expect(result.code).toBe(1);
+      expect(result.errors).toContain("no change was made");
+      expect(result.errors).not.toContain(upgradeLine);
+    });
+  }
 });

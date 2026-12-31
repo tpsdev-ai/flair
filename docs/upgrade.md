@@ -250,15 +250,27 @@ with failure. Prior liveness and the swap flag are not inputs to this decision.
 
 The shared rollback path refuses a target reported deprecated by the registry
 lookup and exits with failure. Failed or unusable lookups, including a null
-`deprecated` field, allow the attempt. npm-global attempts to reinstall the
-previous package version; plain-tree attempts to restore the saved tree when
-it exists and skips restoration when it is absent. The tree restore first
-attempts to move the live path to `.upgrade-failed` when it exists.
+`deprecated` field, allow the attempt. The path then refuses, before it
+replaces the package or the tree, when the data directory existed before the
+upgrade, the engine version changed or may have changed, and this run recorded
+no snapshot path, as with `--no-engine-snapshot` without `--snapshot`. The
+refusal names the version it reads from the package folder, or says that the
+version could not be read. Without a data directory before the upgrade, no
+engine change is recorded and this refusal does not apply.
 
-After that stage, an engine change requires a snapshot path and successful
-snapshot restoration before restart. Before restoring, rollback stops the
-instance and requires fresh daemon evidence that it is stopped. It then moves
-the current data directory to a unique, timestamped sibling named
+Otherwise npm-global requests the version reported by the pre-upgrade check.
+That version can differ from the version in the package folder. Plain-tree
+attempts to restore the saved tree when it exists and skips restoration when it
+is absent. The tree restore first attempts to move the live path to
+`.upgrade-failed` when it exists.
+
+After that stage, a recorded engine change requires successful snapshot
+restoration before restart. Rollback handles the package or tree step first. A
+missing saved tree skips tree restoration. After confirming the instance is
+stopped, rollback validates the recorded archive before moving the current data.
+Before restoring, rollback stops the instance and requires fresh daemon evidence
+that it is stopped. It then moves the current data directory to a unique,
+timestamped sibling named
 `<data-dir>.pre-rollback-<timestamp>-<suffix>` and prints that retained path.
 Rollback never deletes this retained directory. If stopping, confirming the
 stop, validating the snapshot, or moving the data aside fails, restoration is
@@ -603,7 +615,9 @@ restart error instead keeps a swapped Flair package after a refused pre-upgrade
 `/Health` connection (`keep`, successful exit). No swap, or no previous version
 after a running or indeterminate probe, selects `no-target`; a swap with that
 probe and a nonempty previous version selects rollback. Reported deprecation
-blocks rollback; a missing saved plain-tree directory skips tree restoration.
+blocks rollback. So does a known or possible engine change for existing data
+when this run recorded no snapshot path. A missing saved plain-tree directory
+skips tree restoration.
 Engine-change data restoration requires a confirmed stop and retention of the
 current directory. See [Restart, verification and rollback](#restart-verification-and-rollback)
 for the decisions and retained-data recovery instructions. This section is for

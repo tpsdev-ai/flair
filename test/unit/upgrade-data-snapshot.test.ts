@@ -32,6 +32,7 @@ import {
   decideUpgradeSnapshotAction,
   UPGRADE_SNAPSHOT_NUDGE_LINES,
 } from "../../src/cli";
+import { upgradeEngineSnapshotOptOutLines } from "../../src/commands/upgrade";
 
 function findCommand(root: any, path: string[]): any {
   let node = root;
@@ -317,6 +318,16 @@ describe("UPGRADE_SNAPSHOT_NUDGE_LINES — the opt-out recommendation text", () 
     // Never a prompt — no question mark, no "[y/N]", nothing that implies
     // blocking on input.
     expect(joined).not.toMatch(/\?|\[y\/n\]/i);
+  });
+});
+
+describe("upgradeEngineSnapshotOptOutLines — which versions are known (flair#3681)", () => {
+  test("only two known versions are called changing; an unknown one on either side may change", () => {
+    const first = (from: string | null, to: string | null) => upgradeEngineSnapshotOptOutLines(from, to)[0];
+    expect(first("4.6.0", "4.7.0")).toStartWith("Harper engine version changing (4.6.0 → 4.7.0);");
+    expect(first(null, "4.7.0")).toStartWith("The Harper engine version may change (unknown → 4.7.0);");
+    expect(first("4.6.0", null)).toStartWith("The Harper engine version may change (4.6.0 → unknown);");
+    expect(first(null, null)).toStartWith("The Harper engine version may change (unknown → unknown);");
   });
 });
 
