@@ -1,1 +1,1 @@
-- **js-yaml 4.3.3.** Flair reads YAML with it. npm lists a high-severity advisory, GHSA-2xrw-5p2q-h55j, for the versions before; Flair's dependency range now starts at 4.3.3.
+- **js-yaml 4.3.3.** Flair reads YAML with this library. Flair's dependency range now starts at 4.3.3, the first 4.x release patched for the high-severity advisory GHSA-2xrw-5p2q-h55j.
