@@ -3462,6 +3462,188 @@
       "added": "2026-12-30",
       "expires": "2027-01-16",
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range, or the flair-bench consumer install no longer reports this advisory"
+    },
+    {
+      "ghsa": "GHSA-rx28-c24h-x234",
+      "package": "ws",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> ws",
+      "version": "8.22.1",
+      "reason": "An npm install of flair resolves ws 8.22.1 at node_modules/ws, pulled by harper 5.4.6's exact dependency on ws 8.22.1; harper's HTTP server uses it for WebSocket connections. 8.22.1 is in this advisory's affected range (>=8.0.0 <8.23.2). harper 5.4.6 is npm's latest on 2026-12-31. The root override moves bun.lock's copy to 8.23.4, outside the range, and does not reach an npm install of flair.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves ws outside this advisory's affected range, or flair stops depending on harper.",
+      "hoistedNode": "node_modules/ws"
+    },
+    {
+      "ghsa": "GHSA-w7p6-25gg-jppr",
+      "package": "ws",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> ws",
+      "version": "8.22.1",
+      "reason": "An npm install of flair resolves ws 8.22.1 at node_modules/ws, pulled by harper 5.4.6's exact dependency on ws 8.22.1; harper's HTTP server uses it for WebSocket connections. 8.22.1 is in this advisory's affected range (>=8.0.0 <8.23.2). harper 5.4.6 is npm's latest on 2026-12-31. The root override moves bun.lock's copy to 8.23.4, outside the range, and does not reach an npm install of flair.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves ws outside this advisory's affected range, or flair stops depending on harper.",
+      "hoistedNode": "node_modules/ws"
+    },
+    {
+      "ghsa": "GHSA-8862-65x6-997w",
+      "package": "ws",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> ws",
+      "version": "8.22.1",
+      "reason": "An npm install of flair resolves ws 8.22.1 at node_modules/ws, pulled by harper 5.4.6's exact dependency on ws 8.22.1; harper's HTTP server uses it for WebSocket connections. 8.22.1 is in this advisory's affected range (>=8.0.0 <8.23.4). harper 5.4.6 is npm's latest on 2026-12-31. The root override moves bun.lock's copy to 8.23.4, outside the range, and does not reach an npm install of flair.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves ws outside this advisory's affected range, or flair stops depending on harper.",
+      "hoistedNode": "node_modules/ws"
+    },
+    {
+      "ghsa": "GHSA-25qv-j4h4-x525",
+      "package": "ws",
+      "severity": "high",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> ws",
+      "version": "8.22.1",
+      "reason": "An npm install of flair resolves ws 8.22.1 at node_modules/ws, pulled by harper 5.4.6's exact dependency on ws 8.22.1; harper's HTTP server uses it for WebSocket connections. 8.22.1 is in this advisory's affected range (>=8.0.0 <8.23.4). harper 5.4.6 is npm's latest on 2026-12-31. The root override moves bun.lock's copy to 8.23.4, outside the range, and does not reach an npm install of flair.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves ws outside this advisory's affected range, or flair stops depending on harper.",
+      "hoistedNode": "node_modules/ws"
+    },
+    {
+      "ghsa": "GHSA-ph72-6qx5-m2gq",
+      "package": "glob",
+      "severity": "moderate",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "glob",
+          "version": "13.0.6"
+        },
+        {
+          "key": "harper/glob",
+          "version": "14.0.9"
+        }
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
+      "reason": "bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static (10.1.12 in bun.lock, ^14.0.0). Both are in this advisory's affected range (>=10.4.0 <=15.0.4). The first patched release, 15.0.5, is outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "A dependency PR moves bun.lock's glob copies to a release outside this advisory's affected range with their dependents tested, or every bun.lock dependent declares a patched glob range."
+    },
+    {
+      "ghsa": "GHSA-ph72-6qx5-m2gq",
+      "package": "glob",
+      "severity": "moderate",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> @fastify/static -> glob",
+      "version": "13.0.6",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69) and npm's latest on 2026-12-31, bundles glob 13.0.6 at node_modules/harper/node_modules/glob in an npm install of flair, pulled by @fastify/static 10.1.7 (^13.0.0). 13.0.6 is in this advisory's affected range (>=10.4.0 <=15.0.4); the first patched release, 15.0.5, is outside @fastify/static's ^13.0.0. flair does not import glob.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves glob outside this advisory's affected range, or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-ph72-6qx5-m2gq",
+      "package": "glob",
+      "version": "10.5.0",
+      "severity": "moderate",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-adk"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/adk-flair -> @google/adk -> @opentelemetry/resource-detector-gcp -> gcp-metadata -> gaxios -> rimraf -> glob",
+      "reason": "The ADK consumer install resolves glob 10.5.0 at node_modules/glob, pulled by @google/adk 2.7.0 through @opentelemetry/resource-detector-gcp 0.58.0, gcp-metadata 8.1.4, gaxios 7.1.3 and rimraf 5.0.10 (^10.3.7). 10.5.0 is in this advisory's affected range (>=10.4.0 <=15.0.4); the first patched release, 15.0.5, is outside rimraf 5.0.10's ^10.3.7. A direct dependency or override in @tpsdev-ai/adk-flair cannot reach this copy. flair's adapter does not import glob.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "a @google/adk release's dependency tree resolves glob outside this advisory's affected range, or the ADK consumer install no longer reports this advisory"
+    },
+    {
+      "ghsa": "GHSA-w4g8-mp59-hhc3",
+      "package": "glob",
+      "severity": "low",
+      "class": "remediation-available",
+      "sources": [
+        "bun"
+      ],
+      "bunCopies": [
+        {
+          "key": "glob",
+          "version": "13.0.6"
+        },
+        {
+          "key": "harper/glob",
+          "version": "14.0.9"
+        }
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
+      "reason": "bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static (10.1.12 in bun.lock, ^14.0.0). Both are in this advisory's affected range (>=9.2.0 <15.0.14). The first patched release, 15.0.14, is outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "A dependency PR moves bun.lock's glob copies to a release outside this advisory's affected range with their dependents tested, or every bun.lock dependent declares a patched glob range."
+    },
+    {
+      "ghsa": "GHSA-w4g8-mp59-hhc3",
+      "package": "glob",
+      "severity": "low",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "harper -> @fastify/static -> glob",
+      "version": "13.0.6",
+      "reason": "harper 5.4.6, the version flair pins (package.json:69) and npm's latest on 2026-12-31, bundles glob 13.0.6 at node_modules/harper/node_modules/glob in an npm install of flair, pulled by @fastify/static 10.1.7 (^13.0.0). 13.0.6 is in this advisory's affected range (>=9.2.0 <15.0.14); the first patched release, 15.0.14, is outside @fastify/static's ^13.0.0. flair does not import glob.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "flair moves to a harper release whose installed tree resolves glob outside this advisory's affected range, or flair stops depending on harper."
+    },
+    {
+      "ghsa": "GHSA-w4g8-mp59-hhc3",
+      "package": "glob",
+      "version": "10.5.0",
+      "severity": "low",
+      "class": "vendor-pinned",
+      "sources": [
+        "npm-install-adk"
+      ],
+      "approvedBy": "tps-flint",
+      "introducedBy": "@tpsdev-ai/adk-flair -> @google/adk -> @opentelemetry/resource-detector-gcp -> gcp-metadata -> gaxios -> rimraf -> glob",
+      "reason": "The ADK consumer install resolves glob 10.5.0 at node_modules/glob, pulled by @google/adk 2.7.0 through @opentelemetry/resource-detector-gcp 0.58.0, gcp-metadata 8.1.4, gaxios 7.1.3 and rimraf 5.0.10 (^10.3.7). 10.5.0 is in this advisory's affected range (>=9.2.0 <15.0.14); the first patched release, 15.0.14, is outside rimraf 5.0.10's ^10.3.7. A direct dependency or override in @tpsdev-ai/adk-flair cannot reach this copy. flair's adapter does not import glob.",
+      "added": "2026-12-31",
+      "expires": "2027-01-16",
+      "removeWhen": "a @google/adk release's dependency tree resolves glob outside this advisory's affected range, or the ADK consumer install no longer reports this advisory"
     }
   ]
 }
