@@ -252,16 +252,16 @@ The shared rollback path refuses a target reported deprecated by the registry
 lookup and exits with failure. Failed or unusable lookups, including a null
 `deprecated` field, allow the attempt. The path then refuses, before it
 replaces the package or the tree, when the data directory existed before the
-upgrade, its engine version changed or may have changed, and this run recorded
-no snapshot path. `--no-engine-snapshot` without `--snapshot` leads there. The
+upgrade, the engine version changed or may have changed, and this run recorded
+no snapshot path, as with `--no-engine-snapshot` without `--snapshot`. The
 refusal names the version it reads from the package folder, or says that the
 version could not be read. Without a data directory before the upgrade, no
 engine change is recorded and this refusal does not apply.
 
-Otherwise npm-global attempts to reinstall the
-previous package version; plain-tree attempts to restore the saved tree when
-it exists and skips restoration when it is absent. The tree restore first
-attempts to move the live path to `.upgrade-failed` when it exists.
+Otherwise npm-global attempts to reinstall the previous package version;
+plain-tree attempts to restore the saved tree when it exists and skips
+restoration when it is absent. The tree restore first attempts to move the live
+path to `.upgrade-failed` when it exists.
 
 After that stage, a recorded engine change requires successful snapshot
 restoration before restart. The recorded archive is validated only then, after
