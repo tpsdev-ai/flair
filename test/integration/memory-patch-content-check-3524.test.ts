@@ -89,6 +89,14 @@ async function written(method: string, path: string, fields: Record<string, unkn
 const fed = (fields: Record<string, unknown>) => written("POST", "/FeedMemories", { id: `mem-${randomUUID()}`, ...fields });
 const skill = (fields: Record<string, unknown> = {}) => ({ id: `skill-${randomUUID()}`, tags: ["skill"], trigger: "when it applies", content: `a procedure ${randomUUID()}`, ...fields });
 
+/** Harper's log, once it has `line` or after 30 s: it is the output of another process,
+ *  so a line can arrive after the response. */
+async function logWith(line: string): Promise<string> {
+  const deadline = Date.now() + 30_000;
+  const log = () => harper.getLog?.() ?? "";
+  while (!log().includes(line) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  return log();
+}
 /** Hold `run` at `point`, do `meanwhile`, then let `run` finish. */
 async function whileHeld<T>(point: string, run: () => Promise<T>, meanwhile: () => Promise<unknown>): Promise<T> {
   const marker = (kind: string) => join(pauseDir, `${kind}.${point}`);
@@ -210,7 +218,8 @@ describe("the content check of a memory write", () => {
       const answer = await whileHeld("memory-patch", () => send(owner, "PATCH", `/Memory/${row.id}`, { summary: "a new summary" }),
         () => ops({ operation: "update", table: "Memory", records: [{ id: row.id, content: meanwhile }] }));
       expect(answer).toEqual({ status: 204, body: null });
-      expect(harper.getLog?.()).toContain(`[Memory] PATCH ${row.id}: a stored row changed before the commit; run 2`);
+      const secondRun = `[Memory] PATCH ${row.id}: a stored row changed before the commit; run 2`;
+      expect(await logWith(secondRun)).toContain(secondRun);
       const after = await stored(row.id);
       expect(after).toMatchObject({ content: meanwhile, summary: "a new summary" });
       expect(flags(after)).toEqual(expected);
@@ -297,7 +306,8 @@ describe("the content check of a memory write", () => {
       const answer = await whileHeld("staged-write-guarded", () => send(owner, "POST", "/FeedMemories", { id: first.id, tags: ["skill"], summary: "a new summary" }),
         () => ops({ operation: "update", table: "Memory", records: [{ id: first.id, content: meanwhile }] }));
       expect(answer.status, JSON.stringify(answer.body)).toBe(200);
-      expect(harper.getLog?.()).toContain(`[Memory] FeedMemories ${first.id}: a stored row changed before the commit; run 2`);
+      const secondRun = `[Memory] FeedMemories ${first.id}: a stored row changed before the commit; run 2`;
+      expect(await logWith(secondRun)).toContain(secondRun);
       const after = await stored(answer.body.id);
       expect(after).toMatchObject({ content: meanwhile, summary: "a new summary", supersedes: first.id });
       expect(flags(after)).toEqual(expected);
