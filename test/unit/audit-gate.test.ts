@@ -2283,6 +2283,8 @@ describe("the committed allowlist", () => {
       "GHSA-3g3m-2fjr-6pw4",
       "GHSA-c859-jr93-m5j4",
       "GHSA-g3hv-75wg-m249",
+      "GHSA-ph72-6qx5-m2gq",
+      "GHSA-w4g8-mp59-hhc3",
       "GHSA-w5hq-g745-h8pq",
       "GHSA-w5hq-g745-h8pq",
     ]);
