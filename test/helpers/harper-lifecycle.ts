@@ -2,7 +2,7 @@ import { spawn, execFileSync, ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import type { AddressInfo, Server } from "node:net";
 import { mkdtemp, rm, cp, mkdir, writeFile } from "node:fs/promises";
-import { existsSync, rmSync, readdirSync, readFileSync, realpathSync, appendFileSync, statSync } from "node:fs";
+import { existsSync, rmSync, readdirSync, readFileSync, realpathSync, appendFileSync, statSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1572,6 +1572,12 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
     appendFileSync(configPath, `\n${opts.appendRootConfigYaml.trimEnd()}\n`);
   }
 
+  // Keep the install's database so a retry can put it back: a start that dies
+  // mid-boot can leave a half-made one the next Harper refuses to open.
+  const databaseDir = join(installDir, "database");
+  const databaseCopyDir = join(installDir, "database-after-install");
+  if (ownsInstallDir && existsSync(databaseDir)) cpSync(databaseDir, databaseCopyDir, { recursive: true });
+
   // Spawn `harper run` (not `dev`) with a fresh pair of OS-assigned free ports.
   // `harper dev` sets DEV_MODE and opens the Node inspector on 9229 even when
   // threads.debug is false — a live Flair holds that port (flair#1586).
@@ -1656,6 +1662,11 @@ export async function startHarper(opts: StartHarperOptions = {}): Promise<Harper
       lastErr = err as Error;
       if (err instanceof PortInUseError && attempt < MAX_SPAWN_ATTEMPTS) {
         console.log(`[harper-lifecycle] port collision (attempt ${attempt}/${MAX_SPAWN_ATTEMPTS}), retrying with fresh ports: ${err.message}`);
+        if (ownsInstallDir) {
+          await waitForLocksFree(installDir);
+          rmSync(databaseDir, { recursive: true, force: true });
+          if (existsSync(databaseCopyDir)) cpSync(databaseCopyDir, databaseDir, { recursive: true });
+        }
         continue;
       }
       throw err;
