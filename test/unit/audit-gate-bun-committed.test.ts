@@ -94,6 +94,8 @@ const AFTER_CAPTURE: typeof ROSTER = [
   { ghsa: "GHSA-5vw7-xqq4-x9hg", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-2h56-6pjq-xv8m", package: "tar", bunCopies: TAR },
   { ghsa: "GHSA-hjrx-998g-jwmr", package: "tar", bunCopies: TAR },
+  { ghsa: "GHSA-ph72-6qx5-m2gq", package: "glob", bunCopies: GLOB },
+  { ghsa: "GHSA-w4g8-mp59-hhc3", package: "glob", bunCopies: GLOB },
 ];
 const sortedCopies = (copies: { key: string; version: string }[]) =>
   [...copies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));

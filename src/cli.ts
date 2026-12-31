@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { typedPort } from "./lib/typed-port.js";
 import nacl from "tweetnacl";
 import { load as parseYaml } from "js-yaml";
 import * as render from "./render.js";
@@ -1313,10 +1314,8 @@ function readOpsPortFromConfig(path: string = configPath()): number | null {
  * `resolveAgentHomeTarget` and `resolveHttpPort` agree on what was named.
  */
 function namedHttpPort(opts: { port?: string | number }): number | null {
-  if (opts.port !== undefined && opts.port !== null) {
-    const n = Number(opts.port);
-    if (!isNaN(n) && n > 0) return n;
-  }
+  const typed = typedPort(opts);
+  if (typed !== null) return typed;
   const envUrl = process.env.FLAIR_URL;
   if (envUrl) {
     const m = envUrl.match(/:(\d+)/);
@@ -1395,17 +1394,18 @@ function resolveHttpPort(opts: { port?: string | number; dataDir?: string }, mod
   );
 }
 
-// Unified base URL resolution. Precedence:
-//   --target > --url > FLAIR_TARGET env > FLAIR_URL env > http://127.0.0.1:<resolveHttpPort>
+// HTTP order: --target > --url > positive --port on 127.0.0.1 > FLAIR_TARGET > FLAIR_URL > local defaults.
 //
 // Every user-facing command that talks to a Flair instance should call this
 // instead of hand-rolling the precedence. Keeps remote-target switching
 // (e.g. CI hitting Fabric) consistent across `flair status`, `flair search`,
 // `flair bootstrap`, etc.
 function resolveBaseUrl(opts: { target?: string; url?: string; port?: string | number }): string {
+  const typed = typedPort(opts);
   return (
     opts.target
     || opts.url
+    || (typed !== null ? `http://127.0.0.1:${typed}` : undefined)
     || process.env.FLAIR_TARGET
     || process.env.FLAIR_URL
     || `http://127.0.0.1:${resolveHttpPort(opts)}`
@@ -2569,9 +2569,13 @@ export function classifyOpsSocketPosture(
 // --target <url> (or FLAIR_TARGET env) points all CLI operations at a remote
 // Flair instance instead of localhost. This enables bootstrapping and
 // managing Fabric-deployed Flair instances.
+// Resolve --target, then a positive --port on loopback, then FLAIR_TARGET.
 
-function resolveTarget(opts: { target?: string }): string | undefined {
-  return opts.target || process.env.FLAIR_TARGET || undefined;
+function resolveTarget(opts: { target?: string; port?: string | number }): string | undefined {
+  if (opts.target) return opts.target;
+  const typed = typedPort(opts);
+  if (typed !== null) return `http://127.0.0.1:${typed}`;
+  return process.env.FLAIR_TARGET || undefined;
 }
 
 /** Resolve the ops API target URL from --ops-target flag or FLAIR_OPS_TARGET env.
@@ -2581,14 +2585,12 @@ function resolveOpsTarget(opts: { opsTarget?: string }): string | undefined {
   return opts.opsTarget || process.env.FLAIR_OPS_TARGET || undefined;
 }
 
-/** Compute the effective ops API URL for remote commands.
- *  - If --ops-target is set, use it directly (no derivation).
- *  - Else if --target is set, derive ops URL via resolveOpsUrlFromTarget.
- *  - Else return undefined (fall back to localhost resolution).
- */
-function resolveEffectiveOpsUrl(opts: { target?: string; opsTarget?: string }): string | undefined {
+/** Check operations URL overrides first, then --target, a positive --port and FLAIR_TARGET. */
+function resolveEffectiveOpsUrl(opts: { target?: string; port?: string | number; opsTarget?: string; opsPort?: string | number }): string | undefined {
   const opsTarget = resolveOpsTarget(opts);
   if (opsTarget) return opsTarget.replace(/\/$/, "");
+  const typed = typedPort(opts);
+  if (!opts.target && typed !== null) return `http://127.0.0.1:${credentialOpsPort(typed, { opsPort: opts.opsPort })}`;
   const target = resolveTarget(opts);
   if (target) return resolveOpsUrlFromTarget(target);
   return undefined;

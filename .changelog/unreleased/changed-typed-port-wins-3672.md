@@ -1,0 +1,2 @@
+- **`search`, `bootstrap` and `federation sync` now prefer a positive `--port` over `FLAIR_TARGET` and `FLAIR_URL`.** ([#3672](https://github.com/tpsdev-ai/flair/issues/3672))
+  `--target` and `--url` still override `--port` where supported. With a positive `--port` and no `--url`, `import` no longer derives its operations URL from `FLAIR_TARGET`. `--ops-target` and `FLAIR_OPS_TARGET` still override operations URL derivation. `federation pair` now uses the identity URL to label the spoke as local or remote.
