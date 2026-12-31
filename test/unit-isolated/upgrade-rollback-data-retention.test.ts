@@ -32,6 +32,8 @@ mock.module("node:os", () => {
 });
 let healthRefused = false;
 let registryDependencies: Record<string, string> = { harper: "4.7.0" };
+/** What the registry says about 0.54.1, the version before the upgrade; undefined: not deprecated. */
+let previousDeprecated: string | undefined;
 const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.pathname === "/Health") {
@@ -39,7 +41,13 @@ const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: st
     return new Response("ok");
   }
   if (url.hostname !== "registry.npmjs.org") throw new Error(`Unexpected request: ${url}`);
-  return Response.json({ name: "@tpsdev-ai/flair", version: url.pathname.endsWith("/0.54.1") ? "0.54.1" : "0.54.2", dependencies: registryDependencies });
+  const previous = url.pathname.endsWith("/0.54.1");
+  return Response.json({
+    name: "@tpsdev-ai/flair",
+    version: previous ? "0.54.1" : "0.54.2",
+    dependencies: registryDependencies,
+    ...(previous && previousDeprecated !== undefined ? { deprecated: previousDeprecated } : {}),
+  });
 }) as typeof fetch);
 
 const { program } = await import("../../src/cli.ts");
@@ -592,6 +600,24 @@ describe("--no-engine-snapshot opt-out (flair#3681)", () => {
     expect(readdirSync(fixture.root).sort()).toEqual(["data", "npm"]);
     expect(fixture.events).toEqual(["restart"]);
     expect(restartCalls).toBe(1);
+  });
+
+  test("a previous version that the registry reports deprecated is refused before the missing snapshot is", async () => {
+    const fixture = await prepareDataRollback();
+    const packageDir = installGlobally(fixture, PREVIOUS);
+    rebindCli({ runPackageInstall: () => { writePackage(packageDir, UPGRADED); } });
+    const before = dataFiles(fixture.dataDir);
+    previousDeprecated = "broken release";
+    try {
+      const { code, out } = await runUpgrade(["--no-engine-snapshot"]);
+      expect(code).toBe(1);
+      expect(out).toContain("broken release");
+      expect(out).toContain("Not rolling back");
+      expect(out).not.toContain("Cannot roll back");
+      expect(dataFiles(fixture.dataDir)).toEqual(before);
+    } finally {
+      previousDeprecated = undefined;
+    }
   });
 
   /**
