@@ -1663,8 +1663,14 @@ program
     let engineVersionChanging = false;
     let currentEngineVersion: string | null = null;
     let targetEngineVersion: string | null = null;
+    // Flair in the same package folder as that Harper. The version check above
+    // can come from another installation (`flair` on PATH).
+    let previousPackageVersion: string | null = null;
     if (flairIsUpgrading && hasDataDir) {
-      currentEngineVersion = readInstalledHarperVersion(treeLane?.dir ?? flairPackageDir());
+      const packageRoot = treeLane?.dir ?? flairPackageDir();
+      const previousPackage = resolveInstalledFlairCli(packageRoot, null);
+      previousPackageVersion = previousPackage.ok ? previousPackage.version : null;
+      currentEngineVersion = readInstalledHarperVersion(packageRoot);
       const targetFlairVersion = flairFinding?.latest;
       if (targetFlairVersion && currentEngineVersion) {
         targetEngineVersion = await fetchDeclaredHarperVersion(targetFlairVersion);
@@ -1866,8 +1872,11 @@ program
         // does not prove it.
         const installed = resolveInstalledFlairCli(swappedPackageRoot, null);
         const installedEngine = readInstalledHarperVersion(swappedPackageRoot);
-        if (installed.ok && installed.version === toVersion && installedEngine !== null && installedEngine === currentEngineVersion) {
-          console.error(`\n❌ Nothing to roll back: @tpsdev-ai/flair@${toVersion} with Harper ${installedEngine} is installed, the versions from before this upgrade. ${upgradeDataDir} was not changed by the rollback.`);
+        if (installed.ok && installed.version === previousPackageVersion && installedEngine !== null && installedEngine === currentEngineVersion) {
+          console.error(`\n❌ Nothing to roll back: @tpsdev-ai/flair@${installed.version} with Harper ${installedEngine} is installed, the versions from before this upgrade. ${upgradeDataDir} was not changed by the rollback.`);
+          if (toVersion !== installed.version) {
+            console.error(`   The version check before this upgrade reported ${toVersion}, so the flair command may belong to another installation.`);
+          }
           console.error(`   Resolve the failures above, then: flair restart`);
           process.exit(1);
         }
@@ -1884,7 +1893,10 @@ program
         console.error(installed.ok
           ? `   1. Keep the installed version: resolve the failure above, then: flair restart`
           : `   1. Go on to ${flairFinding?.latest ?? "the new version"}: resolve the failure above, install it, then: flair restart`);
-        console.error(`   2. Go back to ${toVersion}: install it, and restore from a ` + "`flair backup`" + ` JSON export on a fresh data directory.`);
+        console.error((previousPackageVersion === toVersion
+          ? `   2. Go back to ${toVersion}: install it, and restore from a `
+          : `   2. Go back: the version check before this upgrade reported ${toVersion}, but ${swappedPackageRoot} held ${previousPackageVersion ?? "a version that could not be read"}. Find out which version served this data, install it, and restore from a `)
+          + "`flair backup`" + ` JSON export on a fresh data directory.`);
         process.exit(1);
       }
 
@@ -1922,8 +1934,10 @@ program
       // snapshot is the ONLY way back — the old Harper cannot read data written
       // by the new one (e.g. 5.2 LZ4-compressed storage is unreadable by 5.1).
       // Restore it before restarting. Without a recorded path, the refusal above
-      // has exited. The archive itself is validated only here, after the package
-      // or the tree was replaced.
+      // has exited. Rollback handles the package or tree step first. A missing
+      // saved tree skips tree restoration. After confirming the instance is
+      // stopped, rollback validates the recorded archive before moving the
+      // current data.
       if (engineVersionChanging) {
         if (snapshotPath) {
           console.log(`\nEngine version changed — restoring pre-upgrade snapshot before rollback...`);

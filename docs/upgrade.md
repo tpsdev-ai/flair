@@ -264,10 +264,12 @@ restoration when it is absent. The tree restore first attempts to move the live
 path to `.upgrade-failed` when it exists.
 
 After that stage, a recorded engine change requires successful snapshot
-restoration before restart. The recorded archive is validated only then, after
-the package or the tree was replaced. Before restoring, rollback stops the
-instance and requires fresh daemon evidence that it is stopped. It then moves
-the current data directory to a unique, timestamped sibling named
+restoration before restart. Rollback handles the package or tree step first. A
+missing saved tree skips tree restoration. After confirming the instance is
+stopped, rollback validates the recorded archive before moving the current data.
+Before restoring, rollback stops the instance and requires fresh daemon evidence
+that it is stopped. It then moves the current data directory to a unique,
+timestamped sibling named
 `<data-dir>.pre-rollback-<timestamp>-<suffix>` and prints that retained path.
 Rollback never deletes this retained directory. If stopping, confirming the
 stop, validating the snapshot, or moving the data aside fails, restoration is
