@@ -1425,10 +1425,11 @@ function resolveBaseUrl(opts: { target?: string; url?: string; port?: string | n
  * actually configured instead of reporting the recorded port unreachable.
  *
  * Returns `null` when an explicit override is in play (nothing to fall back
- * from) or when the two ports already agree.
+ * from) — a --target, a --url, FLAIR_TARGET, FLAIR_URL, or a positive --port — or
+ * when the two ports already agree.
  */
 function alternateConfiguredLocalPort(opts: { target?: string; url?: string; port?: string | number }): number | null {
-  if (opts.target || opts.url || process.env.FLAIR_TARGET || process.env.FLAIR_URL) return null;
+  if (opts.target || opts.url || typedPort(opts) !== null || process.env.FLAIR_TARGET || process.env.FLAIR_URL) return null;
   const configured = readPortFromConfig();
   if (configured === null) return null;
   const resolved = resolveHttpPort(opts);
@@ -5652,9 +5653,7 @@ async function fetchHealthDetail(opts: { port?: string; url?: string; target?: s
   /** The agent and key file whose signed /HealthDetail request got a 2xx answer after a refused credential (flair#3232). */
   detailSigner?: AgentSigner;
 }> {
-  const port = resolveHttpPort(opts);
-  // --target takes precedence, then --url, then FLAIR_TARGET, then FLAIR_URL, then localhost
-  let baseUrl = opts.target || opts.url || process.env.FLAIR_TARGET || (process.env.FLAIR_URL ?? `http://127.0.0.1:${port}`);
+  let baseUrl = resolveBaseUrl(opts);
   let healthy = false;
   let healthData: any = null;
   // flair#3232: /Health is public on a current Flair, so these requests carry

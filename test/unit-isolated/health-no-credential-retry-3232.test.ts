@@ -90,6 +90,12 @@ function writeConfigPort(port: number): void {
   writeFileSync(join(home, ".flair", "config.yaml"), `port: ${port}\n`);
 }
 
+/** Point the resolver at `port` through Harper's own record, which outranks the per-user file; the fallback then has a stale port to fall back from. */
+function writeRecordedPort(port: number): void {
+  mkdirSync(join(home, ".flair", "data"), { recursive: true });
+  writeFileSync(join(home, ".flair", "data", "harper-config.yaml"), `http:\n  port: ${port}\n`);
+}
+
 /** A port whose listener was just stopped; the fetch guard refuses it as well. */
 function closedPort(): number {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
@@ -178,9 +184,10 @@ describe("flair#3232: status sends no credential to /Health", () => {
   test("a 401 from the configured alternate port is not retried with a credential and is reported as a 401", async () => {
     const alt = fakeServer(() => new Response("auth required", { status: 401 }));
     const primaryPort = closedPort();
+    writeRecordedPort(primaryPort);
     writeConfigPort(alt.port);
 
-    const { output, exitCode } = await runStatus(["--port", String(primaryPort)]);
+    const { output, exitCode } = await runStatus([]);
 
     expect(refused).toContain(`http://127.0.0.1:${primaryPort}/Health`);
     expect(alt.seen).toEqual([{ path: "/Health", authorization: null }]);
@@ -210,9 +217,10 @@ describe("flair#3232: status sends no credential to /Health", () => {
       path === "/Health"
         ? Response.json({ ok: true, version: "0.0.0-fixture" })
         : new Response("auth required", { status: 401 }));
+    writeRecordedPort(primary.port);
     writeConfigPort(alt.port);
 
-    const { output, exitCode } = await runStatus(["--port", String(primary.port)]);
+    const { output, exitCode } = await runStatus([]);
 
     expect(primary.seen).toEqual([{ path: "/Health", authorization: null }]);
     expect(alt.seen.filter((r) => r.path === "/Health")).toEqual([{ path: "/Health", authorization: null }]);
@@ -227,9 +235,10 @@ describe("flair#3232: status sends no credential to /Health", () => {
     const listener = fakeServer(() => new Response("auth required", { status: 401 }));
     mappedPorts.set(String(DISCOVERY_PORT), String(listener.port));
     const primaryPort = closedPort();
+    writeRecordedPort(primaryPort);
     writeConfigPort(DISCOVERY_PORT);
 
-    const { output, exitCode } = await runStatus(["--port", String(primaryPort)]);
+    const { output, exitCode } = await runStatus([]);
 
     expect(output).toContain("/Health probe returned 401");
     expect(output).toContain(`Probed URL:  http://127.0.0.1:${DISCOVERY_PORT}`);
@@ -237,6 +246,20 @@ describe("flair#3232: status sends no credential to /Health", () => {
     expect(refused).toContain("http://127.0.0.1:19925/Health");
     expect(listener.seen.filter((r) => r.authorization !== null)).toEqual([]);
     expect(output).not.toMatch(/unreachable|nothing answered/i);
+    expect(exitCode).toBe(1);
+  }, 20_000);
+
+  test("a typed --port is the only port that is asked (flair#3676)", async () => {
+    const configured = fakeServer(() => Response.json({ ok: true, version: "0.0.0-fixture" }));
+    const primaryPort = closedPort();
+    writeConfigPort(configured.port);
+
+    const { output, exitCode } = await runStatus(["--port", String(primaryPort)]);
+
+    expect(refused).toEqual([`http://127.0.0.1:${primaryPort}/Health`]);
+    expect(configured.seen).toEqual([]);
+    expect(output).toContain("unreachable");
+    expect(output).not.toContain("config.yaml");
     expect(exitCode).toBe(1);
   }, 20_000);
 });

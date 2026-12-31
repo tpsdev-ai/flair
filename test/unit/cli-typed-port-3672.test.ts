@@ -5,7 +5,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { childOverranDeadline } from "../helpers/child-deadline.js";
@@ -116,6 +116,17 @@ function scratchHome(): { home: string; keys: string; cleanup: () => void } {
   const keys = join(home, "keys");
   mkdirSync(keys, { recursive: true });
   return { home, keys, cleanup: () => rmSync(home, { recursive: true, force: true }) };
+}
+
+/** A scratch home whose `~/.flair/config.yaml` records `port`, with a cached answer to the version check. */
+function scratchHomeWithPort(port: number): ReturnType<typeof scratchHome> {
+  const scratch = scratchHome();
+  const dir = join(scratch.home, ".flair");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "config.yaml"), `# Flair configuration\nport: ${port}\n`);
+  const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "..", "..", "package.json"), "utf-8"));
+  writeFileSync(join(dir, ".version-check-cache.json"), JSON.stringify({ latest: String(pkg.version), checkedAt: Date.now() }));
+  return scratch;
 }
 
 function baseEnv(home: string, keys: string, extra: Record<string, string | undefined>): Record<string, string> {
@@ -778,6 +789,100 @@ describe("flair#3672 — CLI address selection with --port", () => {
       } finally {
         scratch.cleanup();
       }
+    }
+  }, 60_000);
+
+  // A: `status --port` and its siblings answer for the port that was typed,
+  // never the address a variable names.
+  const typedPortReads: Array<{ name: string; args: string[]; printsUrl: boolean }> = [
+    { name: "status", args: ["status"], printsUrl: true },
+    { name: "status rem", args: ["status", "rem"], printsUrl: false },
+    { name: "status deep", args: ["status", "deep"], printsUrl: true },
+    { name: "quality", args: ["quality"], printsUrl: true },
+  ];
+  for (const c of typedPortReads) {
+    for (const variable of ["FLAIR_TARGET", "FLAIR_URL"] as const) {
+      it(`${c.name} --port reads the --port instance and sends nothing to the ${variable} one`, async () => {
+        const first = await instance();
+        const second = await instance();
+        const scratch = scratchHome();
+        try {
+          const { stdout, code } = await runCli(
+            [...c.args, "--port", String(second.httpPort)],
+            baseEnv(scratch.home, scratch.keys, { [variable]: first.url }),
+            `${c.name} with --port over ${variable}`,
+          );
+          expect(code).toBe(0);
+          expect(first.http.seen).toEqual([]);
+          expect(first.ops.seen).toEqual([]);
+          expect(second.http.seen.some((r) => r.method === "GET" && r.path === "/Health")).toBe(true);
+          if (c.printsUrl) expect(stdout).toContain(`http://127.0.0.1:${second.httpPort}`);
+        } finally {
+          scratch.cleanup();
+        }
+      }, 60_000);
+    }
+  }
+
+  // B: a typed --port with nothing behind it is not replaced by the port in
+  // ~/.flair/config.yaml.
+  it("status --port on a dead port does not report the configured instance in its place", async () => {
+    const configured = await instance();
+    const dead = await startStub(200, {});
+    const deadPort = portOf(dead.url);
+    await dead.close();
+    const scratch = scratchHomeWithPort(configured.httpPort);
+    try {
+      const env = baseEnv(scratch.home, scratch.keys, {});
+      const human = await runCli(["status", "--port", String(deadPort)], env, "status on a dead typed port");
+      expect(human.code).toBe(1);
+      expect(human.stdout).not.toContain("running");
+      expect(human.stdout).toContain(`URL:  http://127.0.0.1:${deadPort}`);
+
+      const json = await runCli(["status", "--port", String(deadPort), "--json"], env, "status --json on a dead typed port");
+      expect(json.code).toBe(1);
+      const out = JSON.parse(json.stdout);
+      expect(out.healthy).toBe(false);
+      expect(out.url).toBe(`http://127.0.0.1:${deadPort}`);
+      expect(json.stdout).not.toContain(`"url": "http://127.0.0.1:${configured.httpPort}"`);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  it("status without --port counts an empty FLAIR_URL as not set", async () => {
+    const configured = await instance();
+    const scratch = scratchHomeWithPort(configured.httpPort);
+    try {
+      const { stdout, code } = await runCli(
+        ["status"],
+        baseEnv(scratch.home, scratch.keys, { FLAIR_URL: "" }),
+        "status with an empty FLAIR_URL",
+      );
+      expect(code).toBe(0);
+      expect(stdout).toContain(`http://127.0.0.1:${configured.httpPort}`);
+      expect(configured.http.seen.some((r) => r.method === "GET" && r.path === "/Health")).toBe(true);
+    } finally {
+      scratch.cleanup();
+    }
+  }, 60_000);
+
+  // D: FLAIR_TARGET no longer makes `queriesThisMachine` false when --port was typed.
+  it("status --port --json reports the same install tree with and without FLAIR_TARGET", async () => {
+    const first = await instance();
+    const second = await instance();
+    const scratch = scratchHome();
+    try {
+      const args = ["status", "--port", String(second.httpPort), "--json"];
+      const plain = await runCli(args, baseEnv(scratch.home, scratch.keys, {}), "status --json without FLAIR_TARGET");
+      const targeted = await runCli(args, baseEnv(scratch.home, scratch.keys, { FLAIR_TARGET: first.url }), "status --json with FLAIR_TARGET");
+      expect(plain.code).toBe(0);
+      expect(targeted.code).toBe(0);
+      const a = JSON.parse(plain.stdout);
+      const b = JSON.parse(targeted.stdout);
+      expect(b.installTree).toEqual(a.installTree);
+    } finally {
+      scratch.cleanup();
     }
   }, 60_000);
 
