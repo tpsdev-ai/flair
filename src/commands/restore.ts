@@ -45,6 +45,12 @@ function resolveHttpPort(...args: any[]): any {
   return cli.resolveHttpPort(...args);
 }
 
+/** The four fields of a Memory's promotion verdict (resources/authority-field-guard.ts). */
+const PROMOTION_FIELDS = ["promotionStatus", "promotedAt", "promotedBy", "promotionContentHash"];
+
+/** Whether a Memory row carries a promotion verdict: at least one of the four fields holds a value. */
+const carriesPromotionVerdict = (row: any): boolean => PROMOTION_FIELDS.some((field) => row?.[field] != null);
+
 export function register(program: Command): void {
 // ─── flair restore ────────────────────────────────────────────────────────────
 
@@ -54,7 +60,7 @@ addAdminPassOptions(
     .command("restore <path>")
     .description("Import a Flair backup archive")
     .option("--merge", "Add/update records without deleting existing (default)")
-    .option("--replace", "Delete archived Soul and Memory IDs other than skills first, then import")
+    .option("--replace", "Delete archived Soul and Memory IDs other than skills first, then import; a Memory whose archived row carries a promotion verdict is not deleted")
     .option("--port <port>", "Harper HTTP port")
     .option("--url <url>", "Flair base URL (overrides --port)"),
   "Admin password (or set FLAIR_ADMIN_PASS env)",
@@ -213,8 +219,9 @@ addAdminPassOptions(
       // will meet: the archived Memory ids are deleted first, and a failed
       // Memory DELETE stops the run before any Soul delete, so those rows are
       // gone when the Souls are written. They are written back after the Souls,
-      // so a live Memory row counts only when its id is not in the archive.
-      // The rows of a skill are not deleted, so they count.
+      // so a live Memory row counts only when its id is not deleted. A row whose
+      // archived copy carries a promotion verdict is not deleted and counts. The rows of a
+      // skill are not deleted, so they count.
       // Every live candidate counts: replace never deletes MemoryCandidate rows.
       //
       // A concurrent same-agent write between this preflight and the PUT is not
@@ -303,9 +310,13 @@ addAdminPassOptions(
       };
 
       // A live Memory row whose id is in the archive is deleted before the
-      // Souls are written, so it does not count as a survivor.
-      const archivedMemoryIds = new Set(
-        memories.filter((row: any) => row?.id !== undefined && row.id !== null && row.id !== "").map((row: any) => String(row.id)),
+      // Souls are written, so it does not count as a survivor. A row whose
+      // archived copy carries a promotion verdict is not deleted (it stays stored),
+      // so it counts.
+      const deletedMemoryIds = new Set(
+        memories
+          .filter((row: any) => row?.id !== undefined && row.id !== null && row.id !== "" && !carriesPromotionVerdict(row))
+          .map((row: any) => String(row.id)),
       );
 
       try {
@@ -323,7 +334,7 @@ addAdminPassOptions(
             if (memory.agentId !== agentId) continue;
             if (typeof memory.content !== "string") continue;
             const id = memory.id === undefined || memory.id === null || memory.id === "" ? undefined : String(memory.id);
-            if (id !== undefined && archivedMemoryIds.has(id)) continue;
+            if (id !== undefined && deletedMemoryIds.has(id)) continue;
             if (!survivorByContent.has(memory.content)) survivorByContent.set(memory.content, memory);
           }
 
@@ -411,8 +422,7 @@ addAdminPassOptions(
     };
     /** A Memory as it is sent: without the mark of the last write-back on the backed-up instance, which the server refuses from every client and sets itself, and without promotion fields that all hold no value, as an edit leaves them. */
     const memoryRow = ({ writeBackWriteId: _mark, ...row }: any): any => {
-      const promotion = ["promotionStatus", "promotedAt", "promotedBy", "promotionContentHash"];
-      if (promotion.every((field) => row[field] == null)) for (const field of promotion) delete row[field];
+      if (!carriesPromotionVerdict(row)) for (const field of PROMOTION_FIELDS) delete row[field];
       return row;
     };
     const holdsArchivedKey = (row: any): boolean => {
@@ -537,6 +547,10 @@ addAdminPassOptions(
       say("Skill versions that the server redacts", versions("redacted"));
     };
 
+    if (mode === "replace") {
+      say("Memories not deleted, since their archived row carries a promotion verdict, which the server refuses unless the stored row matches the verdict fields sent", memories.filter((row: any) => carriesPromotionVerdict(row)));
+    }
+
     if (dryRun) {
       sayChecked(skills);
       if (failures.length + leftOut.length > 0) { fail(); return; }
@@ -551,14 +565,15 @@ addAdminPassOptions(
     if (mode === "replace") {
       console.log("\nDeleting existing data (replace mode)...");
       // Memory rows go first: the learned-content check above assumes the
-      // archived Memory ids are gone before a Soul write. A Memory DELETE the
-      // server refuses leaves that row in place, so stop here rather than
-      // delete a Soul whose PUT the surviving row would refuse.
+      // archived Memory ids it deletes are gone before a Soul write. A Memory
+      // DELETE the server refuses leaves that row in place, so stop here rather
+      // than delete a Soul whose PUT the surviving row would refuse.
       // Archived Memories whose DELETE succeeded or whose outcome is unknown:
       // if a later DELETE fails, attempt their write-back, verify each successful
       // PUT, and report any PUT or verification failure by id.
+      const deletingMemories = memories.filter((row: any) => !carriesPromotionVerdict(row));
       const memoriesToRestore: any[] = [];
-      for (const row of memories) {
+      for (const row of deletingMemories) {
         const { status, redirected } = await adminWrite("DELETE", `/Memory/${encodeRecordId(row.id)}`);
         if (redirected) {
           failures.push(redirectFailure("Memory", row, "DELETE", status!));
