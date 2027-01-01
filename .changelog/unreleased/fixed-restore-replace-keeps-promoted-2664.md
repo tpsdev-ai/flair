@@ -1,0 +1,1 @@
+- **`flair restore --replace` no longer deletes a Memory that carries a promotion verdict.** That row stays stored, and restore names it before the first delete. Its write is then refused and reported by id unless the stored row carries the same verdict. Memories without a verdict are deleted and written as before. ([#2664](https://github.com/tpsdev-ai/flair/issues/2664))
