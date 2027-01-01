@@ -20,6 +20,7 @@ import { escapeTerminalText } from "../lib/terminal-text.js";
 import { comparePreservedFields, redactedMemory } from "../lib/restore-verify.js";
 import { refuseSkillAssignmentWrite, skillSourceIsFilesystemPath } from "../lib/skill-assignment-preflight.js";
 import { decodeMemoryIdSegment } from "../lib/memory-id-policy.js";
+import { MEMORY_PROVIDER_RETRY_DELAY_MS } from "../lib/memory-provider-timeout.js";
 import { isOpenLiveRow } from "../lib/open-live-row.js";
 import { SKILL_LINES, skillSubject, splitSkills, type ArchivedSkill } from "../lib/restore-skills.js";
 import { SEED_SKILL_ID } from "../lib/skill-seed.js";
@@ -425,6 +426,22 @@ addAdminPassOptions(
       if (!carriesPromotionVerdict(row)) for (const field of PROMOTION_FIELDS) delete row[field];
       return row;
     };
+    /**
+     * A Memory write waits as long as a skill write does (60 s): the server may
+     * hold the row for an embedding. A `503 memory_provider_timeout` answer
+     * wrote nothing, so the same write is sent once more after the shared
+     * delay. Every other answer, and no answer, is returned as it is.
+     */
+    const putMemory = async (row: any): Promise<{ status: number | undefined; answer?: any; redirected: boolean }> => {
+      const path = `/Memory/${encodeRecordId(row.id)}`;
+      const first = await adminWrite("PUT", path, memoryRow(row), 60_000);
+      if (first.status !== 503 || first.answer?.error !== "memory_provider_timeout") return first;
+      await new Promise((resolve) => setTimeout(resolve, MEMORY_PROVIDER_RETRY_DELAY_MS));
+      return adminWrite("PUT", path, memoryRow(row), 60_000);
+    };
+    /** A Memory write that got no answer: the row may have been stored after the client stopped waiting. */
+    const memoryNoAnswer = (row: any): string =>
+      `${label("Memory", row)}: PUT got no answer; whether the row was written is not known; run the restore again`;
     const holdsArchivedKey = (row: any): boolean => {
       const [key, stored] = [decodeAgentPublicKey(row.publicKey), live.get(row.id).publicKey];
       return stored === row.publicKey || (key !== null && storedAgentKeyMatches(stored, key));
@@ -589,13 +606,13 @@ addAdminPassOptions(
         // Attempt the archived Memory write-backs, verify each successful PUT,
         // and report any PUT or verification failure by id.
         for (const row of memoriesToRestore) {
-          const { status, answer, redirected } = await adminWrite("PUT", `/Memory/${encodeRecordId(row.id)}`, memoryRow(row));
+          const { status, answer, redirected } = await putMemory(row);
           const stored = redactedMemory(row, answer);
           if (redirected || status === undefined || status < 200 || status >= 300) {
-            failures.push(
-              `${label("Memory", row)}: could not be restored after a later DELETE failed (`
-                + `${redirected ? `PUT was answered with HTTP ${status} redirect, which restore does not follow` : `PUT HTTP ${status ?? "unavailable"}`})`,
-            );
+            failures.push(status === undefined && !redirected
+              ? memoryNoAnswer(row)
+              : `${label("Memory", row)}: could not be restored after a later DELETE failed (`
+                + `${redirected ? `PUT was answered with HTTP ${status} redirect, which restore does not follow` : `PUT HTTP ${status}`})`);
             continue;
           }
           let problem: string | undefined;
@@ -667,13 +684,17 @@ addAdminPassOptions(
         const method = creates ? "POST" : "PUT";
         const { status, answer, redirected } = creates
           ? await adminWrite(method, "/AgentAdminMutation", { op: "restoreAgent", id: row.id, agent: row, sourceInstanceId })
-          : await adminWrite(method, `/${name}/${encodeRecordId(row.id)}`, name === "Agent" ? agentRow(row) : name === "Memory" ? memoryRow(row) : row);
+          : name === "Memory"
+            ? await putMemory(row)
+            : await adminWrite(method, `/${name}/${encodeRecordId(row.id)}`, name === "Agent" ? agentRow(row) : row);
         if (!redirected && status !== undefined && status >= 200 && status < 300) {
           if (creates && answer?.configured_admin === true) say("Administrator by the server's FLAIR_ADMIN_AGENTS, whatever its row says", [row]);
           storedAs.set(row, redactedMemory(row, answer));
           continue;
         }
-        let failure = redirected ? redirectFailure(name, row, method, status!) : diagnostic(name, row, method, status);
+        let failure = redirected
+          ? redirectFailure(name, row, method, status!)
+          : name === "Memory" && status === undefined ? memoryNoAnswer(row) : diagnostic(name, row, method, status);
         // A failed Soul or Agent write appends the `error` name of the answer,
         // if it has one, so a learned-content 403, a 409 or a 404 is named
         // rather than read as an auth failure (flair#2931, #2941, #3489).
