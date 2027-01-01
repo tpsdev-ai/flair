@@ -178,7 +178,7 @@ describe("restore confirms archived IDs (#2215)", () => {
         const result = await run([{ method, path: memoryPath, ...fault }], archive, ["--replace"]);
         expect(result.stdout).not.toContain(secret);
         expect(result.stderr).not.toContain(secret);
-        refused(result, "m/1?#%", "flint", method, kind === "response" ? "503" : "unavailable");
+        refused(result, "m/1?#%", "flint", method, kind === "response" ? "503" : method === "PUT" ? "no answer" : "unavailable");
       });
     }
   }
