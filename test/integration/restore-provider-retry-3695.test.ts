@@ -69,7 +69,7 @@ async function op(body: Record<string, unknown>): Promise<any> {
 async function runCli(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
   const log = join(tempDir("flair-3695-cli-"), "requests.log");
   const ambient = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(FLAIR_|HARPER_|HDB_|FABRIC_)/.test(name)));
-  const env = { ...ambient, HOME: home, USERPROFILE: home, NO_COLOR: "1", FLAIR_ADMIN_PASS: harper.admin.password, FLAIR_TEST_FETCH_LOG: log } as Record<string, string>;
+  const env = { ...ambient, HOME: home, USERPROFILE: home, NO_COLOR: "1", FLAIR_TEST_FETCH_LOG: log } as Record<string, string>;
   const [code, stdout, stderr] = await new Promise<[number | null, string, string]>((resolve, reject) => {
     const child = spawn(nodeBin({ env }), ["--import", pathToFileURL(FETCH_LOG_PRELOAD).href, CLI, ...args], { env, timeout: 120_000 });
     const [out, err] = ["", ""];
@@ -85,19 +85,22 @@ async function runCli(args: string[]): Promise<{ code: number | null; stdout: st
 
 /**
  * Load the embedding model before the restore, so the short provider bound is
- * not spent on a first-call model download or load. A POST embeds outside the
- * write lock, so it waits for the model; the delay matches only RESTORED_TEXT.
+ * not spent on a first-call model download or load. A POST without an id takes
+ * no write lock, so its embedding waits for the model; with an id it would have
+ * the short bound. The delay matches only RESTORED_TEXT.
  */
 async function warmEmbeddingModel(): Promise<void> {
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const id = `warm-up-${attempt}`;
     const res = await fetch(`${harper.httpURL}/Memory`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: adminAuth() },
-      body: JSON.stringify({ id, agentId: "agent-warmup", content: `warm-up ${attempt}`, durability: "standard", createdAt: new Date().toISOString() }),
+      body: JSON.stringify({ agentId: "agent-warmup", content: `warm-up ${attempt}`, durability: "standard", createdAt: new Date().toISOString() }),
       signal: AbortSignal.timeout(100_000),
     });
     if (!res.ok) throw new Error(`warm-up POST returned ${res.status}: ${await res.text()}`);
+    const created = await res.json() as string | { id?: string };
+    const id = typeof created === "string" ? created : created.id;
+    if (!id) throw new Error(`warm-up POST answered without an id: ${JSON.stringify(created)}`);
     const [row] = await op({ operation: "search_by_id", table: "Memory", ids: [id], get_attributes: ["id", "embedding"] });
     if (Array.isArray(row?.embedding) && row.embedding.length > 0) return;
   }
@@ -110,7 +113,7 @@ beforeAll(async () => {
   assertOwnInstance(harper);
   await warmEmbeddingModel();
   home = mkdtempSync(join(tmpdir(), "flair-3695-home-"));
-  // The admin password lives OUTSIDE the test HOME, read only through the file.
+  // Both commands read the admin password from a file outside the test HOME.
   passDir = mkdtempSync(join(tmpdir(), "flair-3695-pass-"));
   writeFileSync(join(passDir, "admin-pass"), harper.admin.password, { mode: 0o600 });
   await op({ operation: "insert", table: "Agent", records: [{ id: AGENT_ID, name: AGENT_ID, role: "agent", kind: "agent", type: "agent", status: "active", admin: false, publicKey: randomBytes(32).toString("base64"), createdAt: "2026-09-01T00:00:00.000Z" }] });
@@ -130,7 +133,7 @@ afterAll(async () => {
 describe("flair#3695 — restore repeats a Memory write refused with memory_provider_timeout", () => {
   test("an archived row whose first embedding is delayed past the bound is written by a second PUT and stored with its text", async () => {
     const archivePath = join(tempDir("flair-3695-archive-"), "retry.json");
-    const made = await runCli(["backup", "--url", harper.httpURL, "--ops-target", harper.opsURL, "--agents", AGENT_ID, "--output", archivePath]);
+    const made = await runCli(["backup", "--url", harper.httpURL, "--ops-target", harper.opsURL, "--agents", AGENT_ID, "--output", archivePath, "--admin-pass-file", join(passDir, "admin-pass")]);
     expect(made.code, `${made.stdout}${made.stderr}`).toBe(0);
     // The delay matches only RESTORED_TEXT, so give the archived row that text:
     // the first call that carries it is the restore's PUT, not the seed.
