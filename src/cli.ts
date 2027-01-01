@@ -1165,11 +1165,11 @@ function readPortsFromConfig(path: string = configPath()): { port: number | null
     const parsed = parseYaml(text);
     if (parsed && typeof parsed === "object") {
       const { port, opsPort } = parsed as Record<string, any>;
-      // A malformed `opsPort` (a list, a mapping) is none, and leaves `port` as it is.
+      // With a valid `port`, an `opsPort` that is a list or a mapping is ignored and `port` is kept.
       const isPortText = typeof opsPort === "string" || typeof opsPort === "number";
       return { port: harperPortValue(port), opsPort: isPortText ? harperPortValue(opsPort) : null };
     }
-  } catch { /* not YAML: look for the line */ }
+  } catch { /* YAML parsing or a field's conversion failed: try the legacy line match */ }
   return { port: null, opsPort: harperPortValue(text.match(/^\s*opsPort:\s*(\d+)/m)?.[1]) };
 }
 
