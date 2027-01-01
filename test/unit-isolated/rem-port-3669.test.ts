@@ -45,10 +45,13 @@ interface Stub {
   close: () => Promise<void>;
 }
 
-/** The answer a stub gives; the default is `{}` for every route. A `Refusal` is sent with its status. */
+/** The answer a stub gives; the default is `{}` for every route. A `Refusal` is sent with its status, a `Redirect` as a 307 to its base URL. */
 type Answer = (request: Seen) => unknown;
 class Refusal {
   constructor(readonly status: number) {}
+}
+class Redirect {
+  constructor(readonly base: string) {}
 }
 
 function startStub(answer?: Answer): Promise<Stub> {
@@ -62,6 +65,11 @@ function startStub(answer?: Answer): Promise<Stub> {
         const request = { method, path, hasAuth: req.headers.authorization !== undefined };
         seen.push(request);
         const body = answer?.(request) ?? {};
+        if (body instanceof Redirect) {
+          res.writeHead(307, { Location: `${body.base}${path}` });
+          res.end();
+          return;
+        }
         res.writeHead(body instanceof Refusal ? body.status : 200, { "Content-Type": "application/json" });
         res.end(JSON.stringify(body instanceof Refusal ? { error: "authentication required" } : body));
       });
@@ -269,6 +277,25 @@ describe("flair#3669 — rem uses the port that --port names", () => {
       expect(pathsOf(second.http)).toEqual([]);
       expect(pathsOf(second.ops)).toEqual([]);
     }, 60_000);
+  }
+
+  for (const c of HTTP_CASES) {
+    c.requests.forEach((redirected, index) => {
+      it(`${c.name} with --port does not follow a redirect of ${redirected}`, async () => {
+        const elsewhere = await startStub(defaultAnswer);
+        const second = await startInstance((request) =>
+          `${request.method} ${request.path}` === redirected ? new Redirect(elsewhere.url) : defaultAnswer(request));
+        const { home, keys } = makeHome(second.httpPort);
+        const { code, stderr } = await runCli(
+          [...c.args, "--port", String(second.httpPort)],
+          baseEnv(home, keys, { FLAIR_AGENT_ID: AGENT_ID }),
+          `${c.name} with --port and a redirect of ${redirected}`,
+        );
+        expect(pathsOf(elsewhere), `${c.name} stderr: ${stderr}`).toEqual([]);
+        expect(pathsOf(second.http)).toEqual(c.requests.slice(0, index + 1));
+        expect(code, stderr).toBe(1);
+      }, 60_000);
+    });
   }
 
   it("rem reject with --port sends the signed read and the signed decision to that instance too", async () => {

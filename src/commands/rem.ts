@@ -151,15 +151,16 @@ function credentialOpsPort(httpPort: number, flags: { opsPort?: string | number;
 /**
  * The base URL a positive `--port` names, `{}` when none was given: the port
  * wins over FLAIR_URL and FLAIR_TARGET, and a value that is not a number above 0
- * counts as not given.
+ * counts as not given. With the base, `api()` no longer knows an alternate port
+ * and would follow a redirect of a write, so it is told not to follow one.
  * Spread into the options of the `api()` calls of light, rapid, restorative,
  * promote and reject (flair#3669). `api()` gives the base to `credentialOpsUrl()`
  * for the operations endpoint that the credential guard checks. `candidates`
  * sends its search to the operations port and does not use this.
  */
-function portBase(opts: { port?: string | number }): { baseUrl?: string } {
+function portBase(opts: { port?: string | number }): { baseUrl?: string; refuseRedirects?: true } {
   const typed = typedPort(opts);
-  return typed !== null ? { baseUrl: `http://127.0.0.1:${typed}` } : {};
+  return typed !== null ? { baseUrl: `http://127.0.0.1:${typed}`, refuseRedirects: true } : {};
 }
 function addSharedCredentialOptions(cmd: Command): Command {
   return cli.addSharedCredentialOptions(cmd);
