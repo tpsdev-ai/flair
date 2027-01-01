@@ -30,7 +30,7 @@ test("flair rem nightly run-once prints guard refusals and rejects malformed ref
       }
       throw new Error("unexpected route " + path);
     },
-    resolveOpsPort: () => 1, addSharedCredentialOptions: (command) => command,
+    resolveOpsPort: () => 1, credentialOpsPort: () => 1, addSharedCredentialOptions: (command) => command,
     readPortFromConfig: () => null, resolveHttpPort: () => 1, resolveOpsUrlFromTarget: () => { throw new Error("unused"); }, resolveAgentHomeTarget: () => ({ httpPort: 1, opsPort: 1 }), INSTANCE_TARGET_REMEDY: "", humanBytes: String, relativeTime: String,
     DEFAULT_PORT: 1, pkgVersion: "fixture",
   });
@@ -97,7 +97,7 @@ test("rem run-once with an explicit empty adminPass does not fall back to an env
       if (path === "/MemoryDedupStats") return { clusterCount: 0, largestClusterSize: 0, totalMemoriesInClusters: 0, computedAt: "fixture" };
       throw new Error("unexpected route " + path);
     },
-    resolveOpsPort: () => 1, addSharedCredentialOptions: (command) => command,
+    resolveOpsPort: () => 1, credentialOpsPort: () => 1, addSharedCredentialOptions: (command) => command,
     readPortFromConfig: () => null, resolveHttpPort: () => 1, resolveOpsUrlFromTarget: () => { throw new Error("unused"); }, resolveAgentHomeTarget: () => ({ httpPort: 1, opsPort: 1 }), INSTANCE_TARGET_REMEDY: "", humanBytes: String, relativeTime: String,
     DEFAULT_PORT: 1, pkgVersion: "fixture",
   });

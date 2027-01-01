@@ -1386,7 +1386,7 @@ flair rem light
   usage: [options]
   options:
     --port <port>
-      description: Harper HTTP port
+      description: HTTP port of the instance on this machine; wins over FLAIR_URL
       attr: port
     --agent <id>
       description: Agent ID (or FLAIR_AGENT_ID env)
@@ -1400,7 +1400,7 @@ flair rem rapid
   usage: [options]
   options:
     --port <port>
-      description: Harper HTTP port
+      description: HTTP port of the instance on this machine; wins over FLAIR_URL
       attr: port
     --agent <id>
       description: Agent ID (or FLAIR_AGENT_ID env)
@@ -1421,7 +1421,7 @@ flair rem restorative
   usage: [options]
   options:
     --port <port>
-      description: Harper HTTP port
+      description: HTTP port of the instance on this machine; wins over FLAIR_URL
       attr: port
     --agent <id>
       description: Agent ID (or FLAIR_AGENT_ID env)
@@ -1435,7 +1435,7 @@ flair rem candidates
   usage: [options]
   options:
     --port <port>
-      description: Harper HTTP port
+      description: HTTP port of the instance on this machine; its operations port is taken with it unless --ops-port or FLAIR_OPS_PORT names one
       attr: port
     --ops-port <port>
       description: Harper operations API port
@@ -1467,7 +1467,7 @@ flair rem promote
       description: MemoryCandidate id to promote
   options:
     --port <port>
-      description: Harper HTTP port
+      description: HTTP port of the instance on this machine; wins over FLAIR_URL
       attr: port
     --rationale <text>
       description: Why this candidate is being promoted (required, no rubber-stamp)
@@ -1487,7 +1487,7 @@ flair rem reject
       description: MemoryCandidate id to reject
   options:
     --port <port>
-      description: Harper HTTP port
+      description: HTTP port of the instance on this machine; wins over FLAIR_URL
       attr: port
     --reason <text>
       description: Why this candidate is being rejected (required)
@@ -4740,7 +4740,7 @@ Usage: flair rem light [options]
 NREM — quick cleanup: delete expired, archive old, consolidate candidates
 
 Options:
-  --port <port>  Harper HTTP port
+  --port <port>  HTTP port of the instance on this machine; wins over FLAIR_URL
   --agent <id>   Agent ID (or FLAIR_AGENT_ID env)
   --dry-run      Preview changes without applying them
   -h, --help     display help for command
@@ -4754,7 +4754,7 @@ Usage: flair rem rapid [options]
 REM — reflection/learning: distill recent memories into staged candidates
 
 Options:
-  --port <port>   Harper HTTP port
+  --port <port>   HTTP port of the instance on this machine; wins over FLAIR_URL
   --agent <id>    Agent ID (or FLAIR_AGENT_ID env)
   --focus <type>  lessons_learned | patterns | decisions | errors (default:
                   "lessons_learned")
@@ -4772,7 +4772,7 @@ Usage: flair rem restorative [options]
 Deep audit: full maintenance + consolidation (olderThan=7d) + reflection
 
 Options:
-  --port <port>  Harper HTTP port
+  --port <port>  HTTP port of the instance on this machine; wins over FLAIR_URL
   --agent <id>   Agent ID (or FLAIR_AGENT_ID env)
   --dry-run      Preview maintenance changes without applying them
   -h, --help     display help for command
@@ -4786,7 +4786,9 @@ Usage: flair rem candidates [options]
 List staged memory candidates from the FLAIR-NIGHTLY-REM cycle (pending review)
 
 Options:
-  --port <port>             Harper HTTP port
+  --port <port>             HTTP port of the instance on this machine; its
+                            operations port is taken with it unless --ops-port
+                            or FLAIR_OPS_PORT names one
   --ops-port <port>         Harper operations API port
   --admin-pass <pass>       Admin password (or set FLAIR_ADMIN_PASS)
   --admin-pass-file <path>  Read the admin password from an owner-only file
@@ -4816,7 +4818,8 @@ Arguments:
   candidate-id        MemoryCandidate id to promote
 
 Options:
-  --port <port>       Harper HTTP port
+  --port <port>       HTTP port of the instance on this machine; wins over
+                      FLAIR_URL
   --rationale <text>  Why this candidate is being promoted (required, no
                       rubber-stamp)
   --to <target>       Promotion target: 'memory' (required)
@@ -4836,7 +4839,8 @@ Arguments:
   candidate-id     MemoryCandidate id to reject
 
 Options:
-  --port <port>    Harper HTTP port
+  --port <port>    HTTP port of the instance on this machine; wins over
+                   FLAIR_URL
   --reason <text>  Why this candidate is being rejected (required)
   --reviewer <id>  Reviewer agent id (default: FLAIR_AGENT_ID, else the agent
                    whose key signed the read, else 'admin')

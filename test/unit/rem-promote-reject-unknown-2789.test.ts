@@ -198,7 +198,7 @@ describe("flair#3597 — the server's answer to a decision", () => {
 
   test("rem promote --to memory: one request with the candidate, the rationale and a given --reviewer", async () => {
     for (const [more, reviewer] of [[[], {}], [["--reviewer", "reviewer-b"], { reviewerId: "reviewer-b" }]] as const) {
-      const r = await runAgainstListener([...PROMOTE, ...more], "");
+      const r = await runAgainstListener([...PROMOTE, ...more], "", { status: 200, body: { memoryId: "memory-a", reviewerId: "reviewer-a" } });
       expect(r.code, r.detail).toBe(0);
       expect(listener.seen, r.detail).toEqual([PROMOTE_POST]);
       expect(listener.decisions).toEqual([{ candidateId: CANDIDATE_ID, rationale: "rationale-a", ...reviewer }]);

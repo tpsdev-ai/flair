@@ -29,6 +29,7 @@ import {
   resolveOpsBindHostFrom,
   readOpsBindFromConfig,
   readOpsPortFromConfig,
+  readPortFromConfig,
   writeConfig,
   opsNetworkPortValue,
   buildDirectSpawnEnv,
@@ -334,6 +335,29 @@ describe("ops-bind persistence in ~/.flair/config.yaml (flair#863)", () => {
     writeConfig(29999, undefined, undefined, cfg);
     expect(readOpsBindFromConfig(cfg)).toBe("0.0.0.0");
     expect(readOpsPortFromConfig(cfg)).toBe(19925);
+  });
+
+  test("reads opsPort as YAML, and by its line in a file that is not YAML (flair#3669)", () => {
+    for (const [text, port] of [
+      ["{port: 19926, opsPort: 29925}\n", 29925],
+      ['port: 19926\nopsPort: "29925"\n', 29925],
+      ["# opsPort: 1\nport: 19926\nopsPort : 29925\n", 29925],
+      ["port: 19926\nother:\n  opsPort: 29925\n", null],
+      ["port: 19926\nopsPort: 70000\n", null],
+      ["port: 19926\nopsPort: 29925\nbroken: [\n", 29925],
+      ["port: 19926\n", null],
+    ] as const) {
+      writeFileSync(cfg, text);
+      expect(readOpsPortFromConfig(cfg), text).toBe(port);
+    }
+  });
+
+  test("an opsPort that is a list or a mapping is none, and the HTTP port beside it still counts (flair#3669)", () => {
+    for (const value of ["[25001]", "{toString: 25001}", "{a: 25001}", "true"]) {
+      writeFileSync(cfg, `port: 23456\nopsPort: ${value}\n`);
+      expect(readPortFromConfig(cfg), value).toBe(23456);
+      expect(readOpsPortFromConfig(cfg), value).toBeNull();
+    }
   });
 
   test("reads a quoted value and ignores a key that merely ends in opsBind", () => {

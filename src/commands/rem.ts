@@ -28,6 +28,7 @@ import {
   hasTerminalPunctuation,
 } from "../rem/promote-policy.js";
 import { resolveHome } from "../lib/home.js";
+import { typedPort } from "../lib/typed-port.js";
 import { escapeMessageLines, escapeTerminalText } from "../lib/terminal-text.js";
 import { lastNightlyRow, nightlyStatus } from "../lib/nightly-log.js";
 
@@ -49,6 +50,7 @@ export type { SourceMemoryFetch, PromotedTagsDecision } from "../rem/promote-pol
 export type RemCli = {
   api: (...args: any[]) => Promise<any>;
   resolveOpsPort: (opts: { opsPort?: string | number; port?: string | number }) => number;
+  credentialOpsPort: (httpPort: number, flags: { opsPort?: string | number; opsTarget?: string }) => number;
   addSharedCredentialOptions: (cmd: Command) => Command;
   readPortFromConfig: () => number | null;
   resolveHttpPort: (opts: { port?: string | number; dataDir?: string }, mode?: "address" | "create") => number;
@@ -120,18 +122,18 @@ const rethrowForTerminal = (err: unknown): never => { throw err instanceof ApiHt
  * successful signed read, whether tier 5 selected it or it replaced a refused credential. With `FLAIR_AGENT_ID`, the
  * decision uses the existing credential resolution order.
  */
-async function readForDecision(candidateId: string): Promise<{ candidate: any; signer?: AgentSigner }> {
+async function readForDecision(candidateId: string, opts: { port?: string | number }): Promise<{ candidate: any; signer?: AgentSigner }> {
   let signer: AgentSigner | undefined;
   const onSigner = process.env.FLAIR_AGENT_ID ? undefined : (by: AgentSigner) => { signer = by; };
-  const candidate = await api("GET", `/MemoryCandidate/${encodeRecordId(candidateId)}`, undefined, { onSigner });
+  const candidate = await api("GET", `/MemoryCandidate/${encodeRecordId(candidateId)}`, undefined, { onSigner, ...portBase(opts) });
   return { candidate, signer };
 }
 /**
  * Store a decision on a candidate: only its fields are sent. With `signer`, no redirect is followed, and its key file is
  * tried first; if signing fails, credential resolution continues in its usual order.
  */
-async function storeDecision(candidateId: string, decision: Record<string, string>, signer: AgentSigner | undefined): Promise<void> {
-  const answer = await api("PATCH", `/MemoryCandidate/${encodeRecordId(candidateId)}`, decision, signer && { agentId: signer.agentId, explicitKeyPath: signer.keyPath, refuseRedirects: true })
+async function storeDecision(candidateId: string, decision: Record<string, string>, signer: AgentSigner | undefined, opts: { port?: string | number }): Promise<void> {
+  const answer = await api("PATCH", `/MemoryCandidate/${encodeRecordId(candidateId)}`, decision, { ...(signer ? { agentId: signer.agentId, explicitKeyPath: signer.keyPath, refuseRedirects: true } : {}), ...portBase(opts) })
     .catch(rethrowForTerminal);
   if (answer?.error) throw new Error(`candidate row update failed: ${escapeTerminalText(String(answer.error))}`);
 }
@@ -142,6 +144,24 @@ function refuseSoulTarget(target: string): string {
 }
 function resolveOpsPort(opts: { opsPort?: string | number; port?: string | number }): number {
   return cli.resolveOpsPort(opts);
+}
+function credentialOpsPort(httpPort: number, flags: { opsPort?: string | number; opsTarget?: string }): number {
+  return cli.credentialOpsPort(httpPort, flags);
+}
+/**
+ * The base URL a positive `--port` names, `{}` when none was given: the port
+ * wins over FLAIR_URL and FLAIR_TARGET, and a value that is not a number above 0
+ * counts as not given. With the base, `api()` no longer knows an alternate port
+ * and can follow a redirect of a short write without another redirect
+ * safeguard, so it is told not to follow one.
+ * Spread into the options of the `api()` calls of light, rapid, restorative,
+ * promote and reject (flair#3669). `api()` gives the base to `credentialOpsUrl()`
+ * for the operations endpoint that the credential guard checks. `candidates`
+ * sends its search to the operations port and does not use this.
+ */
+function portBase(opts: { port?: string | number }): { baseUrl?: string; refuseRedirects?: true } {
+  const typed = typedPort(opts);
+  return typed !== null ? { baseUrl: `http://127.0.0.1:${typed}`, refuseRedirects: true } : {};
 }
 function addSharedCredentialOptions(cmd: Command): Command {
   return cli.addSharedCredentialOptions(cmd);
@@ -622,7 +642,7 @@ export function register(program: Command): void {
   rem
     .command("light")
     .description("NREM — quick cleanup: delete expired, archive old, consolidate candidates")
-    .option("--port <port>", "Harper HTTP port")
+    .option("--port <port>", "HTTP port of the instance on this machine; wins over FLAIR_URL")
     .option("--agent <id>", "Agent ID (or FLAIR_AGENT_ID env)")
     .option("--dry-run", "Preview changes without applying them")
     .action(async (opts: any) => {
@@ -637,7 +657,7 @@ export function register(program: Command): void {
         const maint = await api("POST", "/MemoryMaintenance", {
           ...(agentId ? { agentId } : {}),
           dryRun,
-        }, longRemRequestDeadline("POST", "/MemoryMaintenance"));
+        }, { ...longRemRequestDeadline("POST", "/MemoryMaintenance"), ...portBase(opts) });
 
         if (maint.error) {
           console.error(escapeTerminalText(`Maintenance error: ${maint.error}`));
@@ -660,7 +680,7 @@ export function register(program: Command): void {
         const consol = await api("POST", "/ConsolidateMemories", {
           agentId,
           scope: "all",
-        });
+        }, portBase(opts));
 
         if (consol.error) {
           console.error(escapeTerminalText(`Consolidation error: ${consol.error}`));
@@ -704,7 +724,7 @@ export function register(program: Command): void {
   rem
     .command("rapid")
     .description("REM — reflection/learning: distill recent memories into staged candidates")
-    .option("--port <port>", "Harper HTTP port")
+    .option("--port <port>", "HTTP port of the instance on this machine; wins over FLAIR_URL")
     .option("--agent <id>", "Agent ID (or FLAIR_AGENT_ID env)")
     .option("--focus <type>", "lessons_learned | patterns | decisions | errors", "lessons_learned")
     .option("--since <date>", "ISO timestamp lower bound (default: 24h ago)")
@@ -728,7 +748,7 @@ export function register(program: Command): void {
       if (opts.promptOnly) {
         // --prompt-only: EXACT pre-#710 behavior — prompt-return mode, unchanged.
         try {
-          const result = await api("POST", "/ReflectMemories", body, longRemRequestDeadline("POST", "/ReflectMemories"));
+          const result = await api("POST", "/ReflectMemories", body, { ...longRemRequestDeadline("POST", "/ReflectMemories"), ...portBase(opts) });
 
           if (result.error) {
             console.error(escapeTerminalText(`Reflection error: ${result.error}`));
@@ -755,7 +775,7 @@ export function register(program: Command): void {
 
       // Default: execute mode — distill server-side, stage candidates.
       try {
-        const result = await api("POST", "/ReflectMemories", { ...body, execute: true }, longRemRequestDeadline("POST", "/ReflectMemories"));
+        const result = await api("POST", "/ReflectMemories", { ...body, execute: true }, { ...longRemRequestDeadline("POST", "/ReflectMemories"), ...portBase(opts) });
         const candidates: any[] = Array.isArray(result.candidates) ? result.candidates : [];
 
         console.log(`\nModel:      ${escapeTerminalText(String(result.model ?? "?"))}`);
@@ -785,7 +805,7 @@ export function register(program: Command): void {
   rem
     .command("restorative")
     .description("Deep audit: full maintenance + consolidation (olderThan=7d) + reflection")
-    .option("--port <port>", "Harper HTTP port")
+    .option("--port <port>", "HTTP port of the instance on this machine; wins over FLAIR_URL")
     .option("--agent <id>", "Agent ID (or FLAIR_AGENT_ID env)")
     .option("--dry-run", "Preview maintenance changes without applying them")
     .action(async (opts: any) => {
@@ -801,7 +821,7 @@ export function register(program: Command): void {
         const maint = await api("POST", "/MemoryMaintenance", {
           ...(agentId ? { agentId } : {}),
           dryRun,
-        }, longRemRequestDeadline("POST", "/MemoryMaintenance"));
+        }, { ...longRemRequestDeadline("POST", "/MemoryMaintenance"), ...portBase(opts) });
 
         if (maint.error) {
           console.error(escapeTerminalText(`Maintenance error: ${maint.error}`));
@@ -818,7 +838,7 @@ export function register(program: Command): void {
             agentId,
             scope: "all",
             olderThan: "7d",
-          });
+          }, portBase(opts));
 
           if (consol.error) {
             console.error(escapeTerminalText(`Consolidation error: ${consol.error}`));
@@ -846,7 +866,7 @@ export function register(program: Command): void {
           const reflect = await api("POST", "/ReflectMemories", {
             agentId,
             scope: "all",
-          }, longRemRequestDeadline("POST", "/ReflectMemories"));
+          }, { ...longRemRequestDeadline("POST", "/ReflectMemories"), ...portBase(opts) });
 
           if (reflect.error) {
             console.error(escapeTerminalText(`Reflection error: ${reflect.error}`));
@@ -883,7 +903,7 @@ export function register(program: Command): void {
     rem
       .command("candidates")
       .description("List staged memory candidates from the FLAIR-NIGHTLY-REM cycle (pending review)")
-      .option("--port <port>", "Harper HTTP port")
+      .option("--port <port>", "HTTP port of the instance on this machine; its operations port is taken with it unless --ops-port or FLAIR_OPS_PORT names one")
       .option("--ops-port <port>", "Harper operations API port"),
     "Admin password (or set FLAIR_ADMIN_PASS)",
   )
@@ -905,7 +925,13 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
-      const opsPort = resolveOpsPort(opts);
+      // flair#3669: a positive --port names the instance. --ops-port or
+      // FLAIR_OPS_PORT still chooses the operations port; without them it is the
+      // one recorded with that HTTP port, else the HTTP port minus one. This
+      // request carries the admin password: it is sent to 127.0.0.1 and does not
+      // follow FLAIR_OPS_TARGET to another host.
+      const typed = typedPort(opts);
+      const opsPort = typed !== null ? credentialOpsPort(typed, { opsPort: opts.opsPort }) : resolveOpsPort(opts);
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";
       if (!adminPass) {
         console.error(`${render.icons.error} --admin-pass, --admin-pass-file or FLAIR_ADMIN_PASS required`);
@@ -1007,7 +1033,7 @@ export function register(program: Command): void {
     .command("promote")
     .description("Promote a memory candidate to persistent Memory (rationale required)")
     .argument("<candidate-id>", "MemoryCandidate id to promote")
-    .option("--port <port>", "Harper HTTP port")
+    .option("--port <port>", "HTTP port of the instance on this machine; wins over FLAIR_URL")
     .option("--rationale <text>", "Why this candidate is being promoted (required, no rubber-stamp)")
     .option("--to <target>", "Promotion target: 'memory' (required)", refuseSoulTarget)
     .option("--reviewer <id>", "Reviewer agent id (default: the agent or administrator that sends the request)")
@@ -1029,8 +1055,12 @@ export function register(program: Command): void {
         const promoted = await api("POST", "/PromoteMemoryCandidate", {
           candidateId, rationale: opts.rationale,
           ...(opts.reviewer ? { reviewerId: opts.reviewer } : {}),
-        }).catch(rethrowForTerminal);
+        }, portBase(opts)).catch(rethrowForTerminal);
         if (promoted?.error) throw new Error(promoted.error);
+        // flair#3669: without a memory id in the answer, it is not known whether a memory was written.
+        if (!promoted?.memoryId) {
+          throw new Error("the server's answer named no memory; on the host that handled the promotion, check the candidate's status with its administrator credential and its operations port: flair rem candidates --agent <id> --ops-port <ops-port> --status <pending|promoted>");
+        }
         console.log(escapeTerminalText(`✅ Wrote Memory ${promoted.memoryId} (durability=persistent)`));
         console.log(escapeTerminalText(`✅ Candidate ${candidateId} marked promoted → memory, reviewer=${promoted.reviewerId}`));
       } catch (err: any) {
@@ -1049,7 +1079,7 @@ export function register(program: Command): void {
     .command("reject")
     .description("Reject a memory candidate with a required reason")
     .argument("<candidate-id>", "MemoryCandidate id to reject")
-    .option("--port <port>", "Harper HTTP port")
+    .option("--port <port>", "HTTP port of the instance on this machine; wins over FLAIR_URL")
     .option("--reason <text>", "Why this candidate is being rejected (required)")
     .option("--reviewer <id>", "Reviewer agent id (default: FLAIR_AGENT_ID, else the agent whose key signed the read, else 'admin')")
     .action(async (candidateId: string, opts: any) => {
@@ -1060,7 +1090,7 @@ export function register(program: Command): void {
       }
 
       try {
-        const { candidate, signer } = await readForDecision(candidateId);
+        const { candidate, signer } = await readForDecision(candidateId, opts);
         const reviewerId = opts.reviewer || process.env.FLAIR_AGENT_ID || signer?.agentId || "admin";
         const candidateData = (candidate && !candidate.error) ? candidate : null;
         const decision = decideCandidateAction(candidateData);
@@ -1075,7 +1105,7 @@ export function register(program: Command): void {
         }
 
         const decidedAt = new Date().toISOString();
-        await storeDecision(candidateId, { status: "rejected", reviewerId, reviewRationale: opts.reason, decidedAt }, signer);
+        await storeDecision(candidateId, { status: "rejected", reviewerId, reviewRationale: opts.reason, decidedAt }, signer, opts);
         console.log(`✅ Candidate ${candidateId} rejected`);
         console.log(`   Reason: ${opts.reason}`);
       } catch (err: any) {
