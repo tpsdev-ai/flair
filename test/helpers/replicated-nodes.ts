@@ -253,7 +253,8 @@ export async function startReplicatedPair(opts: {
 
 /**
  * Form the cluster: mint an operation token on node-a, add node-a on node-b,
- * then wait until each node sees one connected database socket to the other.
+ * then wait until each node reports one connection to the other, with at least
+ * one database socket and all of them connected.
  * Both instances must be this test's own ephemeral loopback nodes.
  */
 export async function connectReplicatedPair(

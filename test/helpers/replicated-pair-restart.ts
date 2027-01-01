@@ -2,17 +2,19 @@
  * replicated-pair-restart.ts — a two-node Harper Pro pair whose nodes can be
  * stopped and started again on their own data (flair#3510).
  *
- * `startRestartablePair` boots the same two nodes as `startReplicatedPair`
- * (ephemeral app dirs from this worktree, random 127.0.0.0/8 hosts, one
- * OS-allocated replication port, `add_node` handshake) but keeps each node's app
- * dir AND data dir (ROOTPATH), so a node can be stopped and started again on the
- * same data, host name, replication port and admin user. That is what the owner
- * DELETE test needs: it takes one node down across a DELETE and brings it back.
+ * `startRestartablePair` boots the two nodes (ephemeral app dirs from this
+ * worktree, random 127.0.0.0/8 hosts, one OS-allocated replication port); the
+ * `add_node` handshake runs when the caller calls `connect()`. Each node keeps
+ * its app dir AND data dir (ROOTPATH), so a node can be stopped and started
+ * again on the same data, host name, replication port and admin user. That is
+ * what the owner DELETE test needs: it takes one node down across a DELETE and
+ * brings it back.
  *
  * `stopNode` keeps the data dir and returns once the process has exited and the
  * RocksDB locks are free; `startNode` re-runs `harper install` + `harper run`
  * against that same ROOTPATH, so the node rejoins the cluster with the rows it
- * had. `stop` stops both nodes and removes both temp trees.
+ * had. `stop` stops both nodes and removes the app dir and the data dir of both
+ * nodes; a start that fails half way ends in the same `stop`.
  *
  * Each node's copied `dist/` also carries caller-supplied extra resource
  * modules, because config.yaml loads `dist/resources/*.js`.
@@ -28,6 +30,7 @@ import {
   type HarperInstance,
 } from "./harper-lifecycle.js";
 import {
+  assertOwnedInstance,
   connectReplicatedPair,
   getFreePortOn,
   makeNodeWorkDir,
@@ -52,20 +55,19 @@ export interface RestartablePair {
   stopNode(which: Which): Promise<void>;
   /** Start a stopped node again on its old data, host name and replication port. */
   startNode(which: Which): Promise<HarperInstance>;
-  /** Stop both nodes and remove both temp trees. */
+  /** Stop both nodes and remove the app dir and the data dir of both nodes. */
   stop(): Promise<void>;
 }
 
-/** A node app dir whose `dist/` is a real copy (not a link) plus extra modules. */
-function nodeDirWithModules(prefix: string, extra: Record<string, string>): string {
-  const dir = makeNodeWorkDir(prefix, undefined, { realNodeModules: true });
+/** Fills a fresh node app dir: `dist/` becomes a real copy (not a link) plus
+ *  the extra modules. */
+function fillNodeDir(dir: string, extra: Record<string, string>): void {
   // Replace the shared dist link with a private copy, so an extra probe module
   // stays local to this node and a rebuild of the worktree cannot pull it out
   // from under a running pair.
   rmSync(join(dir, "dist"), { force: true });
   cpSync(join(REPO_ROOT, "dist"), join(dir, "dist"), { recursive: true });
   for (const [rel, src] of Object.entries(extra)) writeFileSync(join(dir, rel), src, "utf-8");
-  return dir;
 }
 
 export async function startRestartablePair(opts: {
@@ -84,16 +86,31 @@ export async function startRestartablePair(opts: {
   while (hostB === hostA) hostB = randomLoopbackHost();
   const replicationPort = await getFreePortOn(hostA);
   const extra = opts.extraModules ?? {};
-  const workDirA = nodeDirWithModules("flair-test-3510-a-", extra);
-  const workDirB = nodeDirWithModules("flair-test-3510-b-", extra);
-  const dataDir: Record<Which, string | undefined> = { a: undefined, b: undefined };
-  const workDir: Record<Which, string> = { a: workDirA, b: workDirB };
   const host: Record<Which, string> = { a: hostA, b: hostB };
-  const state: { a?: HarperInstance; b?: HarperInstance } = {};
+  const workDir: Partial<Record<Which, string>> = {};
+  const dataDir: Partial<Record<Which, string>> = {};
+  const state: Partial<Record<Which, HarperInstance>> = {};
+
+  const stop = async (): Promise<void> => {
+    await Promise.allSettled(
+      (["b", "a"] as const).map((w) => {
+        const inst = state[w];
+        if (!inst) return undefined;
+        state[w] = undefined;
+        return stopHarper(inst, { keepInstallDir: true });
+      }),
+    );
+    for (const dir of [workDir.a, workDir.b, dataDir.a, dataDir.b]) {
+      if (dir && dir.startsWith(join(tmpdir(), "flair-test-"))) {
+        try { rmSync(dir, { recursive: true, force: true, maxRetries: 2 }); } catch { /* best effort */ }
+      }
+    }
+  };
 
   const boot = async (which: Which): Promise<HarperInstance> => {
+    if (state[which]) throw new Error(`node-${which} is already running`);
     const inst = await startHarper({
-      cwd: workDir[which],
+      cwd: workDir[which]!,
       installDir: dataDir[which],
       harperBinDir: PRO_INSTALL_DIR,
       multiWorkerUnsafe: false,
@@ -103,6 +120,7 @@ export async function startRestartablePair(opts: {
     });
     dataDir[which] = inst.installDir;
     state[which] = inst;
+    assertOwnedInstance(inst, `node-${which}`);
     return inst;
   };
 
@@ -118,23 +136,16 @@ export async function startRestartablePair(opts: {
   };
 
   try {
+    for (const which of ["a", "b"] as const) {
+      workDir[which] = makeNodeWorkDir(`flair-test-3510-${which}-`, undefined, { realNodeModules: true });
+      fillNodeDir(workDir[which]!, extra);
+    }
     await boot("a");
     await boot("b");
   } catch (err) {
-    try { await Promise.allSettled((["b", "a"] as const).map((w) => (state[w] ? stopHarper(state[w]!, { keepInstallDir: true }) : undefined))); } catch { /* best effort */ }
-    try { rmSync(workDirA, { recursive: true, force: true }); } catch { /* best effort */ }
-    try { rmSync(workDirB, { recursive: true, force: true }); } catch { /* best effort */ }
+    await stop();
     throw err;
   }
-
-  const stop = async () => {
-    await Promise.allSettled((["b", "a"] as const).map((w) => (state[w] ? stopHarper(state[w]!, { keepInstallDir: true }) : undefined)));
-    for (const dir of [workDirA, workDirB, dataDir.a, dataDir.b]) {
-      if (dir && dir.startsWith(join(tmpdir(), "flair-test-"))) {
-        try { rmSync(dir, { recursive: true, force: true, maxRetries: 2 }); } catch { /* best effort */ }
-      }
-    }
-  };
 
   return {
     get a() { return state.a!; },

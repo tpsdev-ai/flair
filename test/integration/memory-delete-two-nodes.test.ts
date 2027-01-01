@@ -6,19 +6,22 @@
  * test/integration/memory-delete-two-nodes.test.ts` (and `NODE_BIN` at a Node
  * version that Harper Pro build supports): six tests, about six
  * minutes, because a pair of Harper Pro nodes boots and every case waits out a
- * 30 s hold. Without that variable, or where the pair cannot run (the nodes bind
- * random 127.0.0.0/8 addresses, which only Linux routes to loopback), every
- * test is skipped in a few seconds and the reason is logged.
+ * 30 s hold. Without that variable, or on a host other than Linux (the nodes
+ * bind random 127.0.0.0/8 addresses), every test is skipped and the reason is
+ * logged.
  *
- * Cases 1 and 2 cover both name orders (row written on the peer vs on the
- * deleting node); cases 3 and 4 take one node offline across the DELETE and
+ * Cases 1 and 2 write on one node and delete on the other, once in each
+ * direction, so that the writer's host name sorts first in one of them and last
+ * in the other; cases 3 and 4 take one node offline across the DELETE and
  * bring it back on its old data; case 5 repeats the case-1 and case-3 shapes
  * with a MemoryHostSource pointer row written on the peer.
  *
  * Every case expects: DELETE answers 200; the memory (and pointer) is gone on
  * BOTH nodes within 60 s and still gone 30 s later; exactly one
- * MemoryDeletionHistory record per node. Each node is read directly through its
- * own operations API with its admin user.
+ * MemoryDeletionHistory record per node. The 60 s run from the DELETE, and in a
+ * case with a stopped node from the moment that the restarted node holds a
+ * marker written after the DELETE. Each node is read directly through its own
+ * operations API with its admin user.
  *
  * Fixtures use neutral names (node-a/node-b, host-a/host-b).
  */
@@ -38,8 +41,8 @@ const HOLD_MS = 30_000;
 const POLL_MS = 250;
 
 const PAIR_UNSUPPORTED = replicatedPairUnsupportedReason();
-/** True when this host cannot run a replicated pair; every test is skipped and
- *  the reason is logged once, below. Nothing starts in that case. */
+/** True without the variable or on a host other than Linux: every test is
+ *  skipped, the reason is logged once, below, and nothing starts. */
 const SKIP = !PRO_INSTALL_DIR || PAIR_UNSUPPORTED !== null;
 if (PAIR_UNSUPPORTED) {
   console.log(`[flair#3510] SKIPPING the two-node DELETE tests: ${PAIR_UNSUPPORTED}.`);
@@ -122,7 +125,8 @@ async function historyOn(inst: HarperInstance, id: string): Promise<any[]> {
   return JSON.parse(res.body) as any[];
 }
 
-/** Fresh primary-store read of one entry: its nodeId, version and value. */
+/** Fresh primary-store read of one entry: the node that served it, whether it
+ *  was found, its nodeId and its version. */
 async function entryOn(inst: HarperInstance, table: string, key: string): Promise<any> {
   const res = await fetch(`${inst.httpURL}/EntryProbe`, {
     method: "POST",
@@ -176,7 +180,8 @@ async function waitGone(ids: { memory: string; pointer?: string }, timeoutMs: nu
       const inst = pair.get(which);
       const mem = await memoryOn(inst, ids.memory);
       const ptr = ids.pointer ? await pointerOn(inst, ids.pointer) : null;
-      if (!mem && !ptr) gone[which] = Date.now() - start;
+      const elapsed = Date.now() - start;
+      if (!mem && !ptr && elapsed <= timeoutMs) gone[which] = elapsed;
     }
     if (gone.a !== null && gone.b !== null) return gone;
     await sleep(POLL_MS);
@@ -206,7 +211,7 @@ async function expectSettled(ids: { memory: string; pointer?: string }, hist: { 
   expect({ memA: Boolean(memA), memB: Boolean(memB), ptrA: Boolean(ptrA), ptrB: Boolean(ptrB) },
     `${rowText()} ${ids.memory}: still absent on both nodes ${HOLD_MS / 1000}s later`).toEqual({ memA: false, memB: false, ptrA: false, ptrB: false });
   expect({ a: histA, b: histB }, `${rowText()} ${ids.memory}: exactly one deletion-history record per node`).toEqual({ a: 1, b: 1 });
-  expect({ a: hist.a, b: hist.b }, `${rowText()} ${ids.memory}: one deletion-history record per node within 60 s`).toEqual({ a: 1, b: 1 });
+  expect({ a: hist.a, b: hist.b }, `${rowText()} ${ids.memory}: one deletion-history record per node when both nodes had one`).toEqual({ a: 1, b: 1 });
 }
 
 /** Write a signed memory on `which` and wait until the peer holds it. */
