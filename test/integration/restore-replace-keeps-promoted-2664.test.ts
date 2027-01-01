@@ -2,7 +2,7 @@
  * restore-replace-keeps-promoted-2664.test.ts — `flair restore --replace`
  * against a REAL Harper and the REAL built CLI (issue #2664).
  *
- * A Memory row that carries a promotion verdict is not deleted first: a
+ * A Memory row whose archived copy carries a promotion verdict is not deleted first: a
  * Memory write that sends a verdict is refused with HTTP 403 unless the stored
  * row shows the same one (resources/authority-field-guard.ts), so deleting the
  * row first leaves nothing to write back. The row is kept, its PUT then reports
@@ -135,7 +135,7 @@ afterAll(async () => {
 
 const keptLine = (text: string, ids: string[]): string =>
   `  ${text} (${ids.length}): ${ids.join(", ")}`;
-const NOT_DELETED = "Memories not deleted, since they carry a promotion verdict, which the server refuses unless the stored row shows the same one";
+const NOT_DELETED = "Memories not deleted, since their archived row carries a promotion verdict, which the server refuses unless the stored row has the same one";
 
 describe("restore --replace and a Memory that carries a promotion verdict", () => {
   test("a stored row with the same verdict is kept, written back and named as not deleted", async () => {
@@ -150,7 +150,7 @@ describe("restore --replace and a Memory that carries a promotion verdict", () =
 
     const result = await restore(archivePath, "--replace");
 
-    expect([result.code, result.stderr]).toEqual([0, ""]);
+    expect([result.code, result.stderr], result.stdout).toEqual([0, ""]);
     expect(result.stdout).toContain(keptLine(NOT_DELETED, [id]));
     expect(result.requests).not.toContain(`DELETE /Memory/${id}`);
     expect(result.requests).toContain(`PUT /Memory/${id}`);
@@ -172,8 +172,32 @@ describe("restore --replace and a Memory that carries a promotion verdict", () =
 
     const result = await restore(archivePath, "--replace");
 
-    expect(result.code).toBe(1);
+    expect(result.code, result.stdout + result.stderr).toBe(1);
     expect(lines(result.stderr)).toEqual([`Error: Memory ${id} (agent ${agent}): PUT failed (HTTP 403)`]);
+    expect(result.requests).not.toContain(`DELETE /Memory/${id}`);
+    expect(await heldVerdict(id)).toEqual(before);
+  }, 300_000);
+
+  test("an archived row with only one of the four verdict fields is kept, its PUT is refused, and the stored row is unchanged", async () => {
+    const agent = "g-one";
+    const id = "m-g-one";
+    const text = "text of g-one";
+    await seedAgent(agent);
+    await insert("Memory", memory(agent, id, text, verdict(text)));
+    const archivePath = await backup("one-field.json", agent);
+    rewriteArchive(archivePath, (archive) => {
+      const row = archive.memories.find((entry: Row) => entry.id === id);
+      row.promotionStatus = null;
+      row.promotedAt = null;
+      row.promotedBy = null;
+    });
+    const before = await heldVerdict(id);
+
+    const result = await restore(archivePath, "--replace");
+
+    expect(result.code, result.stdout + result.stderr).toBe(1);
+    expect(lines(result.stderr)).toEqual([`Error: Memory ${id} (agent ${agent}): PUT failed (HTTP 403)`]);
+    expect(result.stdout).toContain(keptLine(NOT_DELETED, [id]));
     expect(result.requests).not.toContain(`DELETE /Memory/${id}`);
     expect(await heldVerdict(id)).toEqual(before);
   }, 300_000);
@@ -195,7 +219,7 @@ describe("restore --replace and a Memory with no stored row", () => {
 
     const result = await restore(archivePath, "--replace");
 
-    expect(result.code).toBe(1);
+    expect(result.code, result.stdout + result.stderr).toBe(1);
     expect(lines(result.stderr)).toEqual([`Error: Memory ${id} (agent ${agent}): PUT failed (HTTP 403)`]);
     expect(result.stdout).toContain(keptLine(NOT_DELETED, [id]));
     expect(result.requests).not.toContain(`DELETE /Memory/${id}`);
@@ -214,7 +238,7 @@ describe("restore --replace and a Memory with no stored row", () => {
 
     const result = await restore(archivePath, "--replace");
 
-    expect([result.code, result.stderr]).toEqual([0, ""]);
+    expect([result.code, result.stderr], result.stdout).toEqual([0, ""]);
     expect(result.stdout).not.toContain(NOT_DELETED);
     expect(result.requests).toContain(`DELETE /Memory/${id}`);
     expect(result.requests).toContain(`PUT /Memory/${id}`);
@@ -236,7 +260,7 @@ describe("restore --replace counts a kept Memory in the Soul write-rule check", 
 
     const result = await restore(archivePath, "--replace");
 
-    expect(result.code).toBe(1);
+    expect(result.code, result.stdout + result.stderr).toBe(1);
     expect(result.stdout).not.toContain("Deleting existing data");
     expect(result.stderr).toContain(`Soul ${soulId}`);
     expect(result.stderr).toContain("soul_value_is_learned_content");
@@ -268,7 +292,7 @@ async function heldDelete<T>(run: () => Promise<T>, during: () => Promise<void>)
   return running;
 }
 
-describe("restore --replace writes back only the rows it deleted", () => {
+describe("restore --replace does not write back a kept row", () => {
   test("a kept row is not written back after a DELETE fails", async () => {
     const agent = "f-owner";
     const kept = "m-f-keep";
@@ -286,7 +310,7 @@ describe("restore --replace writes back only the rows it deleted", () => {
       await op({ operation: "upsert", table: "Memory", records: [{ ...memory(agent, plain, plainText), instanceToken: "written-while-the-delete-ran" }] });
     });
 
-    expect(result.code).toBe(1);
+    expect(result.code, result.stdout + result.stderr).toBe(1);
     expect(result.stderr).toContain("a Memory DELETE failed");
     expect(result.stderr).toContain(`Memory ${plain} (agent ${agent})`);
     expect(result.stdout).not.toContain("Restore complete");

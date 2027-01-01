@@ -2758,7 +2758,7 @@ flair restore
       description: Add/update records without deleting existing (default)
       attr: merge
     --replace
-      description: Delete archived Soul and Memory IDs other than skills first, then import; a Memory that carries a promotion verdict is kept, since a write is refused when the stored row does not show the same verdict
+      description: Delete archived Soul and Memory IDs other than skills first, then import; a Memory whose archived row carries a promotion verdict is not deleted
       attr: replace
     --port <port>
       description: Harper HTTP port
@@ -6421,9 +6421,8 @@ Options:
   --merge                   Add/update records without deleting existing
                             (default)
   --replace                 Delete archived Soul and Memory IDs other than
-                            skills first, then import; a Memory that carries a
-                            promotion verdict is kept, since a write is refused
-                            when the stored row does not show the same verdict
+                            skills first, then import; a Memory whose archived
+                            row carries a promotion verdict is not deleted
   --port <port>             Harper HTTP port
   --url <url>               Flair base URL (overrides --port)
   --admin-pass <pass>       Admin password (or set FLAIR_ADMIN_PASS env)

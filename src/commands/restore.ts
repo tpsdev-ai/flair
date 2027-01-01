@@ -60,7 +60,7 @@ addAdminPassOptions(
     .command("restore <path>")
     .description("Import a Flair backup archive")
     .option("--merge", "Add/update records without deleting existing (default)")
-    .option("--replace", "Delete archived Soul and Memory IDs other than skills first, then import; a Memory that carries a promotion verdict is kept, since a write is refused when the stored row does not show the same verdict")
+    .option("--replace", "Delete archived Soul and Memory IDs other than skills first, then import; a Memory whose archived row carries a promotion verdict is not deleted")
     .option("--port <port>", "Harper HTTP port")
     .option("--url <url>", "Flair base URL (overrides --port)"),
   "Admin password (or set FLAIR_ADMIN_PASS env)",
@@ -219,8 +219,8 @@ addAdminPassOptions(
       // will meet: the archived Memory ids are deleted first, and a failed
       // Memory DELETE stops the run before any Soul delete, so those rows are
       // gone when the Souls are written. They are written back after the Souls,
-      // so a live Memory row counts only when its id is not deleted. A row that
-      // carries a promotion verdict is not deleted and counts. The rows of a
+      // so a live Memory row counts only when its id is not deleted. A row whose
+      // archived copy carries a promotion verdict is not deleted and counts. The rows of a
       // skill are not deleted, so they count.
       // Every live candidate counts: replace never deletes MemoryCandidate rows.
       //
@@ -310,9 +310,9 @@ addAdminPassOptions(
       };
 
       // A live Memory row whose id is in the archive is deleted before the
-      // Souls are written, so it does not count as a survivor. A row that
-      // carries a promotion verdict is not deleted (it stays stored), so it
-      // counts.
+      // Souls are written, so it does not count as a survivor. A row whose
+      // archived copy carries a promotion verdict is not deleted (it stays stored),
+      // so it counts.
       const deletedMemoryIds = new Set(
         memories
           .filter((row: any) => row?.id !== undefined && row.id !== null && row.id !== "" && !carriesPromotionVerdict(row))
@@ -568,7 +568,7 @@ addAdminPassOptions(
       // if a later DELETE fails, attempt their write-back, verify each successful
       // PUT, and report any PUT or verification failure by id.
       const keptMemories = memories.filter((row: any) => carriesPromotionVerdict(row));
-      say("Memories not deleted, since they carry a promotion verdict, which the server refuses unless the stored row shows the same one", keptMemories);
+      say("Memories not deleted, since their archived row carries a promotion verdict, which the server refuses unless the stored row has the same one", keptMemories);
       const deletingMemories = memories.filter((row: any) => !carriesPromotionVerdict(row));
       const memoriesToRestore: any[] = [];
       for (const row of deletingMemories) {
