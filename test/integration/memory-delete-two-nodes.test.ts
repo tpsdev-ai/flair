@@ -158,8 +158,8 @@ export class EntryProbe extends Resource {
 
 let pair: RestartablePair;
 
-/** The measurement a case has made so far. It goes into every assertion message,
- *  so a failed case prints its own row. A passing run prints none. */
+/** What a case has measured so far. An assertion that fails while a case runs
+ *  prints it; a wait that times out does not. */
 interface CaseRow {
   case: string;
   id: string;
@@ -304,9 +304,9 @@ describe("owner DELETE of a Memory on two replicating nodes", () => {
   }, 300_000);
 });
 
-/** One node offline across the DELETE, then restarted on its old data; a marker
- *  written on the surviving node proves the restarted node has caught up before
- *  the deleted row is read there. */
+/** One node offline across the DELETE, then restarted on its old data. A marker
+ *  written on the surviving node after the DELETE shows that replication to the
+ *  restarted node runs again; the 60 s for the DELETE run from there. */
 async function offlineCase(label: string, i: number, offline: Which, deleter: Which, pointer = false): Promise<void> {
   const id = `twonode-c${label}-${i}-${randomUUID().slice(0, 8)}`;
   row = { case: `${label}.${i}`, id, order: nameOrder(), delete: null, goneA: null, goneB: null };
