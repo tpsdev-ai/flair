@@ -152,9 +152,10 @@ function credentialOpsPort(httpPort: number, flags: { opsPort?: string | number;
  * The base URL a positive `--port` names, `{}` when none was given: the port
  * wins over FLAIR_URL and FLAIR_TARGET, as it does for the other commands
  * (flair#3674), and a value that is not a number above 0 counts as not given.
- * Spread into the options of every `api()` call of the six commands below; the
- * operations endpoint the credential guard checks is then derived from that
- * base by `api()` itself (flair#3669).
+ * Spread into the options of the `api()` calls of light, rapid, restorative,
+ * promote and reject (flair#3669). `api()` gives the base to `credentialOpsUrl()`
+ * for the operations endpoint that the credential guard checks. `candidates`
+ * asks the operations port only and does not use this.
  */
 function portBase(opts: { port?: string | number }): { baseUrl?: string } {
   const typed = typedPort(opts);
@@ -925,8 +926,8 @@ export function register(program: Command): void {
       // flair#3669: a positive --port names the instance. --ops-port or
       // FLAIR_OPS_PORT still chooses the operations port; without them it is the
       // one recorded with that HTTP port, else the HTTP port minus one. This
-      // request carries the admin password, so it stays on loopback and never
-      // follows FLAIR_OPS_TARGET to another host.
+      // request carries the admin password: it is sent to 127.0.0.1 and does not
+      // follow FLAIR_OPS_TARGET to another host.
       const typed = typedPort(opts);
       const opsPort = typed !== null ? credentialOpsPort(typed, { opsPort: opts.opsPort }) : resolveOpsPort(opts);
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";

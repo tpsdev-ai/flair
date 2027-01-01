@@ -1,10 +1,10 @@
 // rem-port-3669.test.ts — flair#3669.
 //
 // `flair rem light|rapid|restorative|candidates|promote|reject` accept `--port`
-// and ignored it. Each case here runs the built CLI against two stand-in
-// instances, each an HTTP stub and an ops stub behind a Harper-shaped front, so
-// the requests land where the test can see them: what arrived at the instance
-// `--port` names, and what arrived at the configured one.
+// and ignored it. The cases here run the built CLI against stand-in instances,
+// each an HTTP stub and an ops stub behind a Harper-shaped front, so the
+// requests land where the test can see them: what arrived at the instance
+// `--port` names, and, where there is a second one, at the configured one.
 
 import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
@@ -87,10 +87,11 @@ interface StandIn {
 const PROMOTE_ANSWER = { memoryId: "memory-1", reviewerId: AGENT_ID };
 const CANDIDATE_ROW = { id: "c-1", agentId: AGENT_ID, status: "pending", claim: "a claim" };
 
-/** The default answer: a pending candidate for a decision read, a promoted memory for promote, `{}` otherwise. */
+/** The default answer: a pending candidate for a decision read, a promoted memory for promote, no rows for a search on the ops port, `{}` otherwise. */
 const defaultAnswer: Answer = ({ method, path }) => {
   if (method === "GET" && path.startsWith("/MemoryCandidate/")) return CANDIDATE_ROW;
   if (path === "/PromoteMemoryCandidate") return PROMOTE_ANSWER;
+  if (method === "POST" && path === "/") return [];
   return {};
 };
 
@@ -276,80 +277,107 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     const first = await startInstance();
     const second = await startInstance();
     const { home, keys } = makeHome(first.httpPort, first.opsPort);
-    const { stderr } = await runCli(
+    const { code, stderr } = await runCli(
       [...candidateArgs, "--port", String(second.httpPort)],
       baseEnv(home, keys),
       "rem candidates with --port",
     );
+    expect(code, stderr).toBe(0);
     expect(pathsOf(second.ops), `rem candidates stderr: ${stderr}`).toEqual(["POST /"]);
     expect(second.ops.seen[0].hasAuth).toBe(true);
     expect(pathsOf(first.ops)).toEqual([]);
+    expect(pathsOf(first.http)).toEqual([]);
     expect(pathsOf(second.http)).toEqual([]);
+  }, 60_000);
+
+  it("with --port and FLAIR_URL naming the other instance it still asks the --port instance", async () => {
+    const first = await startInstance();
+    const second = await startInstance();
+    const { home, keys } = makeHome(first.httpPort);
+    const { code, stderr } = await runCli(
+      [...candidateArgs, "--port", String(second.httpPort)],
+      baseEnv(home, keys, { FLAIR_URL: first.url }),
+      "rem candidates with --port over FLAIR_URL",
+    );
+    expect(code, stderr).toBe(0);
+    expect(pathsOf(second.ops)).toEqual(["POST /"]);
+    expect(pathsOf(first.ops)).toEqual([]);
+    expect(pathsOf(first.http)).toEqual([]);
   }, 60_000);
 
   it("with --ops-port the request goes to that port", async () => {
     const first = await startInstance();
     const second = await startInstance();
-    const named = await startStub();
+    const named = await startStub(defaultAnswer);
     const { home, keys } = makeHome(first.httpPort, first.opsPort);
-    await runCli(
+    const { code, stderr } = await runCli(
       [...candidateArgs, "--port", String(second.httpPort), "--ops-port", String(named.port)],
       baseEnv(home, keys),
       "rem candidates with --ops-port",
     );
+    expect(code, stderr).toBe(0);
     expect(pathsOf(named)).toEqual(["POST /"]);
     expect(pathsOf(second.ops)).toEqual([]);
     expect(pathsOf(first.ops)).toEqual([]);
+    expect(pathsOf(first.http)).toEqual([]);
   }, 60_000);
 
   it("with FLAIR_OPS_PORT the request goes to that port", async () => {
     const first = await startInstance();
     const second = await startInstance();
-    const named = await startStub();
+    const named = await startStub(defaultAnswer);
     const { home, keys } = makeHome(first.httpPort, first.opsPort);
-    await runCli(
+    const { code, stderr } = await runCli(
       [...candidateArgs, "--port", String(second.httpPort)],
       baseEnv(home, keys, { FLAIR_OPS_PORT: String(named.port) }),
       "rem candidates with FLAIR_OPS_PORT",
     );
+    expect(code, stderr).toBe(0);
     expect(pathsOf(named)).toEqual(["POST /"]);
     expect(pathsOf(second.ops)).toEqual([]);
     expect(pathsOf(first.ops)).toEqual([]);
+    expect(pathsOf(first.http)).toEqual([]);
   }, 60_000);
 
   it("with the configured --port the request goes to the operations port recorded with it, not to the port below", async () => {
     const first = await startInstance();
-    const recorded = await startStub();
+    const recorded = await startStub(defaultAnswer);
     const { home, keys } = makeHome(first.httpPort, recorded.port);
-    await runCli(
+    const { code, stderr } = await runCli(
       [...candidateArgs, "--port", String(first.httpPort)],
       baseEnv(home, keys),
       "rem candidates with the configured --port",
     );
+    expect(code, stderr).toBe(0);
     expect(pathsOf(recorded)).toEqual(["POST /"]);
     expect(pathsOf(first.ops)).toEqual([]);
+    expect(pathsOf(first.http)).toEqual([]);
   }, 60_000);
 
   it("with FLAIR_OPS_TARGET set it still asks the --port instance, on this machine", async () => {
     const first = await startInstance();
     const second = await startInstance();
     const { home, keys } = makeHome(first.httpPort, first.opsPort);
-    await runCli(
+    const { code, stderr } = await runCli(
       [...candidateArgs, "--port", String(second.httpPort)],
       baseEnv(home, keys, { FLAIR_OPS_TARGET: first.url }),
       "rem candidates with --port over FLAIR_OPS_TARGET",
     );
+    expect(code, stderr).toBe(0);
     expect(pathsOf(second.ops)).toEqual(["POST /"]);
     expect(pathsOf(first.ops)).toEqual([]);
+    expect(pathsOf(first.http)).toEqual([]);
   }, 60_000);
 
   it("without --port the request goes to the configured operations port", async () => {
     const first = await startInstance();
     const second = await startInstance();
     const { home, keys } = makeHome(first.httpPort, first.opsPort);
-    await runCli(candidateArgs, baseEnv(home, keys), "rem candidates without --port");
+    const { code, stderr } = await runCli(candidateArgs, baseEnv(home, keys), "rem candidates without --port");
+    expect(code, stderr).toBe(0);
     expect(pathsOf(first.ops)).toEqual(["POST /"]);
     expect(pathsOf(second.ops)).toEqual([]);
+    expect(pathsOf(second.http)).toEqual([]);
   }, 60_000);
 });
 
