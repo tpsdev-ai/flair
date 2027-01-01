@@ -302,6 +302,34 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     expect(pathsOf(first.ops)).toEqual([]);
   }, 60_000);
 
+  it("with FLAIR_OPS_PORT the request goes to that port", async () => {
+    const first = await startInstance();
+    const second = await startInstance();
+    const named = await startStub();
+    const { home, keys } = makeHome(first.httpPort, first.opsPort);
+    await runCli(
+      [...candidateArgs, "--port", String(second.httpPort)],
+      baseEnv(home, keys, { FLAIR_OPS_PORT: String(named.port) }),
+      "rem candidates with FLAIR_OPS_PORT",
+    );
+    expect(pathsOf(named)).toEqual(["POST /"]);
+    expect(pathsOf(second.ops)).toEqual([]);
+    expect(pathsOf(first.ops)).toEqual([]);
+  }, 60_000);
+
+  it("with the configured --port the request goes to the operations port recorded with it, not to the port below", async () => {
+    const first = await startInstance();
+    const recorded = await startStub();
+    const { home, keys } = makeHome(first.httpPort, recorded.port);
+    await runCli(
+      [...candidateArgs, "--port", String(first.httpPort)],
+      baseEnv(home, keys),
+      "rem candidates with the configured --port",
+    );
+    expect(pathsOf(recorded)).toEqual(["POST /"]);
+    expect(pathsOf(first.ops)).toEqual([]);
+  }, 60_000);
+
   it("with FLAIR_OPS_TARGET set it still asks the --port instance, on this machine", async () => {
     const first = await startInstance();
     const second = await startInstance();

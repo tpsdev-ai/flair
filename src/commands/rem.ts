@@ -900,7 +900,7 @@ export function register(program: Command): void {
     rem
       .command("candidates")
       .description("List staged memory candidates from the FLAIR-NIGHTLY-REM cycle (pending review)")
-      .option("--port <port>", "HTTP port of the instance on this machine; its operations port is taken with it unless --ops-port is given")
+      .option("--port <port>", "HTTP port of the instance on this machine; its operations port is taken with it unless --ops-port or FLAIR_OPS_PORT names one")
       .option("--ops-port <port>", "Harper operations API port"),
     "Admin password (or set FLAIR_ADMIN_PASS)",
   )
@@ -922,9 +922,11 @@ export function register(program: Command): void {
         process.exit(1);
       }
 
-      // flair#3669: a positive --port names the instance, and this request carries
-      // the admin password, so it goes to that instance's operations port on
-      // loopback and never follows FLAIR_OPS_TARGET to another host.
+      // flair#3669: a positive --port names the instance. --ops-port or
+      // FLAIR_OPS_PORT still chooses the operations port; without them it is the
+      // one recorded with that HTTP port, else the HTTP port minus one. This
+      // request carries the admin password, so it stays on loopback and never
+      // follows FLAIR_OPS_TARGET to another host.
       const typed = typedPort(opts);
       const opsPort = typed !== null ? credentialOpsPort(typed, { opsPort: opts.opsPort }) : resolveOpsPort(opts);
       const adminPass: string = opts.adminPass ?? process.env.FLAIR_ADMIN_PASS ?? "";

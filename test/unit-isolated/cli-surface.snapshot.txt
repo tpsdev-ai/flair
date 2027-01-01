@@ -1435,7 +1435,7 @@ flair rem candidates
   usage: [options]
   options:
     --port <port>
-      description: HTTP port of the instance on this machine; its operations port is taken with it unless --ops-port is given
+      description: HTTP port of the instance on this machine; its operations port is taken with it unless --ops-port or FLAIR_OPS_PORT names one
       attr: port
     --ops-port <port>
       description: Harper operations API port
@@ -4788,7 +4788,7 @@ List staged memory candidates from the FLAIR-NIGHTLY-REM cycle (pending review)
 Options:
   --port <port>             HTTP port of the instance on this machine; its
                             operations port is taken with it unless --ops-port
-                            is given
+                            or FLAIR_OPS_PORT names one
   --ops-port <port>         Harper operations API port
   --admin-pass <pass>       Admin password (or set FLAIR_ADMIN_PASS)
   --admin-pass-file <path>  Read the admin password from an owner-only file
