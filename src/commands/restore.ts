@@ -547,6 +547,10 @@ addAdminPassOptions(
       say("Skill versions that the server redacts", versions("redacted"));
     };
 
+    if (mode === "replace") {
+      say("Memories not deleted, since their archived row carries a promotion verdict, which the server refuses unless the stored row has the same one", memories.filter((row: any) => carriesPromotionVerdict(row)));
+    }
+
     if (dryRun) {
       sayChecked(skills);
       if (failures.length + leftOut.length > 0) { fail(); return; }
@@ -567,8 +571,6 @@ addAdminPassOptions(
       // Archived Memories whose DELETE succeeded or whose outcome is unknown:
       // if a later DELETE fails, attempt their write-back, verify each successful
       // PUT, and report any PUT or verification failure by id.
-      const keptMemories = memories.filter((row: any) => carriesPromotionVerdict(row));
-      say("Memories not deleted, since their archived row carries a promotion verdict, which the server refuses unless the stored row has the same one", keptMemories);
       const deletingMemories = memories.filter((row: any) => !carriesPromotionVerdict(row));
       const memoriesToRestore: any[] = [];
       for (const row of deletingMemories) {

@@ -203,6 +203,26 @@ describe("restore --replace and a Memory that carries a promotion verdict", () =
   }, 300_000);
 });
 
+describe("a dry run and a Memory that carries a promotion verdict", () => {
+  test("--replace --dry-run names the Memory that is not deleted and writes nothing; --merge --dry-run does not name it", async () => {
+    const agent = "h-dry";
+    const id = "m-h-dry";
+    const text = "text of h-dry";
+    await seedAgent(agent);
+    await insert("Memory", memory(agent, id, text, verdict(text)));
+    const archivePath = await backup("dry-run.json", agent);
+
+    const replace = await restore(archivePath, "--replace", "--dry-run");
+    expect([replace.code, replace.stderr], replace.stdout).toEqual([0, ""]);
+    expect(replace.stdout).toContain(keptLine(NOT_DELETED, [id]));
+    expect(replace.requests.filter((request) => /^(PUT|PATCH|DELETE) /.test(request))).toEqual([]);
+
+    const merge = await restore(archivePath, "--merge", "--dry-run");
+    expect([merge.code, merge.stderr], merge.stdout).toEqual([0, ""]);
+    expect(merge.stdout).not.toContain(NOT_DELETED);
+  }, 300_000);
+});
+
 describe("restore --replace and a Memory with no stored row", () => {
   test("the kept row's write is refused and named, and a row without a verdict is written back", async () => {
     const agent = "c-absent";
