@@ -1059,7 +1059,7 @@ export function register(program: Command): void {
         if (promoted?.error) throw new Error(promoted.error);
         // flair#3669: without a memory id in the answer, it is not known whether a memory was written.
         if (!promoted?.memoryId) {
-          throw new Error("the server's answer named no memory; on the host that handled the promotion, check the candidate's status with its administrator credential and its operations port: flair rem candidates --agent <id> --status <pending|promoted> --ops-port <ops-port>");
+          throw new Error("the server's answer named no memory; on the host that handled the promotion, check the candidate's status with its administrator credential and its operations port: flair rem candidates --agent <id> --ops-port <ops-port> --status <pending|promoted>");
         }
         console.log(escapeTerminalText(`✅ Wrote Memory ${promoted.memoryId} (durability=persistent)`));
         console.log(escapeTerminalText(`✅ Candidate ${candidateId} marked promoted → memory, reviewer=${promoted.reviewerId}`));

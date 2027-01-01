@@ -1165,7 +1165,9 @@ function readPortsFromConfig(path: string = configPath()): { port: number | null
     const parsed = parseYaml(text);
     if (parsed && typeof parsed === "object") {
       const { port, opsPort } = parsed as Record<string, any>;
-      return { port: harperPortValue(port), opsPort: harperPortValue(opsPort) };
+      // A malformed `opsPort` (a list, a mapping) is none, and leaves `port` as it is.
+      const isPortText = typeof opsPort === "string" || typeof opsPort === "number";
+      return { port: harperPortValue(port), opsPort: isPortText ? harperPortValue(opsPort) : null };
     }
   } catch { /* not YAML: look for the line */ }
   return { port: null, opsPort: harperPortValue(text.match(/^\s*opsPort:\s*(\d+)/m)?.[1]) };

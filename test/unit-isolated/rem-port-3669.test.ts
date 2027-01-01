@@ -498,6 +498,17 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     expect(pathsOf(second.ops)).toEqual([]);
     expect(pathsOf(second.http)).toEqual([]);
   }, 60_000);
+
+  it("without --port and with a malformed opsPort in the config file, the configured instance is still asked", async () => {
+    const first = await startInstance();
+    const { home, keys } = makeHome(0, undefined, `port: ${first.httpPort}\nopsPort: {toString: 25001}\n`);
+    const { code, stderr } = await runCli(candidateArgs, baseEnv(home, keys), "rem candidates with a malformed opsPort");
+    expect(code, stderr).toBe(0);
+    expect(pathsOf(first.ops)).toEqual(["POST /"]);
+    const promoteArgs = ["rem", "promote", "c-1", "--rationale", "because", "--to", "memory"];
+    await runCli(promoteArgs, baseEnv(home, keys), "rem promote with a malformed opsPort");
+    expect(pathsOf(first.http)).toEqual(["POST /PromoteMemoryCandidate"]);
+  }, 60_000);
 });
 
 describe("flair#3669 — rem promote with an answer that names no memory", () => {

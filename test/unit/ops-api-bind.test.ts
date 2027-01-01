@@ -29,6 +29,7 @@ import {
   resolveOpsBindHostFrom,
   readOpsBindFromConfig,
   readOpsPortFromConfig,
+  readPortFromConfig,
   writeConfig,
   opsNetworkPortValue,
   buildDirectSpawnEnv,
@@ -348,6 +349,14 @@ describe("ops-bind persistence in ~/.flair/config.yaml (flair#863)", () => {
     ] as const) {
       writeFileSync(cfg, text);
       expect(readOpsPortFromConfig(cfg), text).toBe(port);
+    }
+  });
+
+  test("an opsPort that is a list or a mapping is none, and the HTTP port beside it still counts (flair#3669)", () => {
+    for (const value of ["[25001]", "{toString: 25001}", "{a: 25001}", "true"]) {
+      writeFileSync(cfg, `port: 23456\nopsPort: ${value}\n`);
+      expect(readPortFromConfig(cfg), value).toBe(23456);
+      expect(readOpsPortFromConfig(cfg), value).toBeNull();
     }
   });
 
