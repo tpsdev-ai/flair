@@ -78,6 +78,12 @@ const answerOk = (_req: IncomingMessage, res: ServerResponse) => {
   res.end("{}");
 };
 
+/** A promote that succeeds: the command requires the answer to name the memory it wrote (flair#3669). */
+const answerPromoted = (_req: IncomingMessage, res: ServerResponse) => {
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(JSON.stringify({ memoryId: "memory-1", reviewerId: "operator-a" }));
+};
+
 /** Read the whole request, then drop the connection without answering. */
 const readThenDrop = (req: IncomingMessage, _res: ServerResponse) => {
   req.on("data", () => { /* drain */ });
@@ -174,7 +180,7 @@ const identityEnv = { FLAIR_AGENT_ID: "agent-a", FLAIR_ADMIN_PASS: "stub-pass", 
 describe("api() — alternate-port fallback is connect-phase only (flair#2869)", () => {
   test("a write to a port with nothing listening falls back and the alternate records one request", async () => {
     ensureCliBuild();
-    const alternate = await serve(answerOk);
+    const alternate = await serve(answerPromoted);
     // The front first, so the refused port is not one the front then takes.
     const alternatePort = await frontPort(alternate);
     const home = scratchHome(await refusedPort(), alternatePort);
