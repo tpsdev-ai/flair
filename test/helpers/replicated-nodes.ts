@@ -157,13 +157,13 @@ export function isReplicatedPairReady(
 
 /** A random 127.0.0.0/8 address, so parallel runs do not share a replication
  *  listener. The whole /8 is loopback on Linux. */
-function randomLoopbackHost(): string {
+export function randomLoopbackHost(): string {
   const b = () => 1 + Math.floor(Math.random() * 254);
   return `127.${b()}.${b()}.${b()}`;
 }
 
 /** Ask the OS for a free port on `host` (loopback addresses included). */
-async function getFreePortOn(host: string): Promise<number> {
+export async function getFreePortOn(host: string): Promise<number> {
   const srv = createServer();
   await new Promise<void>((resolveListen, reject) => {
     srv.once("error", reject);
@@ -236,20 +236,7 @@ export async function startReplicatedPair(opts: {
     try { rmSync(workDirB, { recursive: true, force: true }); } catch { /* best effort */ }
     throw err;
   }
-  const connect = async () => {
-    assertOwnedInstance(a!, "node-a");
-    assertOwnedInstance(b!, "node-b");
-    const tokenRes = await ops(a!, { operation: "create_authentication_tokens" });
-    if (tokenRes.status !== 200) throw new Error(`create_authentication_tokens on node-a → HTTP ${tokenRes.status} ${tokenRes.body.slice(0, 200)}`);
-    const token = (JSON.parse(tokenRes.body) as { operation_token?: string }).operation_token;
-    if (!token) throw new Error("create_authentication_tokens on node-a returned no operation_token");
-    const add = await ops(b!, { operation: "add_node", rejectUnauthorized: false, hostname: hostA, authorization: `Bearer ${token}` });
-    if (add.status !== 200) throw new Error(`add_node on node-b → HTTP ${add.status} ${add.body.slice(0, 300)}`);
-    await waitUntil(async () => {
-      const statuses = await Promise.all([a!, b!].map((h) => ops(h, { operation: "cluster_status" })));
-      return isReplicatedPairReady(statuses, [hostB, hostA]);
-    }, { timeoutMs: DEFAULT_CONVERGENCE_TIMEOUT_MS, what: "replicated cluster connection" });
-  };
+  const connect = () => connectReplicatedPair(a!, b!, hostA, hostB);
   const stop = async () => {
     // flair#2568: both nodes at once, so the two stops settle within one stop
     // deadline rather than two; the work-dir removals below follow them. Best
@@ -262,6 +249,32 @@ export async function startReplicatedPair(opts: {
     try { rmSync(workDirB, { recursive: true, force: true }); } catch { /* best effort */ }
   };
   return { a: a!, b: b!, connect, stop };
+}
+
+/**
+ * Form the cluster: mint an operation token on node-a, add node-a on node-b,
+ * then wait until each node reports one connection to the other, with at least
+ * one database socket and all of them connected.
+ * Both instances must be this test's own ephemeral loopback nodes.
+ */
+export async function connectReplicatedPair(
+  a: HarperInstance,
+  b: HarperInstance,
+  hostA: string,
+  hostB: string,
+): Promise<void> {
+  assertOwnedInstance(a, "node-a");
+  assertOwnedInstance(b, "node-b");
+  const tokenRes = await ops(a, { operation: "create_authentication_tokens" });
+  if (tokenRes.status !== 200) throw new Error(`create_authentication_tokens on node-a → HTTP ${tokenRes.status} ${tokenRes.body.slice(0, 200)}`);
+  const token = (JSON.parse(tokenRes.body) as { operation_token?: string }).operation_token;
+  if (!token) throw new Error("create_authentication_tokens on node-a returned no operation_token");
+  const add = await ops(b, { operation: "add_node", rejectUnauthorized: false, hostname: hostA, authorization: `Bearer ${token}` });
+  if (add.status !== 200) throw new Error(`add_node on node-b → HTTP ${add.status} ${add.body.slice(0, 300)}`);
+  await waitUntil(async () => {
+    const statuses = await Promise.all([a, b].map((h) => ops(h, { operation: "cluster_status" })));
+    return isReplicatedPairReady(statuses, [hostB, hostA]);
+  }, { timeoutMs: DEFAULT_CONVERGENCE_TIMEOUT_MS, what: "replicated cluster connection" });
 }
 
 /**
