@@ -1,0 +1,2 @@
+- **`flair rem light`, `rapid`, `restorative`, `candidates`, `promote` and `reject` now reach the instance `--port` names.** ([#3669](https://github.com/tpsdev-ai/flair/issues/3669))
+  A positive `--port` wins over `FLAIR_URL`, and `rem candidates` takes that instance's operations port (its HTTP port minus one, or `--ops-port`) instead of the configured one. Without `--port` the configured instance is still used. `flair rem promote` now exits 1 when the server's answer names no memory, and points at `flair rem candidates`.

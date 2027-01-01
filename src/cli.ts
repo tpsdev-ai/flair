@@ -5608,6 +5608,7 @@ registerFederation(program);
 bindRemCli({
   api,
   resolveOpsPort,
+  credentialOpsPort,
   addSharedCredentialOptions,
   readPortFromConfig,
   resolveHttpPort,
