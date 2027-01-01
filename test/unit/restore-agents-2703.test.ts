@@ -92,6 +92,8 @@ async function restore(options: { archived: Row[]; live?: Row[]; answers?: Answe
 }
 
 const STOPPED = "the restore stopped before any write. No rows were changed.";
+/** flair#3695: a Memory write that got no answer says what is known instead of "unavailable". */
+const MEMORY_NO_ANSWER = "PUT got no answer; whether the row was written is not known; run the restore again";
 
 describe("a server that cannot create archived agents", () => {
   for (const [name, answer] of [
@@ -449,7 +451,7 @@ describe("a Soul or a Memory whose write failed", () => {
         [{ status: 409 }, "PUT failed (HTTP 409)"],
         [{ status: 500 }, "PUT failed (HTTP 500)"],
         [{ status: 503 }, "PUT failed (HTTP 503)"],
-        [{ error: "disconnected" }, "PUT failed (HTTP unavailable)"],
+        [{ error: "disconnected" }, table === "Memory" ? MEMORY_NO_ANSWER : "PUT failed (HTTP unavailable)"],
         [{ status: 307, location: "https://elsewhere.invalid/" }, "PUT was answered with HTTP 307 redirect, which restore does not follow; no request was sent to the redirected location"],
       ] as const) {
         const result = await restore({ archived: [agent("a")], top: { souls: [soul], memories: [memory] }, flags, answers: [{ on: `PUT ${path}`, ...answer }] });
