@@ -4,10 +4,10 @@
  *
  * A Memory row whose archived copy carries a promotion verdict is not deleted first: a
  * Memory write that sends a verdict is refused with HTTP 403 unless the stored
- * row shows the same one (resources/authority-field-guard.ts), so deleting the
- * row first leaves nothing to write back. The row is kept, its PUT then reports
- * the refusal by id, and the stored row stays. A row without a verdict is
- * deleted and written as before.
+ * row matches the verdict fields sent (resources/authority-field-guard.ts), so
+ * deleting the row first leaves nothing to write back. The row is kept and sent
+ * like any other: the server accepts it when the fields match, and a refusal is
+ * reported by id. A row without a verdict is deleted and written as before.
  *
  * Stored verdicts are seeded through the operations API, as the other restore
  * tests do. Build prerequisite: `bun run build && bun run build:cli`.
@@ -135,7 +135,7 @@ afterAll(async () => {
 
 const keptLine = (text: string, ids: string[]): string =>
   `  ${text} (${ids.length}): ${ids.join(", ")}`;
-const NOT_DELETED = "Memories not deleted, since their archived row carries a promotion verdict, which the server refuses unless the stored row has the same one";
+const NOT_DELETED = "Memories not deleted, since their archived row carries a promotion verdict, which the server refuses unless the stored row matches the verdict fields sent";
 
 describe("restore --replace and a Memory that carries a promotion verdict", () => {
   test("a stored row with the same verdict is kept, written back and named as not deleted", async () => {
@@ -178,28 +178,27 @@ describe("restore --replace and a Memory that carries a promotion verdict", () =
     expect(await heldVerdict(id)).toEqual(before);
   }, 300_000);
 
-  test("an archived row with only one of the four verdict fields is kept, its PUT is refused, and the stored row is unchanged", async () => {
+  test("an archived row with only one of the four verdict fields is kept, whichever it is; its PUT is refused, and the stored row is unchanged", async () => {
     const agent = "g-one";
-    const id = "m-g-one";
-    const text = "text of g-one";
+    const idOf = (field: string): string => `m-g-${field}`;
     await seedAgent(agent);
-    await insert("Memory", memory(agent, id, text, verdict(text)));
+    await insert("Memory", ...PROMOTION.map((field) => memory(agent, idOf(field), `text with ${field}`, verdict(`text with ${field}`))));
     const archivePath = await backup("one-field.json", agent);
+    let archived: string[] = [];
     rewriteArchive(archivePath, (archive) => {
-      const row = archive.memories.find((entry: Row) => entry.id === id);
-      row.promotionStatus = null;
-      row.promotedAt = null;
-      row.promotedBy = null;
+      archived = archive.memories.map((entry: Row) => entry.id);
+      for (const row of archive.memories) for (const field of PROMOTION) if (row.id !== idOf(field)) row[field] = null;
     });
-    const before = await heldVerdict(id);
+    expect([...archived].sort()).toEqual(PROMOTION.map(idOf).sort());
+    const before = await Promise.all(archived.map(heldVerdict));
 
     const result = await restore(archivePath, "--replace");
 
     expect(result.code, result.stdout + result.stderr).toBe(1);
-    expect(lines(result.stderr)).toEqual([`Error: Memory ${id} (agent ${agent}): PUT failed (HTTP 403)`]);
-    expect(result.stdout).toContain(keptLine(NOT_DELETED, [id]));
-    expect(result.requests).not.toContain(`DELETE /Memory/${id}`);
-    expect(await heldVerdict(id)).toEqual(before);
+    expect(lines(result.stderr).sort()).toEqual(archived.map((id) => `Error: Memory ${id} (agent ${agent}): PUT failed (HTTP 403)`).sort());
+    expect(result.stdout).toContain(keptLine(NOT_DELETED, archived));
+    expect(result.requests.filter((request) => request.startsWith("DELETE "))).toEqual([]);
+    expect(await Promise.all(archived.map(heldVerdict))).toEqual(before);
   }, 300_000);
 });
 
@@ -247,22 +246,27 @@ describe("restore --replace and a Memory with no stored row", () => {
     expect((await heldVerdict(plain)).content).toBe(plainText);
   }, 300_000);
 
-  test("an archived Memory without a verdict is deleted and written back", async () => {
+  test("an archived Memory without a verdict is deleted and written back, also when its four verdict fields are there and null", async () => {
     const agent = "d-plain";
-    const id = "m-d-plain";
-    const text = "a note of d-plain";
+    const ids = ["m-d-plain", "m-d-nulls"];
     await seedAgent(agent);
-    await insert("Memory", memory(agent, id, text));
-    const before = await heldVerdict(id);
+    await insert("Memory", ...ids.map((id) => memory(agent, id, `a note of ${id}`)));
+    const before = await Promise.all(ids.map(heldVerdict));
     const archivePath = await backup("plain.json", agent);
+    rewriteArchive(archivePath, (archive) => {
+      const row = archive.memories.find((entry: Row) => entry.id === "m-d-nulls");
+      for (const field of PROMOTION) row[field] = null;
+    });
 
     const result = await restore(archivePath, "--replace");
 
     expect([result.code, result.stderr], result.stdout).toEqual([0, ""]);
     expect(result.stdout).not.toContain(NOT_DELETED);
-    expect(result.requests).toContain(`DELETE /Memory/${id}`);
-    expect(result.requests).toContain(`PUT /Memory/${id}`);
-    expect(await heldVerdict(id)).toEqual(before);
+    for (const id of ids) {
+      expect(result.requests).toContain(`DELETE /Memory/${id}`);
+      expect(result.requests).toContain(`PUT /Memory/${id}`);
+    }
+    expect(await Promise.all(ids.map(heldVerdict))).toEqual(before);
   }, 300_000);
 });
 

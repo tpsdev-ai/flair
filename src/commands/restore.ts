@@ -548,7 +548,7 @@ addAdminPassOptions(
     };
 
     if (mode === "replace") {
-      say("Memories not deleted, since their archived row carries a promotion verdict, which the server refuses unless the stored row has the same one", memories.filter((row: any) => carriesPromotionVerdict(row)));
+      say("Memories not deleted, since their archived row carries a promotion verdict, which the server refuses unless the stored row matches the verdict fields sent", memories.filter((row: any) => carriesPromotionVerdict(row)));
     }
 
     if (dryRun) {
