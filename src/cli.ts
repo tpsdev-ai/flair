@@ -1294,16 +1294,25 @@ export function readHttpBindFromConfig(path: string = configPath()): string | nu
   return null;
 }
 
-/** Read the persisted ops-API port from ~/.flair/config.yaml (flair#863). */
+/**
+ * Read the persisted ops-API port from ~/.flair/config.yaml (flair#863): parsed
+ * as YAML, as `readPortFromConfig` reads the HTTP port recorded with it
+ * (flair#3669). In a file that is not valid YAML its line is still found, so
+ * that `writeConfig` keeps the port.
+ */
 function readOpsPortFromConfig(path: string = configPath()): number | null {
+  let text: string;
   try {
-    if (existsSync(path)) {
-      const yaml = readFileSync(path, "utf-8");
-      const m = yaml.match(/^\s*opsPort:\s*(\d+)/m);
-      if (m) return Number(m[1]);
-    }
-  } catch { /* ignore */ }
-  return null;
+    if (!existsSync(path)) return null;
+    text = readFileSync(path, "utf-8");
+  } catch {
+    return null;
+  }
+  try {
+    const parsed = parseYaml(text);
+    if (parsed && typeof parsed === "object") return harperPortValue((parsed as Record<string, any>).opsPort);
+  } catch { /* not YAML: look for the line */ }
+  return harperPortValue(text.match(/^\s*opsPort:\s*(\d+)/m)?.[1]);
 }
 
 /**

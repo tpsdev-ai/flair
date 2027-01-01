@@ -1,7 +1,8 @@
 // rem-port-3669.test.ts — flair#3669.
 //
-// `flair rem light|rapid|restorative|candidates|promote|reject` accept `--port`
-// and ignored it. The cases here run the built CLI against stand-in instances,
+// `flair rem light|rapid|restorative|promote|reject` accept `--port` and ignored
+// it; `candidates` could take the operations port recorded for another HTTP
+// port. The cases here run the built CLI against stand-in instances,
 // each an HTTP stub and an ops stub behind a Harper-shaped front, so the
 // requests land where the test can see them: what arrived at the instance
 // `--port` names, and, where there is a second one, at the configured one.
@@ -44,8 +45,11 @@ interface Stub {
   close: () => Promise<void>;
 }
 
-/** The answer a stub gives; the default is `{}` for every route. */
-type Answer = (request: { method: string; path: string }) => unknown;
+/** The answer a stub gives; the default is `{}` for every route. A `Refusal` is sent with its status. */
+type Answer = (request: Seen) => unknown;
+class Refusal {
+  constructor(readonly status: number) {}
+}
 
 function startStub(answer?: Answer): Promise<Stub> {
   const seen: Seen[] = [];
@@ -55,9 +59,11 @@ function startStub(answer?: Answer): Promise<Stub> {
       req.on("end", () => {
         const method = req.method ?? "";
         const path = req.url ?? "";
-        seen.push({ method, path, hasAuth: req.headers.authorization !== undefined });
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(answer?.({ method, path }) ?? {}));
+        const request = { method, path, hasAuth: req.headers.authorization !== undefined };
+        seen.push(request);
+        const body = answer?.(request) ?? {};
+        res.writeHead(body instanceof Refusal ? body.status : 200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(body instanceof Refusal ? { error: "authentication required" } : body));
       });
     });
     server.once("error", reject);
@@ -131,15 +137,18 @@ function runCli(
   });
 }
 
-/** A temp HOME whose ~/.flair/config.yaml records `port` (and `opsPort`, when given), with an agent key. */
-function makeHome(port: number, opsPort?: number): { home: string; keys: string } {
+/**
+ * A temp HOME whose ~/.flair/config.yaml records `port` (and `opsPort`, when given), with an agent key.
+ * `config` takes the place of that file's text.
+ */
+function makeHome(port: number, opsPort?: number, config?: string): { home: string; keys: string } {
   const home = mkdtempSync(join(tmpdir(), "flair-3669-home-"));
   homes.push(home);
   const dir = join(home, ".flair");
   const keys = join(home, "keys");
   mkdirSync(dir, { recursive: true });
   mkdirSync(keys, { recursive: true });
-  writeFileSync(join(dir, "config.yaml"), `port: ${port}\n${opsPort === undefined ? "" : `opsPort: ${opsPort}\n`}`);
+  writeFileSync(join(dir, "config.yaml"), config ?? `port: ${port}\n${opsPort === undefined ? "" : `opsPort: ${opsPort}\n`}`);
   const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "..", "..", "package.json"), "utf-8"));
   writeFileSync(join(dir, ".version-check-cache.json"), JSON.stringify({ latest: String(pkg.version), checkedAt: Date.now() }));
   writeFileSync(join(keys, `${AGENT_ID}.key`), Buffer.alloc(32, 7), { mode: 0o600 });
@@ -237,14 +246,14 @@ describe("flair#3669 — rem uses the port that --port names", () => {
       expect(pathsOf(first.ops)).toEqual([]);
     }, 60_000);
 
-    it(`${c.name} with --port sends nothing to the FLAIR_URL instance either`, async () => {
+    it(`${c.name} with --port sends nothing to the instance that FLAIR_URL and FLAIR_TARGET name either`, async () => {
       const first = await startInstance();
       const second = await startInstance();
       const { home, keys } = makeHome(first.httpPort);
       await runCli(
         [...c.args, "--port", String(second.httpPort)],
-        baseEnv(home, keys, { FLAIR_URL: first.url }),
-        `${c.name} with --port over FLAIR_URL`,
+        baseEnv(home, keys, { FLAIR_URL: first.url, FLAIR_TARGET: first.url }),
+        `${c.name} with --port over FLAIR_URL and FLAIR_TARGET`,
       );
       expect(pathsOf(second.http)).toEqual(c.requests);
       expect(pathsOf(first.http)).toEqual([]);
@@ -261,6 +270,26 @@ describe("flair#3669 — rem uses the port that --port names", () => {
       expect(pathsOf(second.ops)).toEqual([]);
     }, 60_000);
   }
+
+  it("rem reject with --port sends the signed read and the signed decision to that instance too", async () => {
+    const signedOnly: Answer = (request) => (request.hasAuth ? defaultAnswer(request) : new Refusal(403));
+    const first = await startInstance(signedOnly);
+    const second = await startInstance(signedOnly);
+    const { home, keys } = makeHome(first.httpPort);
+    // The command signs a refused read with a key it finds here, whatever FLAIR_KEY_DIR says.
+    mkdirSync(join(home, ".flair", "keys"));
+    writeFileSync(join(home, ".flair", "keys", `${AGENT_ID}.key`), Buffer.alloc(32, 7), { mode: 0o600 });
+    const { code, stderr } = await runCli(
+      ["rem", "reject", "c-1", "--reason", "because", "--port", String(second.httpPort)],
+      baseEnv(home, keys, { FLAIR_URL: first.url, FLAIR_TARGET: first.url }),
+      "rem reject with --port and a read that has to be signed",
+    );
+    expect(code, stderr).toBe(0);
+    expect(pathsOf(second.http)).toEqual(["GET /MemoryCandidate/c-1", "GET /MemoryCandidate/c-1", "PATCH /MemoryCandidate/c-1"]);
+    expect(second.http.seen.map((request) => request.hasAuth)).toEqual([false, true, true]);
+    expect(pathsOf(first.http)).toEqual([]);
+    expect(pathsOf(first.ops)).toEqual([]);
+  }, 60_000);
 
   it("rem light with a --port that is not a number sends to the configured instance", async () => {
     const first = await startInstance();
@@ -354,6 +383,21 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     expect(pathsOf(first.http)).toEqual([]);
   }, 60_000);
 
+  it("with the configured --port in a config file written on one line, the request goes to the operations port recorded there", async () => {
+    const first = await startInstance();
+    const recorded = await startStub(defaultAnswer);
+    const { home, keys } = makeHome(0, undefined, `{port: ${first.httpPort}, opsPort: ${recorded.port}}\n`);
+    const { code, stderr } = await runCli(
+      [...candidateArgs, "--port", String(first.httpPort)],
+      baseEnv(home, keys),
+      "rem candidates with a config file on one line",
+    );
+    expect(code, stderr).toBe(0);
+    expect(pathsOf(recorded)).toEqual(["POST /"]);
+    expect(pathsOf(first.ops)).toEqual([]);
+    expect(pathsOf(first.http)).toEqual([]);
+  }, 60_000);
+
   it("with FLAIR_OPS_TARGET set it still asks the --port instance, on this machine", async () => {
     const first = await startInstance();
     const second = await startInstance();
@@ -369,6 +413,18 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     expect(pathsOf(first.http)).toEqual([]);
   }, 60_000);
 
+  it("without --port and with FLAIR_URL naming another instance, the request goes to the configured operations port as before", async () => {
+    const first = await startInstance();
+    const second = await startInstance();
+    const recorded = await startStub(defaultAnswer);
+    const { home, keys } = makeHome(first.httpPort, recorded.port);
+    const { code, stderr } = await runCli(candidateArgs, baseEnv(home, keys, { FLAIR_URL: second.url }), "rem candidates with FLAIR_URL");
+    expect(code, stderr).toBe(0);
+    expect(pathsOf(recorded)).toEqual(["POST /"]);
+    expect(pathsOf(first.ops)).toEqual([]);
+    expect(pathsOf(second.ops)).toEqual([]);
+  }, 60_000);
+
   it("without --port the request goes to the configured operations port", async () => {
     const first = await startInstance();
     const second = await startInstance();
@@ -382,17 +438,33 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
 });
 
 describe("flair#3669 — rem promote with an answer that names no memory", () => {
-  it("exits 1 and says the candidate can be looked at with flair rem candidates", async () => {
-    const only = await startInstance(() => ({}));
-    const { home, keys } = makeHome(only.httpPort, only.opsPort);
-    const { code, stderr } = await runCli(
-      ["rem", "promote", "c-1", "--rationale", "because", "--to", "memory"],
-      baseEnv(home, keys),
-      "rem promote without a memoryId",
-    );
-    expect(code).toBe(1);
-    expect(stderr).toContain("the server's answer named no memory");
-    expect(stderr).toContain("flair rem candidates");
-    expect(pathsOf(only.http)).toEqual(["POST /PromoteMemoryCandidate"]);
+  const promoteArgs = ["rem", "promote", "c-1", "--rationale", "because", "--to", "memory"];
+  for (const typed of [false, true]) {
+    it(`${typed ? "with" : "without"} --port: exits 1, prints no success, and says how to check the candidate's status`, async () => {
+      const first = await startInstance(() => ({}));
+      const second = await startInstance(() => ({}));
+      const { home, keys } = makeHome(first.httpPort, first.opsPort);
+      const { code, stdout, stderr } = await runCli(
+        typed ? [...promoteArgs, "--port", String(second.httpPort)] : promoteArgs,
+        baseEnv(home, keys),
+        "rem promote without a memoryId",
+      );
+      expect(code).toBe(1);
+      expect(stdout).toBe("");
+      expect(stderr).toContain("the server's answer named no memory");
+      expect(stderr).toContain("flair rem candidates --agent <id> --status");
+      const [asked, other] = typed ? [second, first] : [first, second];
+      expect(pathsOf(asked.http)).toEqual(["POST /PromoteMemoryCandidate"]);
+      expect(pathsOf(other.http)).toEqual([]);
+    }, 60_000);
+  }
+
+  it("with --port and a memory in the answer it exits 0 and names that memory", async () => {
+    const first = await startInstance();
+    const second = await startInstance();
+    const { home, keys } = makeHome(first.httpPort);
+    const { code, stdout, stderr } = await runCli([...promoteArgs, "--port", String(second.httpPort)], baseEnv(home, keys), "rem promote with --port");
+    expect(code, stderr).toBe(0);
+    expect(stdout).toContain("Wrote Memory memory-1");
   }, 60_000);
 });

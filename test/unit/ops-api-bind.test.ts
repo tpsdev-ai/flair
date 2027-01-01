@@ -336,6 +336,21 @@ describe("ops-bind persistence in ~/.flair/config.yaml (flair#863)", () => {
     expect(readOpsPortFromConfig(cfg)).toBe(19925);
   });
 
+  test("reads opsPort as YAML, and by its line in a file that is not YAML (flair#3669)", () => {
+    for (const [text, port] of [
+      ["{port: 19926, opsPort: 29925}\n", 29925],
+      ['port: 19926\nopsPort: "29925"\n', 29925],
+      ["# opsPort: 1\nport: 19926\nopsPort : 29925\n", 29925],
+      ["port: 19926\nother:\n  opsPort: 29925\n", null],
+      ["port: 19926\nopsPort: 70000\n", null],
+      ["port: 19926\nopsPort: 29925\nbroken: [\n", 29925],
+      ["port: 19926\n", null],
+    ] as const) {
+      writeFileSync(cfg, text);
+      expect(readOpsPortFromConfig(cfg), text).toBe(port);
+    }
+  });
+
   test("reads a quoted value and ignores a key that merely ends in opsBind", () => {
     writeFileSync(cfg, '# Flair configuration\nport: 19926\nnotOpsBind: 9.9.9.9\nopsBind: "10.0.0.7"\n');
     expect(readOpsBindFromConfig(cfg)).toBe("10.0.0.7");
