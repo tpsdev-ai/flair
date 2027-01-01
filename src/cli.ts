@@ -1143,15 +1143,32 @@ function configPath(): string {
  * user actually wrote, regardless of quoting or surrounding comments.
  */
 function readPortFromConfig(path: string = configPath()): number | null {
+  return readPortsFromConfig(path).port;
+}
+
+/**
+ * `port` and `opsPort` of ~/.flair/config.yaml from ONE read of the file, so
+ * that the two belong together even when the file is replaced meanwhile
+ * (flair#3669). If YAML parsing fails, the legacy `opsPort:` line match is
+ * tried for an unquoted numeric value, so that `writeConfig` can preserve a
+ * recognized port.
+ */
+function readPortsFromConfig(path: string = configPath()): { port: number | null; opsPort: number | null } {
+  let text: string;
   try {
-    if (existsSync(path)) {
-      const parsed = parseYaml(readFileSync(path, "utf-8"));
-      if (parsed && typeof parsed === "object") {
-        return harperPortValue((parsed as Record<string, any>).port);
-      }
+    if (!existsSync(path)) return { port: null, opsPort: null };
+    text = readFileSync(path, "utf-8");
+  } catch {
+    return { port: null, opsPort: null };
+  }
+  try {
+    const parsed = parseYaml(text);
+    if (parsed && typeof parsed === "object") {
+      const { port, opsPort } = parsed as Record<string, any>;
+      return { port: harperPortValue(port), opsPort: harperPortValue(opsPort) };
     }
-  } catch { /* ignore */ }
-  return null;
+  } catch { /* not YAML: look for the line */ }
+  return { port: null, opsPort: harperPortValue(text.match(/^\s*opsPort:\s*(\d+)/m)?.[1]) };
 }
 
 // ─── Harper's own config: where an instance's port actually lives (flair#914) ─
@@ -1294,25 +1311,9 @@ export function readHttpBindFromConfig(path: string = configPath()): string | nu
   return null;
 }
 
-/**
- * Read the persisted ops-API port from ~/.flair/config.yaml (flair#863): parsed
- * as YAML, as `readPortFromConfig` reads the HTTP port recorded with it
- * (flair#3669). In a file that is not valid YAML its line is still found, so
- * that `writeConfig` keeps the port.
- */
+/** Read the persisted ops-API port from ~/.flair/config.yaml (flair#863), as `readPortsFromConfig` finds it. */
 function readOpsPortFromConfig(path: string = configPath()): number | null {
-  let text: string;
-  try {
-    if (!existsSync(path)) return null;
-    text = readFileSync(path, "utf-8");
-  } catch {
-    return null;
-  }
-  try {
-    const parsed = parseYaml(text);
-    if (parsed && typeof parsed === "object") return harperPortValue((parsed as Record<string, any>).opsPort);
-  } catch { /* not YAML: look for the line */ }
-  return harperPortValue(text.match(/^\s*opsPort:\s*(\d+)/m)?.[1]);
+  return readPortsFromConfig(path).opsPort;
 }
 
 /**
@@ -2638,8 +2639,8 @@ function credentialOpsPort(httpPort: number, flags: OpsFlags): number {
   const harper = readHarperConfig(defaultDataDir());
   const harperOps = harperPortValue(harper?.operationsApi?.network?.port);
   if (harperOps !== null && harperPortValue(harper?.http?.port) === httpPort) return harperOps;
-  const configOps = readOpsPortFromConfig();
-  if (configOps !== null && readPortFromConfig() === httpPort) return configOps;
+  const config = readPortsFromConfig();
+  if (config.opsPort !== null && config.port === httpPort) return config.opsPort;
   return httpPort - 1;
 }
 

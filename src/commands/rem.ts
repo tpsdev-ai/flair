@@ -152,7 +152,8 @@ function credentialOpsPort(httpPort: number, flags: { opsPort?: string | number;
  * The base URL a positive `--port` names, `{}` when none was given: the port
  * wins over FLAIR_URL and FLAIR_TARGET, and a value that is not a number above 0
  * counts as not given. With the base, `api()` no longer knows an alternate port
- * and would follow a redirect of a write, so it is told not to follow one.
+ * and can follow a redirect of a short write without another redirect
+ * safeguard, so it is told not to follow one.
  * Spread into the options of the `api()` calls of light, rapid, restorative,
  * promote and reject (flair#3669). `api()` gives the base to `credentialOpsUrl()`
  * for the operations endpoint that the credential guard checks. `candidates`
@@ -1058,7 +1059,7 @@ export function register(program: Command): void {
         if (promoted?.error) throw new Error(promoted.error);
         // flair#3669: without a memory id in the answer, it is not known whether a memory was written.
         if (!promoted?.memoryId) {
-          throw new Error("the server's answer named no memory; check the candidate's status on the same instance with: flair rem candidates --agent <id> --status <pending|promoted>");
+          throw new Error("the server's answer named no memory; on the host that handled the promotion, check the candidate's status with its administrator credential and its operations port: flair rem candidates --agent <id> --status <pending|promoted> --ops-port <ops-port>");
         }
         console.log(escapeTerminalText(`✅ Wrote Memory ${promoted.memoryId} (durability=persistent)`));
         console.log(escapeTerminalText(`✅ Candidate ${candidateId} marked promoted → memory, reviewer=${promoted.reviewerId}`));

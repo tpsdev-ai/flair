@@ -1,7 +1,7 @@
 // rem-port-3669.test.ts — flair#3669.
 //
-// `flair rem light|rapid|restorative|promote|reject` accept `--port` and ignored
-// it; `candidates` could take the operations port recorded for another HTTP
+// `flair rem light|rapid|restorative|promote|reject` accept `--port`, and their
+// API calls ignored it; `candidates` could take the operations port recorded for another HTTP
 // port. The cases here run the built CLI against stand-in instances,
 // each an HTTP stub and an ops stub behind a Harper-shaped front, so the
 // requests land where the test can see them: what arrived at the instance
@@ -288,7 +288,8 @@ describe("flair#3669 — rem uses the port that --port names", () => {
         const { home, keys } = makeHome(second.httpPort);
         const { code, stderr } = await runCli(
           [...c.args, "--port", String(second.httpPort)],
-          baseEnv(home, keys, { FLAIR_AGENT_ID: AGENT_ID }),
+          // With a deadline this short every request uses the ordinary fetch, which follows a redirect unless told not to.
+          baseEnv(home, keys, { FLAIR_AGENT_ID: AGENT_ID, FLAIR_REM_REQUEST_TIMEOUT_MS: "10000", FLAIR_REQUEST_TIMEOUT_MS: "10000" }),
           `${c.name} with --port and a redirect of ${redirected}`,
         );
         expect(pathsOf(elsewhere), `${c.name} stderr: ${stderr}`).toEqual([]);
@@ -425,6 +426,41 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     expect(pathsOf(first.http)).toEqual([]);
   }, 60_000);
 
+  for (const start of [0, 1]) {
+    it(`with a config file that is replaced after every read, the operations port of another record is never used (${start === 0 ? "the other record first" : "this record first"})`, async () => {
+      const first = await startInstance();
+      const second = await startInstance();
+      const recorded = await startStub(defaultAnswer);
+      const { home, keys } = makeHome(first.httpPort, first.opsPort);
+      const config = join(home, ".flair", "config.yaml");
+      const records = [`port: ${first.httpPort}\nopsPort: ${first.opsPort}\n`, `port: ${second.httpPort}\nopsPort: ${recorded.port}\n`];
+      writeFileSync(config, records[start]);
+      const preload = join(home, "replace-config.cjs");
+      writeFileSync(preload, `
+        const fs = require("node:fs");
+        const { syncBuiltinESMExports } = require("node:module");
+        const read = fs.readFileSync;
+        const records = ${JSON.stringify(records)};
+        let next = ${1 - start};
+        fs.readFileSync = function (path, ...rest) {
+          const answer = read.call(this, path, ...rest);
+          if (String(path) === ${JSON.stringify(config)}) { fs.writeFileSync(path, records[next]); next = 1 - next; fs.appendFileSync(path + ".reads", "x"); }
+          return answer;
+        };
+        syncBuiltinESMExports();
+      `);
+      const { code, stderr } = await runCli(
+        [...candidateArgs, "--port", String(second.httpPort)],
+        baseEnv(home, keys, { NODE_OPTIONS: `--require=${preload}` }),
+        "rem candidates with a config file that changes",
+      );
+      expect(code, stderr).toBe(0);
+      expect(readFileSync(`${config}.reads`, "utf-8").length).toBeGreaterThan(0);
+      expect(pathsOf(first.ops)).toEqual([]);
+      expect([...pathsOf(second.ops), ...pathsOf(recorded)]).toEqual(["POST /"]);
+    }, 60_000);
+  }
+
   it("with FLAIR_OPS_TARGET set it still asks the --port instance, on this machine", async () => {
     const first = await startInstance();
     const second = await startInstance();
@@ -479,10 +515,16 @@ describe("flair#3669 — rem promote with an answer that names no memory", () =>
       expect(code).toBe(1);
       expect(stdout).toBe("");
       expect(stderr).toContain("the server's answer named no memory");
-      expect(stderr).toContain("flair rem candidates --agent <id> --status");
       const [asked, other] = typed ? [second, first] : [first, second];
       expect(pathsOf(asked.http)).toEqual(["POST /PromoteMemoryCandidate"]);
       expect(pathsOf(other.http)).toEqual([]);
+      // The command in the message, with its places filled in, asks the instance that handled the promotion.
+      const command = /flair (rem candidates .*)$/m.exec(stderr)?.[1] ?? "";
+      const filled = command.replace("<id>", AGENT_ID).replace("<pending|promoted>", "pending").replace("<ops-port>", String(asked.opsPort));
+      expect(filled).not.toContain("<");
+      await runCli([...filled.split(" "), "--admin-pass", ADMIN_PASS], baseEnv(home, keys), "the command that the message names");
+      expect(pathsOf(asked.ops)).toEqual(["POST /"]);
+      expect(pathsOf(other.ops)).toEqual([]);
     }, 60_000);
   }
 
