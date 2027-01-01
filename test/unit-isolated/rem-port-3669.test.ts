@@ -18,7 +18,6 @@ import { harperShapedFronts } from "../helpers/harper-shaped-instance.ts";
 import { nodeBin } from "../helpers/node-runtime.js";
 
 const CHILD_DEADLINE_MS = 20_000;
-const CASE_TIMEOUT_MS = 60_000;
 const AGENT_ID = "agent-a";
 const ADMIN_PASS = "fixture-admin-pass";
 const fronts = harperShapedFronts();
@@ -235,7 +234,7 @@ describe("flair#3669 — rem uses the port that --port names", () => {
       expect(pathsOf(second.http), `${c.name} stderr: ${stderr}`).toEqual(c.requests);
       expect(pathsOf(first.http)).toEqual([]);
       expect(pathsOf(first.ops)).toEqual([]);
-    }, CASE_TIMEOUT_MS);
+    }, 60_000);
 
     it(`${c.name} with --port sends nothing to the FLAIR_URL instance either`, async () => {
       const first = await startInstance();
@@ -249,7 +248,7 @@ describe("flair#3669 — rem uses the port that --port names", () => {
       expect(pathsOf(second.http)).toEqual(c.requests);
       expect(pathsOf(first.http)).toEqual([]);
       expect(pathsOf(first.ops)).toEqual([]);
-    }, CASE_TIMEOUT_MS);
+    }, 60_000);
 
     it(`${c.name} without --port sends every request to the configured instance`, async () => {
       const first = await startInstance();
@@ -259,7 +258,7 @@ describe("flair#3669 — rem uses the port that --port names", () => {
       expect(pathsOf(first.http)).toEqual(c.requests);
       expect(pathsOf(second.http)).toEqual([]);
       expect(pathsOf(second.ops)).toEqual([]);
-    }, CASE_TIMEOUT_MS);
+    }, 60_000);
   }
 
   it("rem light with a --port that is not a number sends to the configured instance", async () => {
@@ -267,7 +266,7 @@ describe("flair#3669 — rem uses the port that --port names", () => {
     const { home, keys } = makeHome(first.httpPort);
     await runCli(["rem", "light", "--agent", AGENT_ID, "--port", "not-a-port"], baseEnv(home, keys), "rem light with a non-numeric --port");
     expect(pathsOf(first.http)).toEqual(["POST /MemoryMaintenance", "POST /ConsolidateMemories"]);
-  }, CASE_TIMEOUT_MS);
+  }, 60_000);
 });
 
 describe("flair#3669 — rem candidates takes the instance's operations port", () => {
@@ -286,7 +285,7 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     expect(second.ops.seen[0].hasAuth).toBe(true);
     expect(pathsOf(first.ops)).toEqual([]);
     expect(pathsOf(second.http)).toEqual([]);
-  }, CASE_TIMEOUT_MS);
+  }, 60_000);
 
   it("with --ops-port the request goes to that port", async () => {
     const first = await startInstance();
@@ -301,7 +300,7 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     expect(pathsOf(named)).toEqual(["POST /"]);
     expect(pathsOf(second.ops)).toEqual([]);
     expect(pathsOf(first.ops)).toEqual([]);
-  }, CASE_TIMEOUT_MS);
+  }, 60_000);
 
   it("with FLAIR_OPS_TARGET set it still asks the --port instance, on this machine", async () => {
     const first = await startInstance();
@@ -314,7 +313,7 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     );
     expect(pathsOf(second.ops)).toEqual(["POST /"]);
     expect(pathsOf(first.ops)).toEqual([]);
-  }, CASE_TIMEOUT_MS);
+  }, 60_000);
 
   it("without --port the request goes to the configured operations port", async () => {
     const first = await startInstance();
@@ -323,7 +322,7 @@ describe("flair#3669 — rem candidates takes the instance's operations port", (
     await runCli(candidateArgs, baseEnv(home, keys), "rem candidates without --port");
     expect(pathsOf(first.ops)).toEqual(["POST /"]);
     expect(pathsOf(second.ops)).toEqual([]);
-  }, CASE_TIMEOUT_MS);
+  }, 60_000);
 });
 
 describe("flair#3669 — rem promote with an answer that names no memory", () => {
@@ -339,5 +338,5 @@ describe("flair#3669 — rem promote with an answer that names no memory", () =>
     expect(stderr).toContain("the server's answer named no memory");
     expect(stderr).toContain("flair rem candidates");
     expect(pathsOf(only.http)).toEqual(["POST /PromoteMemoryCandidate"]);
-  }, CASE_TIMEOUT_MS);
+  }, 60_000);
 });
