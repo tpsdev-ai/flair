@@ -2,12 +2,13 @@
  * restore-replace-keeps-promoted-2664.test.ts — `flair restore --replace`
  * against a REAL Harper and the REAL built CLI (issue #2664).
  *
- * A Memory row whose archived copy carries a promotion verdict is not deleted first: a
- * Memory write that sends a verdict is refused with HTTP 403 unless the stored
- * row matches the verdict fields sent (resources/authority-field-guard.ts), so
- * deleting the row first leaves nothing to write back. The row is kept and sent
- * like any other: the server accepts it when the fields match, and a refusal is
- * reported by id. A row without a verdict is deleted and written as before.
+ * A Memory row whose archived copy carries a promotion verdict is not deleted
+ * first. The guard of an ordinary PUT (resources/authority-field-guard.ts)
+ * answers HTTP 403 unless the stored row matches the verdict fields sent, so it
+ * would refuse the row once the stored one is deleted. The row is kept and sent
+ * like any other; the server's other write rules apply to it, too, and restore
+ * reports a refusal by id. A row without a verdict is deleted and written as
+ * before.
  *
  * Stored verdicts are seeded through the operations API, as the other restore
  * tests do. Build prerequisite: `bun run build && bun run build:cli`.
@@ -152,8 +153,8 @@ describe("restore --replace and a Memory that carries a promotion verdict", () =
 
     expect([result.code, result.stderr], result.stdout).toEqual([0, ""]);
     expect(result.stdout).toContain(keptLine(NOT_DELETED, [id]));
-    expect(result.requests).not.toContain(`DELETE /Memory/${id}`);
-    expect(result.requests).toContain(`PUT /Memory/${id}`);
+    // Not deleted, written, and read back.
+    expect(result.requests.filter((request) => request.endsWith(` /Memory/${id}`))).toEqual([`PUT /Memory/${id}`, `GET /Memory/${id}`]);
     expect(await heldVerdict(id)).toEqual(before);
   }, 300_000);
 
@@ -168,17 +169,18 @@ describe("restore --replace and a Memory that carries a promotion verdict", () =
       const row = archive.memories.find((entry: Row) => entry.id === id);
       row.promotedAt = "2025-02-02T00:00:00.000Z";
     });
-    const before = await heldVerdict(id);
+    const before = await storedRow("Memory", id);
+    expect(before?.content).toBe(text);
 
     const result = await restore(archivePath, "--replace");
 
     expect(result.code, result.stdout + result.stderr).toBe(1);
     expect(lines(result.stderr)).toEqual([`Error: Memory ${id} (agent ${agent}): PUT failed (HTTP 403)`]);
     expect(result.requests).not.toContain(`DELETE /Memory/${id}`);
-    expect(await heldVerdict(id)).toEqual(before);
+    expect(await storedRow("Memory", id)).toEqual(before);
   }, 300_000);
 
-  test("an archived row with only one of the four verdict fields is kept, whichever it is; its PUT is refused, and the stored row is unchanged", async () => {
+  test("an archived row with one verdict field that has a value and three that are null is kept, whichever field it is; its PUT is refused, and the stored row is unchanged", async () => {
     const agent = "g-one";
     const idOf = (field: string): string => `m-g-${field}`;
     await seedAgent(agent);
@@ -190,7 +192,9 @@ describe("restore --replace and a Memory that carries a promotion verdict", () =
       for (const row of archive.memories) for (const field of PROMOTION) if (row.id !== idOf(field)) row[field] = null;
     });
     expect([...archived].sort()).toEqual(PROMOTION.map(idOf).sort());
-    const before = await Promise.all(archived.map(heldVerdict));
+    const held = () => Promise.all(archived.map((id) => storedRow("Memory", id)));
+    const before = await held();
+    expect(before.map((row) => row?.id)).toEqual(archived);
 
     const result = await restore(archivePath, "--replace");
 
@@ -198,7 +202,7 @@ describe("restore --replace and a Memory that carries a promotion verdict", () =
     expect(lines(result.stderr).sort()).toEqual(archived.map((id) => `Error: Memory ${id} (agent ${agent}): PUT failed (HTTP 403)`).sort());
     expect(result.stdout).toContain(keptLine(NOT_DELETED, archived));
     expect(result.requests.filter((request) => request.startsWith("DELETE "))).toEqual([]);
-    expect(await Promise.all(archived.map(heldVerdict))).toEqual(before);
+    expect(await held()).toEqual(before);
   }, 300_000);
 });
 
