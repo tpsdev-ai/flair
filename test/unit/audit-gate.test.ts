@@ -25,6 +25,7 @@ import {
   validateAllowlistHistory,
   vendorPinnedNodeProblems,
 } from "../../scripts/audit-gate.mjs";
+import { classifyOverrides } from "../../scripts/lib/check-dep-ages-collect.mjs";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const ALLOWLIST = JSON.parse(
@@ -2325,6 +2326,19 @@ describe("the committed allowlist", () => {
     expect(ALLOWLIST.entries.filter((e) => e.package === "lodash")).toEqual([]);
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
     expect(pkg.overrides.lodash).toBe("^4.18.0");
+  });
+
+  it("pins zod to 4.6.7 in the root override, with no allowlist entry and no override for zod under another package", () => {
+    // n8n-workflow 3.7.3 peers zod ^4.6.7, so bun.lock resolves the root override's
+    // 4.6.7 for it and no zod copy is in the advisory's range. The allowlist's zod
+    // entry and the nested `n8n-workflow > zod` override went with it.
+    expect(ALLOWLIST.entries.filter((e) => e.package === "zod")).toEqual([]);
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
+    expect(pkg.overrides.zod).toBe("4.6.7");
+    const zodRules = classifyOverrides(pkg.overrides)
+      .map((rule) => rule.path)
+      .filter((path) => /^zod(?:@|$)/.test(path.at(-1) ?? ""));
+    expect(zodRules).toEqual([["zod"]]);
   });
 });
 

@@ -40,7 +40,6 @@ const TAR = [
   { key: "openclaw/tar", version: "7.5.22" },
   { key: "openclaw-supported/tar", version: "7.5.22" },
 ];
-const ZOD = [{ key: "zod", version: "4.6.7" }, { key: "n8n-workflow/zod", version: "3.25.67" }];
 /** The 20 tar entries renewed in #3415; each must keep exactly the reviewed expiry. */
 const RENEWED_TAR_GHSAS = [
   "GHSA-25mm-r35j-6hgm", "GHSA-3wwj-8j6r-q339", "GHSA-4pf9-5fpx-xmr6", "GHSA-6wwr-g865-f46r", "GHSA-72fp-85cc-g945",
@@ -64,16 +63,17 @@ const ROSTER: { ghsa: string; package: string; bunCopies: { key: string; version
   { ghsa: "GHSA-g3hv-75wg-m249", package: "minimatch", bunCopies: MINIMATCH },
   { ghsa: "GHSA-c859-jr93-m5j4", package: "minimatch", bunCopies: MINIMATCH },
   ...TAR_GHSAS.map((ghsa) => ({ ghsa, package: "tar", bunCopies: TAR })),
-  { ghsa: "GHSA-mrhx-c7xc-m3w5", package: "zod", bunCopies: ZOD },
 ];
 /**
- * Advisories the pinned observation still reports, whose allowlist entries were retired
- * after the advisory was edited to exclude the copies this lockfile resolves. The replay
- * drops them from the observation for the roster cases, and pins that the gate refuses
- * them as unlisted against the observation as captured.
+ * Advisories the pinned observation still reports, whose allowlist entries were retired because no
+ * copy this lockfile resolves is affected any more: the advisory narrowed (GHSA-c6wh-w8c3-cv3g) or
+ * the dependency moved out of its range (GHSA-mrhx-c7xc-m3w5, after n8n-workflow 3.7.3 took zod
+ * 4.6.7). The replay drops them from the observation for the roster cases, and pins that the gate
+ * refuses them as unlisted against the observation as captured.
  */
 const RETIRED = [
-  { ghsa: "GHSA-c6wh-w8c3-cv3g", package: "glob" },
+  { ghsa: "GHSA-c6wh-w8c3-cv3g", package: "glob", range: "<=14.0.5" },
+  { ghsa: "GHSA-mrhx-c7xc-m3w5", package: "zod", range: "<4.6.6" },
 ];
 /**
  * Committed Bun exceptions whose advisory the pinned observation does not report, because
@@ -189,9 +189,9 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     }
   }
 
-  it("C01 the roster has 32 records, each with source bun", () => {
-    expect(ROSTER.length).toBe(32);
-    expect(new Set(ROSTER.map(identity)).size).toBe(32);
+  it("C01 the roster has 31 records, each with source bun", () => {
+    expect(ROSTER.length).toBe(31);
+    expect(new Set(ROSTER.map(identity)).size).toBe(31);
   });
 
   it("C01 the observation reports exactly the roster's advisories plus the retired ones, with the captured severities and ranges", () => {
@@ -271,8 +271,8 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     const res = replay(ENTRIES, { dropRetired: true });
     console.log("[C01] replay", res.status, summary(res));
     expect(res.status).toBe(0);
-    expect(res.stdout).toContain("  advisories reported: 32 (23 high, 9 moderate)\n");
-    expect(res.stdout).toContain("  allowlisted (justified + dated):  32\n");
+    expect(res.stdout).toContain("  advisories reported: 31 (22 high, 9 moderate)\n");
+    expect(res.stdout).toContain("  allowlisted (justified + dated):  31\n");
     for (const record of ROSTER) expect(res.stdout).toContain(`    - ${record.ghsa}  ${record.package.padEnd(30)} `);
     expect(res.stdout).toContain("PASS —");
   }, CASE_MS);
@@ -282,9 +282,9 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     const res = replay(ENTRIES);
     expect(res.status).toBe(1);
     for (const record of RETIRED) {
-      expect(res.stdout).toContain(`${record.ghsa} in ${record.package} (<=14.0.5) is NOT allowlisted.`);
+      expect(res.stdout).toContain(`${record.ghsa} in ${record.package} (${record.range}) is NOT allowlisted.`);
     }
-    expect(res.stdout).toContain("  1 problem(s) block this build:");
+    expect(res.stdout).toContain(`  ${RETIRED.length} problem(s) block this build:`);
     expect(res.stdout).not.toContain("STALE");
   }, CASE_MS);
 });

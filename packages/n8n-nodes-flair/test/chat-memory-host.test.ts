@@ -6,9 +6,8 @@
  * host's core satisfies. This packs the built node and installs both packages
  * into a scratch prefix, without --legacy-peer-deps, at the declared floor and
  * at a current release. The pack and isolated-install harness follows
- * host-parser.test.ts (pack at lines 180-208, install at 214-228, host env at
- * 79-90); this file reuses that harness and changes the installed versions and
- * the node it drives.
+ * host-parser.test.ts (its beforeAll and hostEnv); this file reuses that harness
+ * and changes the installed versions and the node it drives.
  *
  * The driver constructs the node's memory through supplyData and runs the two
  * calls n8n makes on a Memory port: n8n's saveToMemory calls
@@ -17,9 +16,14 @@
  * packages/@n8n/nodes-langchain/utils/agent-execution/memoryManagement.ts:243-250
  * and :297-307). The Flair endpoint is a local HTTP stub.
  *
- * Pairs: floor @langchain/classic 1.0.0 with @langchain/core 1.0.0, and
- * @langchain/classic 1.0.55 (published 2026-10-22) with @langchain/core 1.3.0
- * (published 2026-10-22). The install passes npm --before at seven days ago, so
+ * Pairs: floor @langchain/classic 1.0.0 with @langchain/core 1.0.0 on
+ * n8n-workflow 1.120.37, and @langchain/classic 1.0.55 (published 2026-10-22)
+ * with @langchain/core 1.3.0 (published 2026-10-22) on n8n-workflow 3.7.3. The
+ * floor pair keeps an n8n 1.x host, whose own n8n-workflow needs zod 3.
+ * Measured 2027-01-02 with the packed node installed into a scratch prefix: the
+ * 1.120.37 host resolves zod 3.25.67 under node_modules/n8n-workflow and zod
+ * 4.6.7 at the root, and the 3.7.3 host resolves zod 4.6.7 at the root with no
+ * nested copy. The install passes npm --before at seven days ago, so
  * npm resolves no REGISTRY package (pinned specs and transitives alike)
  * published inside the bake window, and a pair pinned to a younger release
  * fails to resolve. The two repo-built local tarballs are not registry
@@ -40,15 +44,18 @@ const PACKAGE_DIR = join(import.meta.dir, "..");
 const WORKSPACE_ROOT = join(PACKAGE_DIR, "..", "..");
 const CLIENT_DIR = join(WORKSPACE_ROOT, "packages", "flair-client");
 const N8N_WORKFLOW_VERSION = "1.120.37";
+const NEWER_N8N_WORKFLOW_VERSION = "3.7.3";
 
 interface VersionPair {
   classic: string;
   core: string;
+  /** The `n8n-workflow` the host installs with this pair. */
+  workflow: string;
 }
 
 const PAIRS: VersionPair[] = [
-  { classic: "1.0.0", core: "1.0.0" },
-  { classic: "1.0.55", core: "1.3.0" },
+  { classic: "1.0.0", core: "1.0.0", workflow: N8N_WORKFLOW_VERSION },
+  { classic: "1.0.55", core: "1.3.0", workflow: NEWER_N8N_WORKFLOW_VERSION },
 ];
 
 // The floor install measured 12 s on
@@ -71,7 +78,7 @@ let clientTarball = "";
 let nodeTarball = "";
 const hostPrefixes = new Map<string, string>();
 
-/** Remove inherited npm state; mirror host-parser.test.ts:79-90. */
+/** Remove inherited npm state; mirror hostEnv in host-parser.test.ts. */
 function hostEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of Object.keys(env)) {
@@ -269,7 +276,7 @@ beforeAll(() => {
   const before = new Date(Date.now() - DEPENDENCY_BAKE_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
   for (const pair of PAIRS) {
-    const prefix = join(scratch, `host-classic-${pair.classic}-core-${pair.core}`);
+    const prefix = join(scratch, `host-classic-${pair.classic}-core-${pair.core}-workflow-${pair.workflow}`);
     mkdirSync(prefix);
     run("npm", ["init", "-y"], prefix, INIT_TIMEOUT_MS);
     assertNoAgeExclusion(prefix);
@@ -284,13 +291,13 @@ beforeAll(() => {
         nodeTarball,
         `@langchain/classic@${pair.classic}`,
         `@langchain/core@${pair.core}`,
-        `n8n-workflow@${N8N_WORKFLOW_VERSION}`,
+        `n8n-workflow@${pair.workflow}`,
       ],
       prefix,
       INSTALL_TIMEOUT_MS,
     );
     writeFileSync(join(prefix, "driver.cjs"), DRIVER);
-    hostPrefixes.set(`${pair.classic}+${pair.core}`, prefix);
+    hostPrefixes.set(`${pair.classic}+${pair.core}+${pair.workflow}`, prefix);
   }
 }, SETUP_TIMEOUT_MS);
 
@@ -332,9 +339,9 @@ describe("the host install's npm config cannot exempt packages from the cutoff",
 describe("the built FlairChatMemory through a real host @langchain/classic", () => {
   for (const pair of PAIRS) {
     test(
-      `@langchain/classic ${pair.classic} + @langchain/core ${pair.core}: saveContext writes a turn and loadMemoryVariables reads it back`,
+      `@langchain/classic ${pair.classic} + @langchain/core ${pair.core} with n8n-workflow ${pair.workflow}: saveContext writes a turn and loadMemoryVariables reads it back`,
       () => {
-        const result = invoke(hostPrefixes.get(`${pair.classic}+${pair.core}`)!);
+        const result = invoke(hostPrefixes.get(`${pair.classic}+${pair.core}+${pair.workflow}`)!);
         expect(result.classicVersion).toBe(pair.classic);
         expect(result.coreVersion).toBe(pair.core);
         expect(result.ok).toBe(true);

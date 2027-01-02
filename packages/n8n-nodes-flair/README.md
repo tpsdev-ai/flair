@@ -29,20 +29,21 @@ The declared LangChain peer ranges apply to two nodes:
 
 Both tests pack the built node and install it with its host packages in a scratch prefix (no workspace overrides). The chat-memory test installs `@langchain/classic`, `@langchain/core` and `n8n-workflow` without `--legacy-peer-deps`, builds the memory through the node's `supplyData`, then runs `saveContext` and `loadMemoryVariables` against a stub Flair endpoint:
 
-| `@langchain/classic` | `@langchain/core` | Save + load |
-| --- | --- | --- |
-| 1.0.0 | 1.0.0 | passed |
-| 1.0.55 | 1.3.0 | passed |
+| `@langchain/classic` | `@langchain/core` | `n8n-workflow` | Save + load |
+| --- | --- | --- | --- |
+| 1.0.0 | 1.0.0 | 1.120.37 | passed |
+| 1.0.55 | 1.3.0 | 3.7.3 | passed |
 
 The search test invokes the tool through the installed parser:
 
-| `@langchain/core` | Valid `{ query }` | Non-string `query` |
-| --- | --- | --- |
-| 0.3.0 | accepted | rejected |
-| 0.3.57 | accepted | rejected |
-| 0.3.68 | accepted | rejected |
-| 1.1.0 | accepted | rejected |
-| 1.3.0 | accepted | rejected |
+| `@langchain/core` | `n8n-workflow` | Valid `{ query }` | Non-string `query` |
+| --- | --- | --- | --- |
+| 0.3.0 | 1.120.37 | accepted | rejected |
+| 0.3.57 | 1.120.37 | accepted | rejected |
+| 0.3.68 | 1.120.37 | accepted | rejected |
+| 1.1.0 | 1.120.37 | accepted | rejected |
+| 1.3.0 | 1.120.37 | accepted | rejected |
+| 1.3.0 | 3.7.3 | accepted | rejected |
 
 `@langchain/core` resolved by n8n releases measured: 1.119.0, 1.120.0, 1.121.0 and 1.122.0 resolve 0.3.68; 1.123.0 and 2.0.0 resolve 1.1.0; 2.16.0 resolves 1.1.34.
 
