@@ -140,6 +140,10 @@ describe("flair#3695 — restore repeats a Memory write refused with memory_prov
     const archive = JSON.parse(readFileSync(archivePath, "utf8"));
     const archived = archive.memories.find((row: any) => row.id === MEMORY_ID);
     archived.content = RESTORED_TEXT;
+    // The re-embedding job of the server's start may have given the seeded row a vector
+    // before the backup. A PUT that carries a vector makes no provider call to delay.
+    delete archived.embedding;
+    delete archived.embeddingModel;
     if (typeof archived.contentHash === "string") archived.contentHash = createHash("sha256").update(RESTORED_TEXT, "utf8").digest("hex");
     const text = `${JSON.stringify(archive, null, 2)}\n`;
     writeFileSync(archivePath, text);
