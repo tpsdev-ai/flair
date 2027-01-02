@@ -77,13 +77,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> validate.js",
-      "reason": "bun.lock records harper's bundled copy as harper/validate.js 0.13.1, pulled only by harper's exact 0.13.1. No fixed release exists: npm's latest validate.js is 0.13.1 (published 2019-06-15), inside the affected range (<=0.13.1). Re-read 2027-01-02: harper 5.4.6, npm's latest on that date, still bundles validate.js 0.13.1.",
+      "reason": "bun.lock records harper's bundled copy as harper/validate.js 0.13.1, pulled only by harper's exact 0.13.1. No fixed release exists: npm's latest validate.js is 0.13.1 (published 2019-06-15), inside the affected range (<=0.13.1). Re-read 2027-01-02: bun.lock records harper's bundled copy as harper/validate.js 0.13.1.",
       "added": "2026-07-27",
       "expires": "2027-03-02",
       "removeWhen": "validate.js publishes a fixed release AND harper picks it up, or flair stops depending on harper. The gate flags the first half automatically.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles validate.js 0.13.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings validate.js 0.13.1; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -105,7 +105,7 @@
       "removeWhen": "validate.js publishes a fixed release AND harper picks it up, or flair stops depending on harper. The gate flags the first half automatically.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles validate.js 0.13.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings validate.js 0.13.1; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -130,7 +130,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves every fast-uri copy outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles fast-uri 3.1.0 and 4.2.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings fast-uri 3.1.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -155,7 +155,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves every fast-uri copy outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles fast-uri 3.1.0 and 4.2.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings fast-uri 3.1.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -180,7 +180,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves every fast-uri copy outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles fast-uri 3.1.0 and 4.2.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings fast-uri 3.1.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -205,7 +205,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves every fast-uri copy outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles fast-uri 3.1.0 and 4.2.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings fast-uri 3.1.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -230,7 +230,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves every fast-uri copy outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles fast-uri 3.1.0 and 4.2.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings fast-uri 3.1.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -255,7 +255,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves every fast-uri copy outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles fast-uri 3.1.0 and 4.2.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings fast-uri 3.1.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -280,7 +280,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves every fast-uri copy outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles fast-uri 3.1.0 and 4.2.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings fast-uri 3.1.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -305,7 +305,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves every fast-uri copy outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles fast-uri 3.1.0 and 4.2.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings fast-uri 3.1.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -378,7 +378,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves brace-expansion outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles brace-expansion 5.0.4, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings brace-expansion 5.0.4; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -400,7 +400,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves brace-expansion outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles brace-expansion 5.0.4, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings brace-expansion 5.0.4; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -422,7 +422,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves brace-expansion outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles brace-expansion 5.0.4, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings brace-expansion 5.0.4; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -444,7 +444,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves brace-expansion outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles brace-expansion 5.0.4, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings brace-expansion 5.0.4; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -466,7 +466,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves brace-expansion outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles brace-expansion 5.0.4, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings brace-expansion 5.0.4; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -504,7 +504,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves find-my-way >=9.6.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles find-my-way 9.6.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings find-my-way 9.6.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -542,7 +542,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves picomatch outside this advisory's affected range, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles picomatch 2.3.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings picomatch 2.3.1; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -563,7 +563,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> stream-json",
-      "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<=3.4.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1. Re-read 2027-01-02: harper 5.4.6, npm's latest on that date, still bundles stream-json 1.9.1.",
+      "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<=3.4.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1. Re-read 2027-01-02: bun.lock records harper's bundled copy as harper/stream-json 1.9.1.",
       "added": "2026-09-04",
       "expires": "2027-03-02",
       "removeWhen": "A dependency PR moves bun.lock's stream-json to a patched 3.x release with harper's bulk loader tested, or flair moves to a harper release that declares a patched stream-json, or flair stops depending on harper."
@@ -600,7 +600,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> stream-json",
-      "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<3.6.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1. Re-read 2027-01-02: harper 5.4.6, npm's latest on that date, still bundles stream-json 1.9.1.",
+      "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<3.6.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1. Re-read 2027-01-02: bun.lock records harper's bundled copy as harper/stream-json 1.9.1.",
       "added": "2026-10-06",
       "expires": "2027-03-02",
       "removeWhen": "A dependency PR moves bun.lock's stream-json to a patched 3.x release with harper's bulk loader tested, or flair moves to a harper release that declares a patched stream-json, or flair stops depending on harper."
@@ -637,7 +637,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> stream-json",
-      "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<=3.5.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1. Re-read 2027-01-02: harper 5.4.6, npm's latest on that date, still bundles stream-json 1.9.1.",
+      "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<=3.5.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1. Re-read 2027-01-02: bun.lock records harper's bundled copy as harper/stream-json 1.9.1.",
       "added": "2026-10-06",
       "expires": "2027-03-02",
       "removeWhen": "A dependency PR moves bun.lock's stream-json to a patched 3.x release with harper's bulk loader tested, or flair moves to a harper release that declares a patched stream-json, or flair stops depending on harper."
@@ -675,7 +675,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -805,7 +805,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -827,7 +827,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -849,7 +849,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -871,7 +871,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -893,7 +893,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -1014,9 +1014,9 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
-      "reason": "Added 2026-11-01. bun.lock resolves glob 13.0.6, pulled by harper's @fastify/static 9.3.0 (^13.0.0) and by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair. 13.0.6 is in this advisory's affected range (>=9.0.0 <=14.0.1). Patched releases exist (14.0.2 and 14.0.3, published 2026-10-27 and 2026-10-28, inside the 7-day bake window), and a root override could move bun.lock's copy to one, but 14.x is outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob. Re-checked 2026-11-17: bun.lock still resolves glob 13.0.6. Re-read 2027-01-02: harper 5.4.6, npm's latest on that date, still bundles glob 13.0.6.",
+      "reason": "Added 2026-11-01. bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static 10.1.12 (^14.0.0). 13.0.6 is in this advisory's affected range (>=9.0.0 <=14.0.1). Patched releases exist (14.0.2 and 14.0.3, published 2026-10-27 and 2026-10-28, inside the 7-day bake window), and a root override could move bun.lock's copy to one, but 14.x is outside pi-coding-agent's exact pin. Deferred to a separate, test-gated dependency PR. flair does not import glob. Re-checked 2026-11-17: bun.lock still resolves glob 13.0.6. Re-read 2027-01-02: bun.lock resolves glob 13.0.6 from @earendil-works/pi-coding-agent 0.84.2 and glob 14.0.9 from harper's @fastify/static 10.1.12; @earendil-works/pi-coding-agent 1.12.0, npm's latest, declares no glob dependency.",
       "added": "2026-11-01",
-      "expires": "2027-03-02",
+      "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's glob to a release outside this advisory's affected range with its dependents tested, or every bun.lock dependent declares a patched glob range."
     },
     {
@@ -1071,9 +1071,9 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
-      "reason": "Added 2026-12-01, re-read 2026-12-26. bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static (10.1.12 in bun.lock, ^14.0.0). 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5); 14.0.9 is not. 13.0.7, the newest 13.x release on 2026-12-01, is in the range too. Patched releases exist (14.0.6 and later), and a root override could move the 13.0.6 copy to one, but those are outside pi-coding-agent's exact pin. Deferred to a separate, test-gated dependency PR. flair does not import glob. Re-read 2027-01-02: harper 5.4.6, npm's latest on that date, still bundles glob 13.0.6.",
+      "reason": "Added 2026-12-01, re-read 2026-12-26. bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static (10.1.12 in bun.lock, ^14.0.0). 13.0.6 is in this advisory's affected range (>=13.0.5 <=14.0.5); 14.0.9 is not. 13.0.7, the newest 13.x release on 2026-12-01, is in the range too. Patched releases exist (14.0.6 and later), and a root override could move the 13.0.6 copy to one, but those are outside pi-coding-agent's exact pin. Deferred to a separate, test-gated dependency PR. flair does not import glob. Re-read 2027-01-02: bun.lock resolves glob 13.0.6 from @earendil-works/pi-coding-agent 0.84.2 and glob 14.0.9 from harper's @fastify/static 10.1.12; @earendil-works/pi-coding-agent 1.12.0, npm's latest, declares no glob dependency.",
       "added": "2026-12-01",
-      "expires": "2027-03-02",
+      "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's glob to a release outside this advisory's affected range with its dependents tested, or every bun.lock dependent declares a patched glob range."
     },
     {
@@ -1110,7 +1110,7 @@
       "hoistedNode": "node_modules/ws",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still resolves ws 8.22.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings ws 8.22.1; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -1143,7 +1143,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> minimatch; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> minimatch; harper -> @fastify/static -> glob -> minimatch",
-      "reason": "Added 2026-11-01. bun.lock resolves minimatch 10.2.6, pulled by openclaw 2026.9.6 (exactly 10.2.6; openclaw is a peer and devDependency of @tpsdev-ai/openclaw-flair), and 10.2.5, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 10.2.5) and by glob 13.0.6 (^10.2.2). Both are in this advisory's affected range (<11.0.1). Patched releases exist (11.0.1 to 11.0.3, published 2026-10-27 and 2026-10-28, inside the 7-day bake window), and a root override could move bun.lock's copies to one, but 11.x is outside every dependent's declared range. Deferred to a separate, test-gated dependency PR. flair does not import minimatch. Re-checked 2026-11-17: bun.lock still resolves the same minimatch 10.2.6 and 10.2.5 copies. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves minimatch 10.2.6 in an npm install.",
+      "reason": "Added 2026-11-01. bun.lock resolves minimatch 10.2.6, pulled by openclaw 2026.9.6 (exactly 10.2.6; openclaw is a peer and devDependency of @tpsdev-ai/openclaw-flair), and 10.2.5, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 10.2.5) and by glob 13.0.6 (^10.2.2). Both are in this advisory's affected range (<11.0.1). Patched releases exist (11.0.1 to 11.0.3, published 2026-10-27 and 2026-10-28, inside the 7-day bake window), and a root override could move bun.lock's copies to one, but 11.x is outside every dependent's declared range. Deferred to a separate, test-gated dependency PR. flair does not import minimatch. Re-checked 2026-11-17: bun.lock still resolves the same minimatch 10.2.6 and 10.2.5 copies. Re-read 2027-01-02: bun.lock resolves minimatch 10.2.6 for openclaw 2026.9.6, 10.2.5 under @earendil-works/pi-coding-agent 0.84.2 and glob 13.0.6, and 11.0.25 under harper's glob 14.0.9.",
       "added": "2026-11-01",
       "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's minimatch copies to a release outside this advisory's affected range with their dependents tested, or every bun.lock dependent declares a patched minimatch range."
@@ -1208,7 +1208,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> minimatch; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> minimatch; harper -> @fastify/static -> glob -> minimatch",
-      "reason": "bun.lock resolves minimatch 10.2.6, pulled by openclaw 2026.9.6 (minimatch 10.2.6), and minimatch 10.2.5, pulled by @earendil-works/pi-coding-agent 0.84.2 (minimatch 10.2.5) and glob 13.0.6 (^10.2.2). Both are in this advisory's affected range (>=7.4.0 <=11.0.7). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves minimatch 10.2.6 in an npm install.",
+      "reason": "bun.lock resolves minimatch 10.2.6, pulled by openclaw 2026.9.6 (minimatch 10.2.6), and minimatch 10.2.5, pulled by @earendil-works/pi-coding-agent 0.84.2 (minimatch 10.2.5) and glob 13.0.6 (^10.2.2). Both are in this advisory's affected range (>=7.4.0 <=11.0.7). Re-read 2027-01-02: bun.lock resolves minimatch 10.2.6 for openclaw 2026.9.6, 10.2.5 under @earendil-works/pi-coding-agent 0.84.2 and glob 13.0.6, and 11.0.25 under harper's glob 14.0.9.",
       "added": "2026-12-01",
       "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's minimatch copies outside this advisory's affected range with their dependents tested, or the bun.lock dependents declare a patched minimatch range."
@@ -1262,7 +1262,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -1284,7 +1284,7 @@
       "removeWhen": "flair moves to a harper release whose installed tree resolves node-forge >=1.4.1, whether pinned by its npm-shrinkwrap or shipped in its bundle; or flair stops depending on harper. harper 5.3.1 pins, and harper 5.3.5 bundles, node-forge 1.4.0.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -1445,13 +1445,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-01",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1473,7 +1473,7 @@
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range, or the flair-bench consumer install no longer reports this advisory",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1506,13 +1506,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.5 <8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.5 <8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1534,7 +1534,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1567,13 +1567,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.5 <8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.5 <8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1595,7 +1595,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1628,13 +1628,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1656,7 +1656,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1689,13 +1689,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1717,7 +1717,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1750,13 +1750,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.2). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.2). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1778,7 +1778,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1811,13 +1811,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6). flair's own copy is 8.2.2, outside this advisory's affected range (<8.0.0). The only fix is tar 8, which openclaw 2026.9.6 and cmake-js 8.0.0 cannot run: both callers pipe into the return value, and tar 8 requires input (which can be a readable stream) or file and returns a promise, so openclaw's worker-bundle list fails with \"list needs input, or file and fs\" and cmake-js's downloader extract fails with \"extract needs input or file\". These copies are not on flair's own extract paths. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6). flair's own copy is 8.2.2, outside this advisory's affected range (<8.0.0). The only fix is tar 8, which openclaw 2026.9.6 and cmake-js 8.0.0 cannot run: both callers pipe into the return value, and tar 8 requires input (which can be a readable stream) or file and returns a promise, so openclaw's worker-bundle list fails with \"list needs input, or file and fs\" and cmake-js's downloader extract fails with \"extract needs input or file\". These copies are not on flair's own extract paths. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-05",
       "expires": "2027-02-16",
       "removeWhen": "openclaw and cmake-js release versions that run on tar 8",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1839,7 +1839,7 @@
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range, or the flair-bench consumer install no longer reports this advisory",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1872,13 +1872,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6). flair's own copy is 8.2.2, outside this advisory's affected range (<8.0.0). The only fix is tar 8, which openclaw 2026.9.6 and cmake-js 8.0.0 cannot run: both callers pipe into the return value, and tar 8 requires input (which can be a readable stream) or file and returns a promise, so openclaw's worker-bundle list fails with \"list needs input, or file and fs\" and cmake-js's downloader extract fails with \"extract needs input or file\". These copies are not on flair's own extract paths. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6). flair's own copy is 8.2.2, outside this advisory's affected range (<8.0.0). The only fix is tar 8, which openclaw 2026.9.6 and cmake-js 8.0.0 cannot run: both callers pipe into the return value, and tar 8 requires input (which can be a readable stream) or file and returns a promise, so openclaw's worker-bundle list fails with \"list needs input, or file and fs\" and cmake-js's downloader extract fails with \"extract needs input or file\". These copies are not on flair's own extract paths. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-07",
       "expires": "2027-02-16",
       "removeWhen": "openclaw and cmake-js release versions that run on tar 8",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1900,7 +1900,7 @@
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range, or the flair-bench consumer install no longer reports this advisory",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1933,13 +1933,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6). flair's own copy is 8.2.2, outside this advisory's affected range (<8.0.0). The only fix is tar 8, which openclaw 2026.9.6 and cmake-js 8.0.0 cannot run: both callers pipe into the return value, and tar 8 requires input (which can be a readable stream) or file and returns a promise, so openclaw's worker-bundle list fails with \"list needs input, or file and fs\" and cmake-js's downloader extract fails with \"extract needs input or file\". These copies are not on flair's own extract paths. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin) and for cmake-js 8.0.0 (^7.5.6). flair's own copy is 8.2.2, outside this advisory's affected range (<8.0.0). The only fix is tar 8, which openclaw 2026.9.6 and cmake-js 8.0.0 cannot run: both callers pipe into the return value, and tar 8 requires input (which can be a readable stream) or file and returns a promise, so openclaw's worker-bundle list fails with \"list needs input, or file and fs\" and cmake-js's downloader extract fails with \"extract needs input or file\". These copies are not on flair's own extract paths. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-07",
       "expires": "2027-02-16",
       "removeWhen": "openclaw and cmake-js release versions that run on tar 8",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1961,7 +1961,7 @@
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range, or the flair-bench consumer install no longer reports this advisory",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1994,13 +1994,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.22 <8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2022,7 +2022,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2055,13 +2055,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2083,7 +2083,7 @@
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range, or the flair-bench consumer install no longer reports this advisory",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2116,13 +2116,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2144,7 +2144,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2177,13 +2177,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2205,7 +2205,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2238,13 +2238,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2266,7 +2266,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2299,13 +2299,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.5 <8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.5 <8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2327,7 +2327,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2360,13 +2360,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2388,7 +2388,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2421,13 +2421,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2449,7 +2449,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2482,7 +2482,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.0.0 <8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.0.0 <8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -2531,13 +2531,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.0.0 <7.5.24). For this advisory cmake-js's ^7.5.6 already admits the patched 7.5.24, so a lockfile refresh could move that copy; openclaw 2026.9.6 still pins 7.5.22. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.0.0 <7.5.24). For this advisory cmake-js's ^7.5.6 already admits the patched 7.5.24, so a lockfile refresh could move that copy; openclaw 2026.9.6 still pins 7.5.22. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2570,13 +2570,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2598,7 +2598,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2631,13 +2631,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.0 <8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (>=7.5.0 <8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2659,7 +2659,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2692,13 +2692,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2720,7 +2720,7 @@
       "removeWhen": "the flair-bench consumer install resolves tar outside this advisory's affected range",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2753,13 +2753,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. 7.5.22 is in this advisory's affected range (<8.0.0). Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-02",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "openclaw 2026.12.27 still resolves tar 7.5.22, which this advisory affects; the fix is an openclaw release that updates it.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2781,7 +2781,7 @@
       "removeWhen": "a node-llama-cpp release's dependency tree resolves tar outside this advisory's affected range, or the flair-bench consumer install no longer reports this advisory",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "node-llama-cpp 3.22.5 still resolves tar 7.5.24, which this advisory affects; the fix is a node-llama-cpp release that updates it.",
+        "reason": "On 2027-01-02 node-llama-cpp 3.22.5, npm's latest, still brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2807,15 +2807,9 @@
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/n8n-nodes-flair -> n8n-workflow -> zod",
       "added": "2026-12-03",
-      "expires": "2027-03-02",
-      "reason": "Dev-only. The n8n package declares n8n-workflow 1.120.37 as a devDependency for its build and tests, and the two host tests install the same version into a scratch prefix; the published package ships dist/ and declares n8n-workflow as a peer, so the user's n8n supplies its own copy and this one does not reach users. n8n-workflow 1.120.37 needs zod 3.25.x: the nested override gives it its own zod 3.25.67, below the fixed 4.6.6, while the root override keeps every other zod, including the n8n package's own zod dependency, at 4.6.7. Introduced when flair#3226 moved n8n-workflow to 1.120.37 under a nested override. The expiry is the longest the 60-day high-severity cap permits; GHSA-mrhx-c7xc-m3w5 affects zod before 4.6.6. Re-read 2027-01-02: n8n-workflow 1.120.37, the version bun.lock resolves, still requires zod 3.25.67.",
-      "removeWhen": "an n8n-workflow release that loads under zod 4.6.6 or later is taken, or the n8n package stops depending on n8n-workflow at build and test time",
-      "overCapApproval": {
-        "approvedBy": "tps-flint",
-        "reason": "bun.lock still resolves n8n-workflow's nested zod 3.25.67, which this advisory affects; the fix is an n8n-workflow release that loads under zod 4.6.6 or later.",
-        "approvedOn": "2027-01-02",
-        "expires": "2027-03-02"
-      }
+      "expires": "2027-02-01",
+      "reason": "Dev-only. The n8n package declares n8n-workflow 1.120.37 as a devDependency for its build and tests, and the two host tests install the same version into a scratch prefix; the published package ships dist/ and declares n8n-workflow as a peer, so the user's n8n supplies its own copy and this one does not reach users. n8n-workflow 1.120.37 needs zod 3.25.x: the nested override gives it its own zod 3.25.67, below the fixed 4.6.6, while the root override keeps every other zod, including the n8n package's own zod dependency, at 4.6.7. Introduced when flair#3226 moved n8n-workflow to 1.120.37 under a nested override. The expiry is the longest the 60-day high-severity cap permits; GHSA-mrhx-c7xc-m3w5 affects zod before 4.6.6.",
+      "removeWhen": "an n8n-workflow release that loads under zod 4.6.6 or later is taken, or the n8n package stops depending on n8n-workflow at build and test time"
     },
     {
       "ghsa": "GHSA-rfgr-cjwv-66j6",
@@ -2849,13 +2843,13 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> papaparse",
-      "reason": "Added 2026-12-21. bun.lock's only papaparse row is harper's bundled copy, harper/papaparse 5.7.0: harper 5.4.6, the version flair pins (package.json:69), declares papaparse exactly 5.7.0 and lists it in its bundleDependencies. 5.7.0 is inside this advisory's affected range (<5.7.1); the fixed release 5.7.1 was published 2026-11-11. bun.lock resolves through this repository's root overrides, so its copy is remediable here: a lockfile-only Bun resolution with an exact papaparse 5.7.1 root override records harper/papaparse 5.7.1 (checked 2026-12-21). Deferred to a separate, test-gated dependency PR because harper's own code loads it (dist/dataLayer/bulkLoad.js:54 and dist/utility/common_utils.js:104 in harper 5.4.6). flair does not import papaparse. Re-read 2027-01-02: harper 5.4.6, npm's latest on that date, still bundles papaparse 5.7.0.",
+      "reason": "Added 2026-12-21. bun.lock's only papaparse row is harper's bundled copy, harper/papaparse 5.7.0: harper 5.4.6, the version flair pins (package.json:69), declares papaparse exactly 5.7.0 and lists it in its bundleDependencies. 5.7.0 is inside this advisory's affected range (<5.7.1); the fixed release 5.7.1 was published 2026-11-11. bun.lock resolves through this repository's root overrides, so its copy is remediable here: a lockfile-only Bun resolution with an exact papaparse 5.7.1 root override records harper/papaparse 5.7.1 (checked 2026-12-21). Deferred to a separate, test-gated dependency PR because harper's own code loads it (dist/dataLayer/bulkLoad.js:54 and dist/utility/common_utils.js:104 in harper 5.4.6). flair does not import papaparse. Re-read 2027-01-02: bun.lock's only papaparse row is harper/papaparse 5.7.0.",
       "added": "2026-12-21",
-      "expires": "2027-03-02",
+      "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's harper/papaparse to 5.7.1 or later with harper's papaparse callers tested, or flair moves to a harper release whose bundled papaparse is 5.7.1 or later, or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles papaparse 5.7.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings papaparse 5.7.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -2877,7 +2871,7 @@
       "removeWhen": "flair moves to a harper release whose bundled papaparse is 5.7.1 or later; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles papaparse 5.7.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings papaparse 5.7.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -2931,7 +2925,7 @@
       "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.6 or later; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -2969,7 +2963,7 @@
       "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3087,7 +3081,7 @@
       "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3125,7 +3119,7 @@
       "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3147,7 +3141,7 @@
       "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.5 or later; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3185,7 +3179,7 @@
       "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.5.0 or later; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3207,7 +3201,7 @@
       "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.6 or later; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3261,7 +3255,7 @@
       "removeWhen": "flair moves to a harper release whose bundled node-forge is 1.4.6 or later; or flair stops depending on harper.",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still bundles node-forge 1.4.0, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings node-forge 1.4.0; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3294,7 +3288,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-29. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<8.1.1); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-29. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<8.1.1); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-29",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3343,7 +3337,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-29. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.1.2); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-29. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.1.2); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-29",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3392,7 +3386,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-29. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.1.5); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-29. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.1.5); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-29",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3441,7 +3435,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-29. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (>=7.0.0 <8.1.4); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-29. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (>=7.0.0 <8.1.4); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-29",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3490,7 +3484,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.3); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.3); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-30",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3539,7 +3533,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.4); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.4); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-30",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3588,7 +3582,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.4); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.4); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-30",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3637,7 +3631,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.4); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.4); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-30",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3686,7 +3680,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.2); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.0.2); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-30",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3735,7 +3729,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (>=6.1.9 <8.0.0); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (>=6.1.9 <8.0.0); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-30",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3784,7 +3778,7 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "@tpsdev-ai/openclaw-flair -> openclaw -> tar; @tpsdev-ai/flair-bench -> node-llama-cpp -> cmake-js -> tar",
-      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.2.0); 8.2.2 is not. Re-read 2027-01-02: openclaw 2026.12.27, npm's latest on that date, still resolves tar 7.5.22 in an npm install.",
+      "reason": "Added 2026-12-30. bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 (its exact pin; `openclaw` peer and `openclaw-supported` test copy) and for cmake-js 8.0.0 (^7.5.6, via flair-bench -> node-llama-cpp 3.22.3); flair's own copy is 8.2.2. The upstream upgrades reviewed on 2026-12-16 do not remove all affected copies: every openclaw stable in >=2026.8.1 <2026.12.0 (from the plugin's peer minimum) pins tar 7.5.22, openclaw 2026.12.1 onward pins npm 12.2.1, which bundles tar ^7.5.22 (npm latest 12.2.3 still does), and node-llama-cpp latest 3.22.4 still requires cmake-js ^8.0.0. An override forcing tar 8 into these copies is deferred for compatibility risk: tar 8 is a major version, and openclaw's and cmake-js's archive code call tar's stream API. On 2026-12-29 node-llama-cpp's latest, 3.22.5, still requires cmake-js ^8.0.0. 7.5.22 is in this advisory's affected range (<=8.2.0); 8.2.2 is not. Re-read 2027-01-02: bun.lock resolves tar 7.5.22 for openclaw 2026.9.6 and for cmake-js 8.0.0 through node-llama-cpp 3.22.3; flair's own copy is 8.2.2.",
       "added": "2026-12-30",
       "expires": "2027-02-16",
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw"
@@ -3823,7 +3817,7 @@
       "hoistedNode": "node_modules/ws",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still resolves ws 8.22.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings ws 8.22.1; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3846,7 +3840,7 @@
       "hoistedNode": "node_modules/ws",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still resolves ws 8.22.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings ws 8.22.1; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3869,7 +3863,7 @@
       "hoistedNode": "node_modules/ws",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still resolves ws 8.22.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings ws 8.22.1; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3892,7 +3886,7 @@
       "hoistedNode": "node_modules/ws",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "harper 5.4.6 still resolves ws 8.22.1, which this advisory affects; the fix is a harper release that updates it.",
+        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings ws 8.22.1; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-03-02"
       }
@@ -3917,9 +3911,9 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
-      "reason": "bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static (10.1.12 in bun.lock, ^14.0.0). Both are in this advisory's affected range (>=10.4.0 <=15.0.4). The first patched release, 15.0.5, is outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob. Re-read 2027-01-02: harper 5.4.6, npm's latest on that date, still bundles glob 13.0.6.",
+      "reason": "bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static (10.1.12 in bun.lock, ^14.0.0). Both are in this advisory's affected range (>=10.4.0 <=15.0.4). The first patched release, 15.0.5, is outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob. Re-read 2027-01-02: bun.lock resolves glob 13.0.6 from @earendil-works/pi-coding-agent 0.84.2 and glob 14.0.9 from harper's @fastify/static 10.1.12; @earendil-works/pi-coding-agent 1.12.0, npm's latest, declares no glob dependency.",
       "added": "2026-12-31",
-      "expires": "2027-03-02",
+      "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's glob copies to a release outside this advisory's affected range with their dependents tested, or every bun.lock dependent declares a patched glob range."
     },
     {
@@ -3974,9 +3968,9 @@
       ],
       "approvedBy": "tps-flint",
       "introducedBy": "harper -> @fastify/static -> glob; @tpsdev-ai/pi-flair -> @earendil-works/pi-coding-agent -> glob",
-      "reason": "bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static (10.1.12 in bun.lock, ^14.0.0). Both are in this advisory's affected range (>=9.2.0 <15.0.14). The first patched release, 15.0.14, is outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob. Re-read 2027-01-02: harper 5.4.6, npm's latest on that date, still bundles glob 13.0.6.",
+      "reason": "bun.lock resolves glob 13.0.6, pulled by @earendil-works/pi-coding-agent 0.84.2 (exactly 13.0.6), a devDependency of @tpsdev-ai/pi-flair, and glob 14.0.9, pulled by harper 5.4.6's @fastify/static (10.1.12 in bun.lock, ^14.0.0). Both are in this advisory's affected range (>=9.2.0 <15.0.14). The first patched release, 15.0.14, is outside both dependents' declared ranges. Deferred to a separate, test-gated dependency PR. flair does not import glob. Re-read 2027-01-02: bun.lock resolves glob 13.0.6 from @earendil-works/pi-coding-agent 0.84.2 and glob 14.0.9 from harper's @fastify/static 10.1.12; @earendil-works/pi-coding-agent 1.12.0, npm's latest, declares no glob dependency.",
       "added": "2026-12-31",
-      "expires": "2027-03-02",
+      "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's glob copies to a release outside this advisory's affected range with their dependents tested, or every bun.lock dependent declares a patched glob range."
     },
     {
