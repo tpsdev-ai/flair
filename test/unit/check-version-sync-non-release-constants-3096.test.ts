@@ -211,6 +211,20 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
       ];
       expect(declaresVersion("src/rem/restore.ts", text, REAL_VERSION, allowlist)).toBe(true);
     });
+
+    test("finds a type-annotated constant and captures its name and version", () => {
+      const found = (text: string) => [...text.matchAll(VERSION_DECLARATION)].map((m) => [m[1], m[2]]);
+      expect(found(`export const NAME_VERSION: string = "${REAL_VERSION}";`)).toEqual([["NAME_VERSION", REAL_VERSION]]);
+      expect(found(`let NAME_VERSION: string | undefined = "${REAL_VERSION}";`)).toEqual([["NAME_VERSION", REAL_VERSION]]);
+    });
+
+    test("a later = on the same line neither replaces a declared version nor creates one", () => {
+      const found = (text: string) => [...text.matchAll(VERSION_DECLARATION)].map((m) => [m[1], m[2]]);
+      expect(found(`{"version":"${REAL_VERSION}","engines":{"node":">=0.0.1"}}`)).toEqual([["version", REAL_VERSION]]);
+      expect(found(`function f(oldVersion: string, MIN_VERSION = "${REAL_VERSION}") {}`)).toEqual([["MIN_VERSION", REAL_VERSION]]);
+      expect(found(`{"minHostVersion": ">=${REAL_VERSION}"}`)).toEqual([]);
+      expect(found(`requires Flair version: >= ${REAL_VERSION}`)).toEqual([]);
+    });
   });
 
   describe("Staleness guard in verify()", () => {
@@ -772,6 +786,27 @@ describe("check-version-sync: non-release version constants (#3096)", () => {
         expect(r.status, `Symlinked CLI should execute verify() and fail on unlisted constant. Output: ${out}`).not.toBe(0);
         expect(out).toContain(`these files declare version ${REAL_VERSION} but the release script does not bump them:`);
         expect(out).toContain("src/rem/restore.ts");
+      } finally {
+        cleanup();
+      }
+    });
+
+    test("CLI reports an off-inventory constant with a type annotation", () => {
+      const { root, cleanup } = setupScratchTree();
+      try {
+        mkdirSync(join(root, "src"), { recursive: true });
+        writeFileSync(join(root, "src", "const.ts"), `export const NAME_VERSION: string = "${REAL_VERSION}";\n`);
+
+        const r = spawnSync(
+          process.execPath,
+          [CHECKER_PATH, REAL_VERSION, "--root", root],
+          { encoding: "utf8", env: TEST_ENV, timeout: 20_000 },
+        );
+
+        const out = `${r.stdout}${r.stderr}`;
+        expect(r.status, `CLI should fail on the annotated constant. Output: ${out}`).toBe(1);
+        expect(out).toContain(`these files declare version ${REAL_VERSION} but the release script does not bump them:`);
+        expect(out).toContain("src/const.ts");
       } finally {
         cleanup();
       }
