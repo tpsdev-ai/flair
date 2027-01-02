@@ -178,7 +178,7 @@ export function runGate(opts: GateOptions) {
         PATH: `${join(root, "bin")}:${process.env.PATH}`,
         HOME: join(root, "home"),
         TMPDIR: join(root, "tmp"),
-        AUDIT_GATE_TODAY: opts.today ?? "2026-12-02",
+        AUDIT_GATE_TODAY: opts.today ?? "2027-01-02",
       },
     });
   } finally {

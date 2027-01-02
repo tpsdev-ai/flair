@@ -22,7 +22,7 @@ const sha256 = (path: string) => createHash("sha256").update(readFileSync(path))
 const CAPTURED_LOCK = readFileSync(join(EVIDENCE, "bun.lock.txt"), "utf8");
 const RECORDED_LOCK = recordedLockWithMovedLines(CAPTURED_LOCK, REPO_BUN_LOCK);
 /** The day the observation is replayed on, with the allowlist history committed that day. */
-const REPLAY_DAY = "2026-12-07";
+const REPLAY_DAY = "2027-01-02";
 const CASE_MS = 60_000;
 
 const VALIDATE = [{ key: "harper/validate.js", version: "0.13.1" }];
@@ -207,7 +207,7 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
       expect(entry.sources).toEqual(["bun"]);
       expect(sortedCopies(entry.bunCopies)).toEqual(sortedCopies(record.bunCopies));
       if (record.package === "tar" && RENEWED_TAR_GHSAS.includes(record.ghsa)) {
-        expect(`${identity(record)} expires ${entry.expires}`).toBe(`${identity(record)} expires 2027-01-16`);
+        expect(`${identity(record)} expires ${entry.expires}`).toBe(`${identity(record)} expires 2027-02-16`);
       }
     }
     for (const record of AFTER_CAPTURE) {
@@ -223,21 +223,21 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     expect(committed.length).toBe(ROSTER.length + AFTER_CAPTURE.length);
   });
 
-  it("C01 the exceptions for the node-forge advisories of 2026-12-28 cover harper's bundled 1.4.0 in the npm install until 2027-01-16", () => {
+  it("C01 the exceptions for the node-forge advisories of 2026-12-28 cover harper's bundled 1.4.0 in the npm install until 2027-03-02", () => {
     const published = [
       "GHSA-4f24-j528-49r3", "GHSA-8vcw-c7rf-mfwq", "GHSA-9qhm-wq3j-j774", "GHSA-cr65-7wx4-q5vw", "GHSA-j9p8-jr9h-jf4f",
       "GHSA-q5xr-2c22-5qfr", "GHSA-v27q-xm59-5w47",
     ];
     const committed = ALLOWLIST.entries.filter((e: any) => published.includes(e.ghsa));
     expect(committed.map((e: any) => `${e.ghsa} ${e.sources} ${e.version} ${e.expires}`).sort()).toEqual([
-      "GHSA-4f24-j528-49r3 npm-install 1.4.0 2027-01-16",
-      "GHSA-j9p8-jr9h-jf4f npm-install 1.4.0 2027-01-16",
-      "GHSA-q5xr-2c22-5qfr npm-install 1.4.0 2027-01-16",
-      "GHSA-v27q-xm59-5w47 npm-install 1.4.0 2027-01-16",
+      "GHSA-4f24-j528-49r3 npm-install 1.4.0 2027-03-02",
+      "GHSA-j9p8-jr9h-jf4f npm-install 1.4.0 2027-03-02",
+      "GHSA-q5xr-2c22-5qfr npm-install 1.4.0 2027-03-02",
+      "GHSA-v27q-xm59-5w47 npm-install 1.4.0 2027-03-02",
     ]);
   });
 
-  it("C01 each node-forge advisory of 2026-12-29 and 2026-12-30 has one entry: npm install, version 1.4.0, until 2027-01-16", () => {
+  it("C01 each node-forge advisory of 2026-12-29 and 2026-12-30 has one entry: npm install, version 1.4.0, until 2027-03-02", () => {
     const published = [
       "GHSA-2c5r-wgj8-9fr5", "GHSA-2j99-9xr9-8qvj", "GHSA-4f2g-8g52-xpr2", "GHSA-6jp5-wpxx-g65c",
       "GHSA-6pgf-8pq2-6hv6", "GHSA-7748-3pxh-4r6r", "GHSA-7v6x-962f-pq9p", "GHSA-c2f4-jhh5-6jxf",
@@ -247,23 +247,23 @@ describe("C01 committed_bun_entries_match_pinned_observation", () => {
     ];
     const committed = ALLOWLIST.entries.filter((e: any) => published.includes(e.ghsa));
     expect(committed.map((e: any) => `${e.ghsa} ${e.sources} ${e.version} ${e.expires}`).sort()).toEqual([
-      "GHSA-2c5r-wgj8-9fr5 npm-install 1.4.0 2027-01-16",
-      "GHSA-2j99-9xr9-8qvj npm-install 1.4.0 2027-01-16",
-      "GHSA-4f2g-8g52-xpr2 npm-install 1.4.0 2027-01-16",
-      "GHSA-6jp5-wpxx-g65c npm-install 1.4.0 2027-01-16",
-      "GHSA-6pgf-8pq2-6hv6 npm-install 1.4.0 2027-01-16",
-      "GHSA-7748-3pxh-4r6r npm-install 1.4.0 2027-01-16",
-      "GHSA-7v6x-962f-pq9p npm-install 1.4.0 2027-01-16",
-      "GHSA-c2f4-jhh5-6jxf npm-install 1.4.0 2027-01-16",
-      "GHSA-c8g7-6j84-27x3 npm-install 1.4.0 2027-01-16",
-      "GHSA-ch2x-r546-f75q npm-install 1.4.0 2027-01-16",
-      "GHSA-fmgx-xj44-xhxr npm-install 1.4.0 2027-01-16",
-      "GHSA-gf9w-p28v-g2cc npm-install 1.4.0 2027-01-16",
-      "GHSA-hvfg-x766-5wj9 npm-install 1.4.0 2027-01-16",
-      "GHSA-mvv2-m5qf-cfcc npm-install 1.4.0 2027-01-16",
-      "GHSA-w9q8-q27m-pgqx npm-install 1.4.0 2027-01-16",
-      "GHSA-wh4r-fjr5-fj52 npm-install 1.4.0 2027-01-16",
-      "GHSA-x728-49rf-gm68 npm-install 1.4.0 2027-01-16",
+      "GHSA-2c5r-wgj8-9fr5 npm-install 1.4.0 2027-03-02",
+      "GHSA-2j99-9xr9-8qvj npm-install 1.4.0 2027-03-02",
+      "GHSA-4f2g-8g52-xpr2 npm-install 1.4.0 2027-03-02",
+      "GHSA-6jp5-wpxx-g65c npm-install 1.4.0 2027-03-02",
+      "GHSA-6pgf-8pq2-6hv6 npm-install 1.4.0 2027-03-02",
+      "GHSA-7748-3pxh-4r6r npm-install 1.4.0 2027-03-02",
+      "GHSA-7v6x-962f-pq9p npm-install 1.4.0 2027-03-02",
+      "GHSA-c2f4-jhh5-6jxf npm-install 1.4.0 2027-03-02",
+      "GHSA-c8g7-6j84-27x3 npm-install 1.4.0 2027-03-02",
+      "GHSA-ch2x-r546-f75q npm-install 1.4.0 2027-03-02",
+      "GHSA-fmgx-xj44-xhxr npm-install 1.4.0 2027-03-02",
+      "GHSA-gf9w-p28v-g2cc npm-install 1.4.0 2027-03-02",
+      "GHSA-hvfg-x766-5wj9 npm-install 1.4.0 2027-03-02",
+      "GHSA-mvv2-m5qf-cfcc npm-install 1.4.0 2027-03-02",
+      "GHSA-w9q8-q27m-pgqx npm-install 1.4.0 2027-03-02",
+      "GHSA-wh4r-fjr5-fj52 npm-install 1.4.0 2027-03-02",
+      "GHSA-x728-49rf-gm68 npm-install 1.4.0 2027-03-02",
     ]);
   });
 

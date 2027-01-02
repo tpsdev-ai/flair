@@ -3406,7 +3406,7 @@ describe("hoistedNode allowlist schema", () => {
 // ─── a bound npm-install record's version is validated as an exact version ───
 
 describe("an npm-install record's version must be an exact version at validation (#3229)", () => {
-  const TODAY = new Date("2026-12-02");
+  const TODAY = new Date("2027-01-02");
   const WHERE = "entry[0] (GHSA-rv73-9c8w-jp4c / validate.js)";
   const base = ALLOWLIST.entries.find(
     (e: any) =>
