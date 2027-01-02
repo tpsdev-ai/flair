@@ -25,6 +25,7 @@ import {
   validateAllowlistHistory,
   vendorPinnedNodeProblems,
 } from "../../scripts/audit-gate.mjs";
+import { classifyOverrides } from "../../scripts/lib/check-dep-ages-collect.mjs";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const ALLOWLIST = JSON.parse(
@@ -2334,10 +2335,10 @@ describe("the committed allowlist", () => {
     expect(ALLOWLIST.entries.filter((e) => e.package === "zod")).toEqual([]);
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
     expect(pkg.overrides.zod).toBe("4.6.7");
-    const nested = Object.entries(pkg.overrides)
-      .filter(([, value]) => typeof value === "object" && value !== null && "zod" in value)
-      .map(([name]) => name);
-    expect(nested).toEqual([]);
+    const zodRules = classifyOverrides(pkg.overrides)
+      .map((rule) => rule.path)
+      .filter((path) => /^zod(?:@|$)/.test(path.at(-1) ?? ""));
+    expect(zodRules).toEqual([["zod"]]);
   });
 });
 

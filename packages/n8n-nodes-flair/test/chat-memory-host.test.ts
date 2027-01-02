@@ -6,9 +6,8 @@
  * host's core satisfies. This packs the built node and installs both packages
  * into a scratch prefix, without --legacy-peer-deps, at the declared floor and
  * at a current release. The pack and isolated-install harness follows
- * host-parser.test.ts (pack at lines 180-208, install at 214-228, host env at
- * 79-90); this file reuses that harness and changes the installed versions and
- * the node it drives.
+ * host-parser.test.ts (its beforeAll and hostEnv); this file reuses that harness
+ * and changes the installed versions and the node it drives.
  *
  * The driver constructs the node's memory through supplyData and runs the two
  * calls n8n makes on a Memory port: n8n's saveToMemory calls
@@ -79,7 +78,7 @@ let clientTarball = "";
 let nodeTarball = "";
 const hostPrefixes = new Map<string, string>();
 
-/** Remove inherited npm state; mirror host-parser.test.ts:79-90. */
+/** Remove inherited npm state; mirror hostEnv in host-parser.test.ts. */
 function hostEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of Object.keys(env)) {
