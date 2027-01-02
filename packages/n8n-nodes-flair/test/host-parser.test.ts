@@ -10,9 +10,9 @@
  * The matrix below runs every `@langchain/core` version with n8n-workflow
  * 1.120.37, an n8n 1.x host whose dependency tree carries zod 3.25.67, and
  * proves the node's tool schema is accepted next to that copy. One more host
- * runs the newest core of the list with n8n-workflow 3.7.3, the version the
- * package builds against, whose peer is zod ^4.6.7; it proves the node works on
- * the newer workflow too.
+ * runs the last core of the list, which is the newest in the default list, with
+ * n8n-workflow 3.7.3, the version the package builds against, whose peer is zod
+ * ^4.6.7; it checks the search tool's schema there too.
  *
  * The install follows the Dependency Audit job's consumer install in
  * `.github/workflows/test.yml`: `npm pack` the workspace tarballs, `npm init`
@@ -58,8 +58,8 @@ if (CORE_VERSIONS.length === 0) {
 
 /**
  * The prefixes to install: one per core version on n8n-workflow 1.120.37, plus
- * the newest core of the list on n8n-workflow 3.7.3. The list is in ascending
- * order, so its last entry is the newest.
+ * the last core of the list, which is the newest in the default list, on
+ * n8n-workflow 3.7.3.
  */
 const HOSTS: Array<{ core: string; workflow: string }> = [
   ...CORE_VERSIONS.map((core) => ({ core, workflow: N8N_WORKFLOW_VERSION })),
