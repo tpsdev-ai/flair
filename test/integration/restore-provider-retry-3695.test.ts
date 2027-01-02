@@ -87,9 +87,10 @@ async function runCli(args: string[]): Promise<{ code: number | null; stdout: st
  * Load the embedding model before the restore, so the short provider bound is
  * not spent on a first-call model download or load. A POST without an id takes
  * no write lock, so its embedding waits for the model; with an id it would have
- * the short bound. The delay matches only RESTORED_TEXT.
+ * the short bound. The delay matches only RESTORED_TEXT. Returns the vector and
+ * the model of the stored row.
  */
-async function warmEmbeddingModel(): Promise<void> {
+async function warmEmbeddingModel(): Promise<{ embedding: number[]; embeddingModel: string }> {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const res = await fetch(`${harper.httpURL}/Memory`, {
       method: "POST",
@@ -101,8 +102,8 @@ async function warmEmbeddingModel(): Promise<void> {
     const created = await res.json() as string | { id?: string };
     const id = typeof created === "string" ? created : created.id;
     if (!id) throw new Error(`warm-up POST answered without an id: ${JSON.stringify(created)}`);
-    const [row] = await op({ operation: "search_by_id", table: "Memory", ids: [id], get_attributes: ["id", "embedding"] });
-    if (Array.isArray(row?.embedding) && row.embedding.length > 0) return;
+    const [row] = await op({ operation: "search_by_id", table: "Memory", ids: [id], get_attributes: ["id", "embedding", "embeddingModel"] });
+    if (Array.isArray(row?.embedding) && row.embedding.length > 0) return { embedding: row.embedding, embeddingModel: row.embeddingModel };
   }
   throw new Error("the embedding model did not load: three warm-up rows were stored without a vector");
 }
@@ -111,13 +112,15 @@ beforeAll(async () => {
   if (!existsSync(CLI)) throw new Error("dist/cli.js is missing: run `bun run build:cli` before this file");
   harper = await startHarper({ serverEnv: { ...SERVER_ENV } });
   assertOwnInstance(harper);
-  await warmEmbeddingModel();
+  const warmed = await warmEmbeddingModel();
   home = mkdtempSync(join(tmpdir(), "flair-3695-home-"));
   // Both commands read the admin password from a file outside the test HOME.
   passDir = mkdtempSync(join(tmpdir(), "flair-3695-pass-"));
   writeFileSync(join(passDir, "admin-pass"), harper.admin.password, { mode: 0o600 });
   await op({ operation: "insert", table: "Agent", records: [{ id: AGENT_ID, name: AGENT_ID, role: "agent", kind: "agent", type: "agent", status: "active", admin: false, publicKey: randomBytes(32).toString("base64"), createdAt: "2026-09-01T00:00:00.000Z" }] });
-  await op({ operation: "insert", table: "Memory", records: [{ id: MEMORY_ID, agentId: AGENT_ID, content: SEEDED_TEXT, durability: "persistent", createdAt: "2026-09-01T00:00:00.000Z", type: "note" }] });
+  // The row has a vector from the start. Without one, the re-embedding job of the server's
+  // start could give it one before the backup, or not.
+  await op({ operation: "insert", table: "Memory", records: [{ ...warmed, id: MEMORY_ID, agentId: AGENT_ID, content: SEEDED_TEXT, durability: "persistent", createdAt: "2026-09-01T00:00:00.000Z", type: "note" }] });
 }, HARPER_START_BUDGET_MS * 2);
 
 afterAll(async () => {
@@ -140,8 +143,8 @@ describe("flair#3695 — restore repeats a Memory write refused with memory_prov
     const archive = JSON.parse(readFileSync(archivePath, "utf8"));
     const archived = archive.memories.find((row: any) => row.id === MEMORY_ID);
     archived.content = RESTORED_TEXT;
-    // The re-embedding job of the server's start may have given the seeded row a vector
-    // before the backup. A PUT that carries a vector makes no provider call to delay.
+    // Restore sends an admin PUT, and the server keeps the vector of such a PUT when its
+    // text is not redacted. Then there is no provider call to delay.
     delete archived.embedding;
     delete archived.embeddingModel;
     if (typeof archived.contentHash === "string") archived.contentHash = createHash("sha256").update(RESTORED_TEXT, "utf8").digest("hex");
