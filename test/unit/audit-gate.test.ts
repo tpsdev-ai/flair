@@ -2326,6 +2326,17 @@ describe("the committed allowlist", () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
     expect(pkg.overrides.lodash).toBe("^4.18.0");
   });
+
+  it("keeps zod fixed by the root override only, with no exception and no nested override", () => {
+    // n8n-workflow 3.7.3 peers zod ^4.6.7, so bun.lock resolves the root override's
+    // 4.6.7 for it and no zod copy is in the advisory's range. The zod entry and the
+    // nested `n8n-workflow > zod` override went with it; an override left behind
+    // resolves nothing and records a reason that is no longer true.
+    expect(ALLOWLIST.entries.filter((e) => e.package === "zod")).toEqual([]);
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
+    expect(pkg.overrides.zod).toBe("4.6.7");
+    expect(pkg.overrides["n8n-workflow"]).toBeUndefined();
+  });
 });
 
 // ─── Advisory parsing ────────────────────────────────────────────────────────

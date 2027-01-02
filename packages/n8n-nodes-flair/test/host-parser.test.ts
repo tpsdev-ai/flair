@@ -4,8 +4,15 @@
  * The package unit tests build the LangChain tool from source and call `func`
  * directly, so they never exercise the host's schema parsing. This file packs
  * the BUILT node and installs it, with `@langchain/core` and `n8n-workflow`,
- * into a scratch prefix outside the workspace: no root `overrides`, so
- * n8n-workflow keeps the zod 3 it declares and the node keeps its zod 4.
+ * into a scratch prefix outside the workspace: no root `overrides`, so each
+ * host keeps the zod its own `n8n-workflow` resolves.
+ *
+ * The matrix below runs every `@langchain/core` version with n8n-workflow
+ * 1.120.37, an n8n 1.x host whose dependency tree carries zod 3.25.67, and
+ * proves the node's tool schema is accepted next to that copy. One more host
+ * runs the newest core of the list with n8n-workflow 3.7.3, the version the
+ * package builds against, whose peer is zod ^4.6.7; it proves the node works on
+ * the newer workflow too.
  *
  * The install follows the Dependency Audit job's consumer install in
  * `.github/workflows/test.yml`: `npm pack` the workspace tarballs, `npm init`
@@ -29,6 +36,7 @@ const PACKAGE_DIR = join(import.meta.dir, "..");
 const WORKSPACE_ROOT = join(PACKAGE_DIR, "..", "..");
 const CLIENT_DIR = join(WORKSPACE_ROOT, "packages", "flair-client");
 const N8N_WORKFLOW_VERSION = "1.120.37";
+const NEWER_N8N_WORKFLOW_VERSION = "3.7.3";
 /**
  * The host parser versions this release was measured against.
  * `FLAIR_N8N_HOST_CORE_VERSIONS` selects the set when this file is run
@@ -48,6 +56,17 @@ if (CORE_VERSIONS.length === 0) {
   );
 }
 
+/**
+ * The prefixes to install: one per core version on n8n-workflow 1.120.37, plus
+ * the newest core of the list on n8n-workflow 3.7.3. The list is in ascending
+ * order, so its last entry is the newest.
+ */
+const HOSTS: Array<{ core: string; workflow: string }> = [
+  ...CORE_VERSIONS.map((core) => ({ core, workflow: N8N_WORKFLOW_VERSION })),
+  { core: CORE_VERSIONS[CORE_VERSIONS.length - 1]!, workflow: NEWER_N8N_WORKFLOW_VERSION },
+];
+const hostKey = (host: { core: string; workflow: string }) => `${host.core}+${host.workflow}`;
+
 // Bounds each child process this file starts: the node build and each npm pack
 // at 20 s, npm init at 10 s, each registry install at 30 s, each driver run at
 // 30 s. Measured 2026-10-24: build 1.3 s, packs 0.7-0.9 s, init 0.2 s, installs
@@ -56,14 +75,15 @@ const BUILD_TIMEOUT_MS = 20_000;
 const INIT_TIMEOUT_MS = 10_000;
 const INSTALL_TIMEOUT_MS = 30_000;
 const INVOKE_TIMEOUT_MS = 30_000;
-// This file's default test timeout; the setup hook passes the same 300 s to
+// This file's default test timeout; the setup hook passes the same 330 s to
 // beforeAll. The hook runs the build, pack, init and install children above;
 // the driver processes run in the test bodies. At the DEFAULT matrix the
-// hook's child bounds sum to 260 s (build 20, two packs at 20, then five x
+// hook's child bounds sum to 300 s (build 20, two packs at 20, then six x
 // (init 10 + install 30)); more versions through the override add more when the
 // file is run directly. The 360 s step cap (N8N_STEP_TIMEOUT_MS) is the whole
 // step's aggregate and may cut off cases that are each within their own limits.
-const SETUP_TIMEOUT_MS = 300_000;
+// The measured run of this file on 2027-01-02 took 36 s, setup included.
+const SETUP_TIMEOUT_MS = 330_000;
 setDefaultTimeout(SETUP_TIMEOUT_MS);
 
 let scratch = "";
@@ -207,8 +227,8 @@ beforeAll(() => {
   clientTarball = join(scratch, "packed", client[0]);
   nodeTarball = join(scratch, "packed", node[0]);
 
-  for (const version of CORE_VERSIONS) {
-    const prefix = join(scratch, `host-${version}`);
+  for (const host of HOSTS) {
+    const prefix = join(scratch, `host-core-${host.core}-workflow-${host.workflow}`);
     mkdirSync(prefix);
     run("npm", ["init", "-y"], prefix, INIT_TIMEOUT_MS);
     run(
@@ -220,28 +240,28 @@ beforeAll(() => {
         "--legacy-peer-deps",
         clientTarball,
         nodeTarball,
-        `@langchain/core@${version}`,
-        `n8n-workflow@${N8N_WORKFLOW_VERSION}`,
+        `@langchain/core@${host.core}`,
+        `n8n-workflow@${host.workflow}`,
       ],
       prefix,
       INSTALL_TIMEOUT_MS,
     );
     writeFileSync(join(prefix, "driver.cjs"), DRIVER);
-    hostPrefixes.set(version, prefix);
+    hostPrefixes.set(hostKey(host), prefix);
   }
-}, 300_000);
+}, SETUP_TIMEOUT_MS);
 
 afterAll(() => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
 describe("the built FlairSearch tool through a real host @langchain/core parser", () => {
-  for (const version of CORE_VERSIONS) {
+  for (const host of HOSTS) {
     test(
-      `@langchain/core ${version}: a { query } string reaches the node`,
+      `@langchain/core ${host.core} with n8n-workflow ${host.workflow}: a { query } string reaches the node`,
       () => {
-        const accepted = invoke(hostPrefixes.get(version)!, { query: "needle" });
-        expect(accepted.coreVersion).toBe(version);
+        const accepted = invoke(hostPrefixes.get(hostKey(host))!, { query: "needle" });
+        expect(accepted.coreVersion).toBe(host.core);
         expect(accepted.ok).toBe(true);
         expect(accepted.hits).toHaveLength(1);
         expect(accepted.hits[0]?.url).toBe("/SemanticSearch");
@@ -252,10 +272,10 @@ describe("the built FlairSearch tool through a real host @langchain/core parser"
     );
 
     test(
-      `@langchain/core ${version}: a non-string query is rejected by the host parser`,
+      `@langchain/core ${host.core} with n8n-workflow ${host.workflow}: a non-string query is rejected by the host parser`,
       () => {
-        const rejected = invoke(hostPrefixes.get(version)!, { query: 42 });
-        expect(rejected.coreVersion).toBe(version);
+        const rejected = invoke(hostPrefixes.get(hostKey(host))!, { query: 42 });
+        expect(rejected.coreVersion).toBe(host.core);
         expect(rejected.ok).toBe(false);
         expect(rejected.error).toMatch(/did not match expected schema/i);
         expect(rejected.hits).toHaveLength(0);
