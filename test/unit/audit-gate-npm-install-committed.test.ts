@@ -37,7 +37,7 @@ const BENCH_TAR_GHSAS = [
   "GHSA-2h56-6pjq-xv8m",
 ];
 /** The day this observation was taken. */
-const OBSERVED_ON = "2026-12-30";
+const OBSERVED_ON = "2027-01-02";
 const SEVERITIES: Record<string, string> = { "GHSA-p96f-8xj2-g85p": "moderate", "GHSA-9pfw-68pj-348w": "low", "GHSA-hjrx-998g-jwmr": "low", "GHSA-2h56-6pjq-xv8m": "low", "GHSA-5vw7-xqq4-x9hg": "moderate", "GHSA-5mp5-f8vr-fwgg": "moderate", "GHSA-8282-h5g3-523j": "moderate", "GHSA-844h-fxvq-x544": "moderate", "GHSA-p4w4-63wp-74wq": "moderate", "GHSA-qm2x-gh7j-rqqf": "moderate", "GHSA-fv35-hr65-fh5c": "moderate", "GHSA-q375-c72j-q2hj": "low" };
 const severityOf = (ghsa: string) => SEVERITIES[ghsa] ?? "high";
 const RANGES: Record<string, string> = {

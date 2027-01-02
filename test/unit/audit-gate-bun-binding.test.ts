@@ -17,7 +17,7 @@ import { bunBindingProblems, bunLockInventory, readBunLock, validateAllowlist } 
 // @ts-expect-error — plain .mjs helper, no type declarations by design.
 import { parseJsonText } from "../../scripts/lib/audit-jsonc.mjs";
 
-const TODAY = "2026-12-05";
+const TODAY = "2027-01-02";
 const HISTORY = `${TODAY}T12:00:00Z`;
 const REMEDY = "Restore the reviewed lockfile, fix the dependency, or submit a reviewed replacement exception.";
 const PASS = "PASS —";

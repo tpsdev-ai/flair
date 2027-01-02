@@ -858,7 +858,7 @@ describe("the npm-install binding predicate is deny-by-default", () => {
   const problemsFor = (entry: object) => {
     const allowlist = { policy: ALLOWLIST.policy, entries: [entry] };
     const caps = lifetimeCapsFromPolicy(allowlist, []);
-    return validateAllowlist(allowlist, new Date("2026-12-02"), caps).join("\n");
+    return validateAllowlist(allowlist, new Date("2027-01-02"), caps).join("\n");
   };
 
   it("requires the exact version of an npm-install record with a class added later", () => {
@@ -953,7 +953,7 @@ describe("dependency chain names may not be `.` or `..` (#3229)", () => {
   const problemsFor = (chain: string) => {
     const allowlist = { policy: ALLOWLIST.policy, entries: [entryFor(chain)] };
     const caps = lifetimeCapsFromPolicy(allowlist, []);
-    return validateAllowlist(allowlist, new Date("2026-12-02"), caps).join("\n");
+    return validateAllowlist(allowlist, new Date("2027-01-02"), caps).join("\n");
   };
   const input = { package: "@tpsdev-ai/flair" };
   // The chain check validates the names before touching the install tree, so a
