@@ -565,7 +565,7 @@
       "introducedBy": "harper -> stream-json",
       "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<=3.4.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1. Re-read 2027-01-02: bun.lock records harper's bundled copy as harper/stream-json 1.9.1.",
       "added": "2026-09-04",
-      "expires": "2027-03-02",
+      "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's stream-json to a patched 3.x release with harper's bulk loader tested, or flair moves to a harper release that declares a patched stream-json, or flair stops depending on harper."
     },
     {
@@ -602,7 +602,7 @@
       "introducedBy": "harper -> stream-json",
       "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<3.6.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1. Re-read 2027-01-02: bun.lock records harper's bundled copy as harper/stream-json 1.9.1.",
       "added": "2026-10-06",
-      "expires": "2027-03-02",
+      "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's stream-json to a patched 3.x release with harper's bulk loader tested, or flair moves to a harper release that declares a patched stream-json, or flair stops depending on harper."
     },
     {
@@ -639,7 +639,7 @@
       "introducedBy": "harper -> stream-json",
       "reason": "Split 2026-11-01 from the vendor-pinned entry for this advisory: bun.lock resolves through this repository's root overrides, so its copy is remediable here. bun.lock resolves stream-json 1.9.1, pulled only by harper 5.3.1's exact 1.9.1, inside this advisory's affected range (<=3.5.0). A release outside the affected ranges of all three stream-json entries exists (3.7.0, published 2026-09-19), and a root override could move bun.lock's copy to it, but that is a major version change under the parser harper's bulk loader imports (dist/dataLayer/bulkLoad.js:55-56). Deferred to a separate, test-gated dependency PR. flair does not import stream-json. Re-checked 2026-11-17: bun.lock still resolves stream-json 1.9.1. Re-read 2027-01-02: bun.lock records harper's bundled copy as harper/stream-json 1.9.1.",
       "added": "2026-10-06",
-      "expires": "2027-03-02",
+      "expires": "2027-02-16",
       "removeWhen": "A dependency PR moves bun.lock's stream-json to a patched 3.x release with harper's bulk loader tested, or flair moves to a harper release that declares a patched stream-json, or flair stops depending on harper."
     },
     {
@@ -1451,7 +1451,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1512,7 +1512,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1573,7 +1573,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1634,7 +1634,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1695,7 +1695,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1756,7 +1756,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1817,7 +1817,7 @@
       "removeWhen": "openclaw and cmake-js release versions that run on tar 8",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1878,7 +1878,7 @@
       "removeWhen": "openclaw and cmake-js release versions that run on tar 8",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -1939,7 +1939,7 @@
       "removeWhen": "openclaw and cmake-js release versions that run on tar 8",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2000,7 +2000,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2061,7 +2061,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2122,7 +2122,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2183,7 +2183,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2244,7 +2244,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2305,7 +2305,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2366,7 +2366,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2427,7 +2427,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2576,7 +2576,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2637,7 +2637,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2698,7 +2698,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2759,7 +2759,7 @@
       "removeWhen": "an openclaw release whose tree (its own tar pin, or npm's bundled tar) and a node-llama-cpp release whose cmake-js both resolve tar outside this advisory's affected range, with openclaw-flair's real-host tests passing on that openclaw",
       "overCapApproval": {
         "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings it through cmake-js; removeWhen says what ends this.",
+        "reason": "On 2027-01-02 openclaw 2026.12.27, npm's latest, still brings tar 7.5.22, and node-llama-cpp 3.22.5 brings tar 7.5.24 through cmake-js; removeWhen says what ends this.",
         "approvedOn": "2027-01-02",
         "expires": "2027-02-16"
       }
@@ -2846,13 +2846,7 @@
       "reason": "Added 2026-12-21. bun.lock's only papaparse row is harper's bundled copy, harper/papaparse 5.7.0: harper 5.4.6, the version flair pins (package.json:69), declares papaparse exactly 5.7.0 and lists it in its bundleDependencies. 5.7.0 is inside this advisory's affected range (<5.7.1); the fixed release 5.7.1 was published 2026-11-11. bun.lock resolves through this repository's root overrides, so its copy is remediable here: a lockfile-only Bun resolution with an exact papaparse 5.7.1 root override records harper/papaparse 5.7.1 (checked 2026-12-21). Deferred to a separate, test-gated dependency PR because harper's own code loads it (dist/dataLayer/bulkLoad.js:54 and dist/utility/common_utils.js:104 in harper 5.4.6). flair does not import papaparse. Re-read 2027-01-02: bun.lock's only papaparse row is harper/papaparse 5.7.0.",
       "added": "2026-12-21",
       "expires": "2027-02-16",
-      "removeWhen": "A dependency PR moves bun.lock's harper/papaparse to 5.7.1 or later with harper's papaparse callers tested, or flair moves to a harper release whose bundled papaparse is 5.7.1 or later, or flair stops depending on harper.",
-      "overCapApproval": {
-        "approvedBy": "tps-flint",
-        "reason": "On 2027-01-02 harper 5.4.6, npm's latest, still brings papaparse 5.7.0; removeWhen says what ends this.",
-        "approvedOn": "2027-01-02",
-        "expires": "2027-03-02"
-      }
+      "removeWhen": "A dependency PR moves bun.lock's harper/papaparse to 5.7.1 or later with harper's papaparse callers tested, or flair moves to a harper release whose bundled papaparse is 5.7.1 or later, or flair stops depending on harper."
     },
     {
       "ghsa": "GHSA-2m3w-6mh6-8j3w",
